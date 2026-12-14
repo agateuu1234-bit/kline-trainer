@@ -81,6 +81,11 @@ public struct HorizontalLineTool: DrawingTool {
 
     public func render(ctx: CGContext, mapper: CoordinateMapper, drawing: DrawingObject,
                        scheme: AppColorScheme, isSelected: Bool) {
+        render(ctx: ctx, mapper: mapper, drawing: drawing, scheme: scheme, skin: .default, isSelected: isSelected)
+    }
+
+    public func render(ctx: CGContext, mapper: CoordinateMapper, drawing: DrawingObject,
+                       scheme: AppColorScheme, skin: AppChartSkin, isSelected: Bool) {
         guard let g = Self.visibleGeometry(for: drawing, mapper: mapper) else { return }
         ctx.saveGState()
         // D108（P1c 第 2 片）：**取消「选中变蓝」**。选中反馈 = 节点（由 `KLineView.draw` 的独立
@@ -88,7 +93,7 @@ public struct HorizontalLineTool: DrawingTool {
         // 理由：变蓝会盖掉用户自己给这条线设的颜色 —— 样式面板此刻正显示着「红色」让他改，
         // 屏幕上却是蓝的。⇒ 描边恒取这条线自己的 colorToken；
         // `isSelected` 在本工具的渲染里**不再有任何作用**（参数保留，见 DrawingTool 头注）。
-        let rgba = DrawingColorResolver.resolve(drawing.colorToken, scheme: scheme)
+        let rgba = DrawingColorResolver.resolve(drawing.colorToken, scheme: scheme, skin: skin)
         ctx.setStrokeColor(CGColor(srgbRed: CGFloat(rgba.red), green: CGFloat(rgba.green),
                                    blue: CGFloat(rgba.blue), alpha: CGFloat(rgba.alpha)))
         ctx.setLineWidth(Self.lineWidth(forThickness: drawing.thickness))

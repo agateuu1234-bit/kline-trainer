@@ -146,6 +146,7 @@ public struct ChartContainerView: UIViewRepresentable {
             let indicatorConfig: ChartIndicatorConfig
             let candleGlyphStyle: CandleGlyphStyle
             let subChartBarStyle: SubChartBarStyle
+            let chartSkin: AppChartSkin
         }
         private var lastBuiltViewportKey: ViewportFreshnessKey?
         var arbiterForTesting: ChartGestureArbiter { arbiter }
@@ -171,7 +172,8 @@ public struct ChartContainerView: UIViewRepresentable {
                 globalTickIndex: engine.tick.globalTickIndex,
                 indicatorConfig: engine.effectiveChartIndicatorConfig,
                 candleGlyphStyle: engine.candleGlyphStyle,
-                subChartBarStyle: engine.subChartBarStyle
+                subChartBarStyle: engine.subChartBarStyle,
+                chartSkin: engine.chartSkin
             )
         }
 
@@ -398,6 +400,7 @@ public struct ChartContainerView: UIViewRepresentable {
             _ = engine.indicatorCycleState
             _ = engine.candleGlyphStyle
             _ = engine.subChartBarStyle
+            _ = engine.chartSkin
             _ = engine.paneMode
             _ = engine.activePanel
             _ = engine.drawingSession.selectedPanel
@@ -707,9 +710,16 @@ public struct ChartContainerView: UIViewRepresentable {
             format.scale = max(1, effectiveTraits.displayScale)
             let renderer = UIGraphicsImageRenderer(bounds: view.bounds, format: format)
             return renderer.image { ctx in
-                // KLineView 本身 backgroundColor = .clear 透出系统底色（OLED 纯黑 #000 / 纯白 #FFF），
-                // 截屏底色必须与 systemBackground 严格一致，杜绝切周期时整屏从纯黑跳变至调色板深灰的闪烁。
-                UIColor.systemBackground.resolvedColor(with: effectiveTraits).setFill()
+                let skin = view.renderState.chartSkin
+                if skin.usesOpaqueCanvasBackground {
+                    let baseScheme: AppColorScheme = (effectiveTraits.userInterfaceStyle == .dark) ? .dark : .light
+                    let effectiveScheme = skin.effectiveColorScheme(for: baseScheme)
+                    UIChartPalette.palette(for: effectiveScheme, skin: skin).background.setFill()
+                } else {
+                    // KLineView 本身 backgroundColor = .clear 透出系统底色（OLED 纯黑 #000 / 纯白 #FFF），
+                    // 截屏底色必须与 systemBackground 严格一致，杜绝切周期时整屏从纯黑跳变至调色板深灰的闪烁。
+                    UIColor.systemBackground.resolvedColor(with: effectiveTraits).setFill()
+                }
                 ctx.fill(view.bounds)
                 if !forceRedraw, !view.hasPendingDisplay, view.layer.contents != nil {
                     view.layer.render(in: ctx.cgContext)
@@ -1203,7 +1213,8 @@ public struct ChartContainerView: UIViewRepresentable {
                     ghostDrawingIDs: view.renderState.ghostDrawingIDs,
                     topSafeInset: topSafeInset,
                     candleGlyphStyle: renderState.candleGlyphStyle,
-                    visualCandles: renderState.visualCandles
+                    visualCandles: renderState.visualCandles,
+                    chartSkin: renderState.chartSkin
                 )
             case .pending(let anchors, let pendingStyle):
                 state = DrawingLoupeLayout.buildPendingPolylineState(
@@ -1223,7 +1234,8 @@ public struct ChartContainerView: UIViewRepresentable {
                     ghostDrawingIDs: view.renderState.ghostDrawingIDs,
                     topSafeInset: topSafeInset,
                     candleGlyphStyle: renderState.candleGlyphStyle,
-                    visualCandles: renderState.visualCandles
+                    visualCandles: renderState.visualCandles,
+                    chartSkin: renderState.chartSkin
                 )
             }
             session.setActiveLoupeState(state)

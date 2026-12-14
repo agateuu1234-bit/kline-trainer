@@ -65,6 +65,7 @@ extension CandleGlyphUIKitRenderer {
         strokePolyline(ctx: ctx, samples: samples, ySelector: \.yHigh)
         strokePolyline(ctx: ctx, samples: samples, ySelector: \.yLow)
 
+        let monochrome = rc.palette.usesMonochromeDistinction
         ctx.setLineWidth(1.9)
         ctx.setLineCap(.round)
         ctx.setLineJoin(.round)
@@ -72,9 +73,15 @@ extension CandleGlyphUIKitRenderer {
             let prev = samples[idx - 1]
             let curr = samples[idx]
             ctx.setStrokeColor(curr.isUpFromPrevious ? rc.upStroke : rc.downStroke)
+            if monochrome {
+                ctx.setLineDash(phase: 0, lengths: curr.isUpFromPrevious ? [] : [3, 2])
+            }
             ctx.move(to: CGPoint(x: prev.centerX, y: prev.yClose))
             ctx.addLine(to: CGPoint(x: curr.centerX, y: curr.yClose))
             ctx.strokePath()
+        }
+        if monochrome {
+            ctx.setLineDash(phase: 0, lengths: [])
         }
     }
 
@@ -117,15 +124,22 @@ extension CandleGlyphUIKitRenderer {
             strokePolyline(ctx: ctx, samples: samples, ySelector: \.yOpen)
             ctx.restoreGState()
 
+            let monochrome = rc.palette.usesMonochromeDistinction
             ctx.setLineWidth(1.8)
             ctx.setLineCap(.round)
             for idx in 1..<samples.count {
                 let b0 = samples[idx - 1]
                 let b1 = samples[idx]
                 ctx.setStrokeColor(b1.isUp ? rc.upStroke : rc.downStroke)
+                if monochrome {
+                    ctx.setLineDash(phase: 0, lengths: b1.isUp ? [] : [3, 2])
+                }
                 ctx.move(to: CGPoint(x: b0.centerX, y: b0.yClose))
                 ctx.addLine(to: CGPoint(x: b1.centerX, y: b1.yClose))
                 ctx.strokePath()
+            }
+            if monochrome {
+                ctx.setLineDash(phase: 0, lengths: [])
             }
         } else {
             let s = samples[0]
@@ -149,11 +163,19 @@ extension CandleGlyphUIKitRenderer {
         let upDot = rc.palette.candleUpStroke.withAlphaComponent(UIChartPalette.candleExtremeScatterDotAlpha).cgColor
         let downDot = rc.palette.candleDownStroke.withAlphaComponent(UIChartPalette.candleExtremeScatterDotAlpha).cgColor
 
+        let monochrome = rc.palette.usesMonochromeDistinction
         for run in runs where !run.samples.isEmpty {
             for s in run.samples {
-                let dotColor = s.isBarUp ? upDot : downDot
-                fillDot(ctx: ctx, center: CGPoint(x: s.centerX, y: s.yHigh), radius: s.dotRadius, color: dotColor)
-                fillDot(ctx: ctx, center: CGPoint(x: s.centerX, y: s.yLow), radius: s.dotRadius, color: dotColor)
+                if monochrome && s.isBarUp {
+                    strokeHollowDot(ctx: ctx, center: CGPoint(x: s.centerX, y: s.yHigh), radius: s.dotRadius,
+                                  fill: rc.upFill, stroke: rc.upStroke)
+                    strokeHollowDot(ctx: ctx, center: CGPoint(x: s.centerX, y: s.yLow), radius: s.dotRadius,
+                                  fill: rc.upFill, stroke: rc.upStroke)
+                } else {
+                    let dotColor = s.isBarUp ? upDot : downDot
+                    fillDot(ctx: ctx, center: CGPoint(x: s.centerX, y: s.yHigh), radius: s.dotRadius, color: dotColor)
+                    fillDot(ctx: ctx, center: CGPoint(x: s.centerX, y: s.yLow), radius: s.dotRadius, color: dotColor)
+                }
             }
             if run.samples.count == 1 {
                 let s = run.samples[0]
@@ -172,21 +194,31 @@ extension CandleGlyphUIKitRenderer {
                 let prev = run.samples[idx - 1]
                 let curr = run.samples[idx]
                 ctx.setStrokeColor(curr.isUpFromPrevious ? rc.upStroke : rc.downStroke)
+                if monochrome {
+                    ctx.setLineDash(phase: 0, lengths: curr.isUpFromPrevious ? [] : [3, 2])
+                }
                 ctx.move(to: CGPoint(x: prev.centerX, y: prev.yClose))
                 ctx.addLine(to: CGPoint(x: curr.centerX, y: curr.yClose))
                 ctx.strokePath()
+            }
+            if monochrome {
+                ctx.setLineDash(phase: 0, lengths: [])
             }
         }
     }
 
     private static func drawECGPathLine(_ rc: RenderContext) {
         let ctx = rc.ctx
+        let monochrome = rc.palette.usesMonochromeDistinction
         ctx.setLineWidth(1.35)
         ctx.setLineCap(.round)
         ctx.setLineJoin(.round)
 
         CandleGlyphLayout.forEachECGPathBar(for: rc.candles, mapper: rc.mapper) { bar in
             ctx.setStrokeColor(bar.isUp ? rc.upStroke : rc.downStroke)
+            if monochrome {
+                ctx.setLineDash(phase: 0, lengths: bar.isUp ? [] : [3, 2])
+            }
             if let prevClose = bar.previousCloseEnd {
                 ctx.move(to: prevClose)
                 ctx.addLine(to: bar.openPoint)
@@ -208,13 +240,20 @@ extension CandleGlyphUIKitRenderer {
         let upOpen = rc.palette.candleUpStroke.withAlphaComponent(UIChartPalette.candleErrorBarOpenAlpha).cgColor
         let downOpen = rc.palette.candleDownStroke.withAlphaComponent(UIChartPalette.candleErrorBarOpenAlpha).cgColor
 
+        let monochrome = rc.palette.usesMonochromeDistinction
         CandleGlyphLayout.forEachStatisticalErrorBarGlyph(for: rc.candles, mapper: rc.mapper) { glyph in
             ctx.setStrokeColor(glyph.isUp ? upSpine : downSpine)
             ctx.setLineWidth(1.0)
+            if monochrome {
+                ctx.setLineDash(phase: 0, lengths: glyph.isUp ? [] : [3, 2])
+            }
             ctx.move(to: glyph.spine.start); ctx.addLine(to: glyph.spine.end)
             ctx.move(to: glyph.topCap.start); ctx.addLine(to: glyph.topCap.end)
             ctx.move(to: glyph.bottomCap.start); ctx.addLine(to: glyph.bottomCap.end)
             ctx.strokePath()
+            if monochrome {
+                ctx.setLineDash(phase: 0, lengths: [])
+            }
 
             let openRect = CGRect(
                 x: glyph.openCenter.x - glyph.openRadius,
@@ -246,18 +285,23 @@ extension CandleGlyphUIKitRenderer {
         let openColor = rc.palette.candleOpenReference.withAlphaComponent(UIChartPalette.candleHorizontalDashOpenAlpha).cgColor
         ctx.setLineCap(.round)
 
+        let monochrome = rc.palette.usesMonochromeDistinction
         CandleGlyphLayout.forEachHorizontalDashGlyph(for: rc.candles, mapper: rc.mapper) { glyph in
             fillDot(ctx: ctx, center: glyph.highDotCenter, radius: glyph.dotRadius, color: dotColor)
             fillDot(ctx: ctx, center: glyph.lowDotCenter, radius: glyph.dotRadius, color: dotColor)
 
             ctx.setStrokeColor(openColor)
             ctx.setLineWidth(1.2)
+            ctx.setLineDash(phase: 0, lengths: [])
             ctx.move(to: glyph.openDash.start)
             ctx.addLine(to: glyph.openDash.end)
             ctx.strokePath()
 
             ctx.setStrokeColor(glyph.isUp ? rc.upStroke : rc.downStroke)
             ctx.setLineWidth(glyph.closeLineWidth)
+            if monochrome {
+                ctx.setLineDash(phase: 0, lengths: glyph.isUp ? [] : [3, 2])
+            }
             ctx.move(to: glyph.closeDash.start)
             ctx.addLine(to: glyph.closeDash.end)
             ctx.strokePath()
@@ -269,6 +313,7 @@ extension CandleGlyphUIKitRenderer {
         let dotColor = rc.palette.candleSubtleDot.withAlphaComponent(UIChartPalette.candleChevronDotAlpha).cgColor
         let upChevron = rc.palette.candleUpStroke.withAlphaComponent(UIChartPalette.candleChevronStrokeAlpha).cgColor
         let downChevron = rc.palette.candleDownStroke.withAlphaComponent(UIChartPalette.candleChevronStrokeAlpha).cgColor
+        let monochrome = rc.palette.usesMonochromeDistinction
         ctx.setLineCap(.round)
         ctx.setLineJoin(.round)
 
@@ -278,11 +323,29 @@ extension CandleGlyphUIKitRenderer {
 
             ctx.setStrokeColor(glyph.isUp ? upChevron : downChevron)
             ctx.setLineWidth(glyph.lineWidth)
+            if monochrome {
+                ctx.setLineDash(phase: 0, lengths: glyph.isUp ? [] : [3, 2])
+            }
             ctx.move(to: glyph.leftPoint)
             ctx.addLine(to: glyph.tipPoint)
             ctx.addLine(to: glyph.rightPoint)
             ctx.strokePath()
         }
+    }
+
+    private static func strokeHollowDot(
+        ctx: CGContext,
+        center: CGPoint,
+        radius: CGFloat,
+        fill: CGColor,
+        stroke: CGColor
+    ) {
+        let rect = CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2)
+        ctx.setFillColor(fill)
+        ctx.fillEllipse(in: rect)
+        ctx.setStrokeColor(stroke)
+        ctx.setLineWidth(0.9)
+        ctx.strokeEllipse(in: rect)
     }
 
     private static func fillDot(ctx: CGContext, center: CGPoint, radius: CGFloat, color: CGColor) {

@@ -67,11 +67,22 @@ public struct TimeRulerTool: DrawingTool {
         scheme: AppColorScheme,
         isSelected: Bool
     ) {
+        render(ctx: ctx, mapper: mapper, drawing: drawing, scheme: scheme, skin: .default, isSelected: isSelected)
+    }
+
+    public func render(
+        ctx: CGContext,
+        mapper: CoordinateMapper,
+        drawing: DrawingObject,
+        scheme: AppColorScheme,
+        skin: AppChartSkin,
+        isSelected: Bool
+    ) {
         _ = isSelected // D108：选中态绝不变蓝；节点圆点由 DrawingNodeRenderer 统一接管
         guard let geom = Self.visibleGeometry(drawing: drawing, mapper: mapper) else { return }
 
         let frame = mapper.viewport.mainChartFrame
-        let rgba = DrawingColorResolver.resolve(drawing.colorToken, scheme: scheme)
+        let rgba = DrawingColorResolver.resolve(drawing.colorToken, scheme: scheme, skin: skin)
         let strokeColor = CGColor(
             srgbRed: CGFloat(rgba.red),
             green: CGFloat(rgba.green),

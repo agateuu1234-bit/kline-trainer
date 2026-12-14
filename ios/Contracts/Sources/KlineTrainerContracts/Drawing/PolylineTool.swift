@@ -61,11 +61,22 @@ public struct PolylineTool: DrawingTool {
         scheme: AppColorScheme,
         isSelected: Bool
     ) {
+        render(ctx: ctx, mapper: mapper, drawing: drawing, scheme: scheme, skin: .default, isSelected: isSelected)
+    }
+
+    public func render(
+        ctx: CGContext,
+        mapper: CoordinateMapper,
+        drawing: DrawingObject,
+        scheme: AppColorScheme,
+        skin: AppChartSkin,
+        isSelected: Bool
+    ) {
         _ = isSelected
         guard let segments = Self.visibleSegments(for: drawing, mapper: mapper) else { return }
         ctx.saveGState()
         defer { ctx.restoreGState() }
-        let rgba = DrawingColorResolver.resolve(drawing.colorToken, scheme: scheme)
+        let rgba = DrawingColorResolver.resolve(drawing.colorToken, scheme: scheme, skin: skin)
         ctx.setStrokeColor(CGColor(
             srgbRed: CGFloat(rgba.red),
             green: CGFloat(rgba.green),

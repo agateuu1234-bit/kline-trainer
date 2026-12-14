@@ -56,6 +56,7 @@ struct TradeActionBar: View {
     let lowerPeriod: Period
     @Binding var activePanel: PanelId
     var paneMode: PaneDisplayMode = .dual
+    var chartSkin: AppChartSkin = .default
     let buyEnabled: Bool
     let sellEnabled: Bool
     let holdLabel: String           // "持有" / "观察"
@@ -70,6 +71,24 @@ struct TradeActionBar: View {
     let onBuy: () -> Void
     let onSell: () -> Void
     let onHold: () -> Void
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var palette: AppPalette {
+        let baseScheme: AppColorScheme = colorScheme == .dark ? .dark : .light
+        return AppPalette.palette(for: chartSkin.effectiveColorScheme(for: baseScheme), skin: chartSkin)
+    }
+
+    private var buyTint: Color {
+        chartSkin == .normal ? .red : palette.skinTokens.chrome.buyButtonTint.swiftUIColor
+    }
+
+    private var sellTint: Color {
+        chartSkin == .normal ? .green : palette.skinTokens.chrome.sellButtonTint.swiftUIColor
+    }
+
+    private var panelAccent: Color {
+        chartSkin == .normal ? .red : palette.skinTokens.chrome.activePanelAccent.swiftUIColor
+    }
 
     var body: some View {
         if isCompactLandscape {
@@ -90,9 +109,9 @@ struct TradeActionBar: View {
             Text(content.priceLabel)
                 .font(.system(size: 10.5)).foregroundStyle(.secondary)
                 .lineLimit(1).fixedSize()
-            Button("买入", action: onBuy).disabled(!buyEnabled).tint(.red)
+            Button("买入", action: onBuy).disabled(!buyEnabled).tint(buyTint)
                 .accessibilityLabel("买入").frame(maxWidth: .infinity)
-            Button("卖出", action: onSell).disabled(!sellEnabled).tint(.green)
+            Button("卖出", action: onSell).disabled(!sellEnabled).tint(sellTint)
                 .accessibilityLabel("卖出").frame(maxWidth: .infinity)
             Button(holdLabel, action: onHold)
                 .accessibilityLabel(holdLabel).frame(maxWidth: .infinity)
@@ -159,12 +178,12 @@ struct TradeActionBar: View {
         HStack(spacing: 6) {
             Button("买入", action: onBuy)
                 .disabled(!buyEnabled)
-                .tint(.red)
+                .tint(buyTint)
                 .frame(width: 64)
                 .accessibilityLabel("买入")
             Button("卖出", action: onSell)
                 .disabled(!sellEnabled)
-                .tint(.green)
+                .tint(sellTint)
                 .frame(width: 64)
                 .accessibilityLabel("卖出")
             Button(holdLabel, action: onHold)
@@ -181,7 +200,7 @@ struct TradeActionBar: View {
                     .frame(maxWidth: .infinity)
             }
             .disabled(!buyEnabled)
-            .tint(.red)
+            .tint(buyTint)
             .frame(width: padActionButtonWidth)
             .accessibilityLabel("买入")
             Button(action: onSell) {
@@ -190,7 +209,7 @@ struct TradeActionBar: View {
                     .frame(maxWidth: .infinity)
             }
             .disabled(!sellEnabled)
-            .tint(.green)
+            .tint(sellTint)
             .frame(width: padActionButtonWidth)
             .accessibilityLabel("卖出")
             Button(action: onHold) {
@@ -218,11 +237,11 @@ struct TradeActionBar: View {
             let label = (visiblePanel == .upper ? upperPeriod : lowerPeriod).shortLabel
             Text(label)
                 .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(.red)
+                .foregroundStyle(panelAccent)
                 .padding(.horizontal, 12)
                 .frame(height: 28)
-                .background(Color.red.opacity(0.12), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(Color.red.opacity(0.45), lineWidth: 1))
+                .background(panelAccent.opacity(0.12), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(panelAccent.opacity(0.45), lineWidth: 1))
                 .accessibilityLabel("下单周期 \(label)")
         }
     }

@@ -97,13 +97,15 @@ extension KLineView {
         scheme: AppColorScheme
     ) {
         guard !items.isEmpty else { return }
+        let skin = renderState.chartSkin
         let font = UIFont.monospacedDigitSystemFont(ofSize: 10, weight: .medium)
         var cursorX = origin.x
         for item in items {
             let color = IndicatorColorPalette.uiColor(
                 IndicatorColorPalette.legibleTextRGBA(
-                    for: item.resolvedColor(for: scheme),
+                    for: item.resolvedColor(for: scheme, skin: skin),
                     scheme: scheme,
+                    skin: skin,
                     minContrast: 4.5,
                     backdropOpacity: 1.0
                 )
@@ -127,7 +129,7 @@ extension KLineView {
         scheme: AppColorScheme
     ) {
         guard clipRect.width > 16 else { return }
-        let palette = UIChartPalette.forScheme(scheme)
+        let palette = currentPalette
         let fadeBase = showsFusedTopBar
             ? blendedColor(foreground: palette.gridLine, alpha: 0.16, over: palette.background)
             : palette.background
@@ -203,13 +205,15 @@ extension KLineView {
         backdropOpacity: Double = 1.0
     ) {
         guard !items.isEmpty, origin.x < maxX else { return }
+        let skin = renderState.chartSkin
         let font = UIFont.monospacedDigitSystemFont(ofSize: 10, weight: .medium)
         var cursorX = origin.x
         for item in items {
             let color = IndicatorColorPalette.uiColor(
                 IndicatorColorPalette.legibleTextRGBA(
-                    for: item.resolvedColor(for: scheme),
+                    for: item.resolvedColor(for: scheme, skin: skin),
                     scheme: scheme,
+                    skin: skin,
                     minContrast: 4.5,
                     backdropOpacity: backdropOpacity
                 )
@@ -245,7 +249,7 @@ extension KLineView {
     ) {
         let topBarRect = legend.topBarRect
         guard topBarRect.width > 0, topBarRect.height > 0 else { return }
-        let palette = UIChartPalette.forScheme(scheme)
+        let palette = currentPalette
         let hairline = 1.0 / max(1, traitCollection.displayScale)
 
         drawFusedTopBarChrome(ctx: ctx, topBarRect: topBarRect, palette: palette, hairline: hairline)
@@ -280,7 +284,7 @@ extension KLineView {
         let firstRowHeight = min(24, topBarRect.height)
         let labelText = renderState.panel.period.shortLabel
         let pillFont = UIFont.systemFont(ofSize: 10, weight: .semibold)
-        let pillTextColor: UIColor = isPanelActive ? .systemRed : palette.text.withAlphaComponent(0.88)
+        let pillTextColor: UIColor = isPanelActive ? palette.activePanelAccent : palette.text.withAlphaComponent(0.88)
         let pillAttrs: [NSAttributedString.Key: Any] = [.font: pillFont, .foregroundColor: pillTextColor]
         let textSize = (labelText as NSString).size(withAttributes: pillAttrs)
         let pillWidth = min(44, max(24, ceil(textSize.width) + 10))
@@ -293,14 +297,14 @@ extension KLineView {
         )
         let pillPath = UIBezierPath(roundedRect: pillRect, cornerRadius: 4)
         let fillColor = isPanelActive
-            ? UIColor.systemRed.withAlphaComponent(0.14)
+            ? palette.activePanelAccent.withAlphaComponent(0.14)
             : palette.gridLine.withAlphaComponent(0.32)
         ctx.saveGState()
         ctx.setFillColor(fillColor.cgColor)
         ctx.addPath(pillPath.cgPath)
         ctx.fillPath()
         if isPanelActive {
-            ctx.setStrokeColor(UIColor.systemRed.withAlphaComponent(0.55).cgColor)
+            ctx.setStrokeColor(palette.activePanelAccent.withAlphaComponent(0.55).cgColor)
             ctx.setLineWidth(hairline)
             ctx.addPath(pillPath.cgPath)
             ctx.strokePath()

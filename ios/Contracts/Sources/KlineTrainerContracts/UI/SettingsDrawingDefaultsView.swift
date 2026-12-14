@@ -99,11 +99,16 @@ private extension SettingsDrawingDefaultsView {
         DrawingGlobalDefaults.toolDisplayName(for: selectedTool)
     }
 
+    var activeChartSkin: AppChartSkin {
+        settings.settings.chartSkin
+    }
+
     var effectiveScheme: AppColorScheme {
-        resolveColorScheme(
+        let baseScheme = resolveColorScheme(
             displayMode: settings.settings.displayMode,
             traitIsDark: colorScheme == .dark
         )
+        return activeChartSkin.effectiveColorScheme(for: baseScheme)
     }
 
     var isEditingEnabled: Bool {
@@ -153,7 +158,8 @@ private extension SettingsDrawingDefaultsView {
                 tool: selectedTool,
                 geometricStyle: draftDefaults.style(for: selectedTool),
                 textStyle: draftDefaults.textStyle,
-                effectiveScheme: effectiveScheme
+                effectiveScheme: effectiveScheme,
+                chartSkin: activeChartSkin
             )
 
             Text(
@@ -169,7 +175,8 @@ private extension SettingsDrawingDefaultsView {
                 DrawingTextStyleParams(
                     style: draftDefaults.textStyle,
                     enabled: isEditingEnabled,
-                    scheme: effectiveScheme
+                    scheme: effectiveScheme,
+                    chartSkin: activeChartSkin
                 ) { mutate in
                     applyDraftChange({ defaults in
                         var textStyle = defaults.textStyle
@@ -182,7 +189,8 @@ private extension SettingsDrawingDefaultsView {
                     style: draftDefaults.style(for: selectedTool),
                     enabled: isEditingEnabled,
                     toolType: selectedTool,
-                    scheme: effectiveScheme
+                    scheme: effectiveScheme,
+                    chartSkin: activeChartSkin
                 ) { mutate in
                     applyDraftChange({ defaults in
                         var style = defaults.style(for: selectedTool)
@@ -230,6 +238,7 @@ private extension SettingsDrawingDefaultsView {
                 magnification: draftDefaults.loupeMagnification,
                 previewSource: nil,
                 effectiveScheme: effectiveScheme,
+                chartSkin: activeChartSkin,
                 isEditingEnabled: isEditingEnabled,
                 onSetContinuousDrawingEnabled: { v in
                     applyDraftChange({ $0.continuousDrawingEnabled = v }, debounced: false)

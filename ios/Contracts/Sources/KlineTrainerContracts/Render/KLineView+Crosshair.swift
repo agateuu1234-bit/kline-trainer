@@ -73,16 +73,17 @@ extension KLineView {
         // 背景
         ctx.saveGState()
         let bg = UIBezierPath(roundedRect: card, cornerRadius: 9)
-        UIColor.black.withAlphaComponent(0.82).setFill(); bg.fill()
-        UIColor(white: 0.25, alpha: 1).setStroke(); bg.lineWidth = 0.5; bg.stroke()
+        let palette = currentPalette
+        palette.crosshairCardBackground.setFill(); bg.fill()
+        palette.crosshairCardBorder.setStroke(); bg.lineWidth = 0.5; bg.stroke()
         ctx.restoreGState()
 
         func color(_ c: CrosshairSidebarContent.ValueColor) -> UIColor {
             switch c {
-            case .up:   return currentPalette.candleUp      // 红涨（Theme.swift UIChartPalette.candleUp）
-            case .down: return currentPalette.candleDown    // 绿跌（UIChartPalette.candleDown）
-            case .flat: return .white
-            case .neutral: return UIColor(red: 0.94, green: 0.82, blue: 0.23, alpha: 1)   // 黄
+            case .up:   return palette.candleUp
+            case .down: return palette.candleDown
+            case .flat: return palette.crosshairCardFlat
+            case .neutral: return palette.crosshairCardNeutral
             }
         }
         func draw(_ s: String, _ rect: CGRect, _ col: UIColor, size: CGFloat = 10,
@@ -109,7 +110,7 @@ extension KLineView {
         // 字段行：标签左、值右
         for row in content.rows {
             draw(row.label, CGRect(x: lx, y: cy, width: innerW, height: rowH),
-                 UIColor(white: 0.55, alpha: 1), weight: .regular)
+                 palette.crosshairCardLabel, weight: .regular)
             draw(row.value, CGRect(x: lx, y: cy, width: innerW, height: rowH), color(row.color), align: .right)
             cy += rowH
         }

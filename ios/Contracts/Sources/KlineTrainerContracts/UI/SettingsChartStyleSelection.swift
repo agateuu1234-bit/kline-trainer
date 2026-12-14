@@ -98,6 +98,34 @@ public struct OptimisticSubChartBarStyleState: Equatable, Sendable {
     }
 }
 
+/// 平台无关的「图表主题皮肤」乐观选择状态机。
+public struct OptimisticChartSkinState: Equatable, Sendable {
+    private var core: OptimisticStyleSelectionCore<AppChartSkin>
+
+    public var selectedSkin: AppChartSkin { core.selectedStyle }
+
+    public init(initialSkin: AppChartSkin) {
+        self.core = OptimisticStyleSelectionCore(initialStyle: initialSkin)
+    }
+
+    public mutating func select(_ newSkin: AppChartSkin) -> UInt64? {
+        core.select(newSkin)
+    }
+
+    public mutating func completeSuccess(token: UInt64) {
+        core.completeSuccess(token: token)
+    }
+
+    @discardableResult
+    public mutating func failAndRollbackIfLatest(token: UInt64, storeSkin: AppChartSkin) -> Bool {
+        core.failAndRollbackIfLatest(token: token, storeStyle: storeSkin)
+    }
+
+    public mutating func syncFromStore(_ storeSkin: AppChartSkin) {
+        core.syncFromStore(storeSkin)
+    }
+}
+
 /// 同步串行化合并协调器：确保用户快速连点主图或副图形态时按点击顺序排队并在单条串行写队列中合并最新目标，
 /// 彻底避免多条独立 Task 竞态倒挂导致较早选择覆盖较晚选择。
 @MainActor
@@ -105,6 +133,7 @@ public struct OptimisticSubChartBarStyleState: Equatable, Sendable {
 public final class ChartStyleSelectionController {
     public private(set) var selectionState: OptimisticCandleGlyphStyleState
     public private(set) var subChartSelectionState: OptimisticSubChartBarStyleState
+    public private(set) var skinSelectionState: OptimisticChartSkinState
     public private(set) var failureSequence: Int = 0
     public private(set) var lastFailureMessage: String?
 
@@ -112,9 +141,12 @@ public final class ChartStyleSelectionController {
     @ObservationIgnored private let currentStoreStyle: @MainActor () -> CandleGlyphStyle
     @ObservationIgnored private let persistSubChart: @MainActor (SubChartBarStyle) async throws -> Void
     @ObservationIgnored private let currentStoreSubChartStyle: @MainActor () -> SubChartBarStyle
+    @ObservationIgnored private let persistSkin: @MainActor (AppChartSkin) async throws -> Void
+    @ObservationIgnored private let currentStoreSkin: @MainActor () -> AppChartSkin
 
     @ObservationIgnored private var pendingMainTarget: (style: CandleGlyphStyle, token: UInt64)?
     @ObservationIgnored private var pendingSubChartTarget: (style: SubChartBarStyle, token: UInt64)?
+    @ObservationIgnored private var pendingSkinTarget: (skin: AppChartSkin, token: UInt64)?
     @ObservationIgnored private var drainTask: Task<Void, Never>?
 
     private struct WeakStoreEntry {
@@ -130,6 +162,10 @@ public final class ChartStyleSelectionController {
 
     public var selectedSubChartStyle: SubChartBarStyle {
         subChartSelectionState.selectedStyle
+    }
+
+    public var selectedChartSkin: AppChartSkin {
+        skinSelectionState.selectedSkin
     }
 
     /// 按 `SettingsStore` 实例生命周期复用同一串行选择协调器，
@@ -151,14 +187,20 @@ public final class ChartStyleSelectionController {
         currentStoreStyle: @escaping @MainActor () -> CandleGlyphStyle,
         initialSubChartStyle: SubChartBarStyle = .default,
         persistSubChart: (@MainActor (SubChartBarStyle) async throws -> Void)? = nil,
-        currentStoreSubChartStyle: (@MainActor () -> SubChartBarStyle)? = nil
+        currentStoreSubChartStyle: (@MainActor () -> SubChartBarStyle)? = nil,
+        initialChartSkin: AppChartSkin = .default,
+        persistChartSkin: (@MainActor (AppChartSkin) async throws -> Void)? = nil,
+        currentStoreChartSkin: (@MainActor () -> AppChartSkin)? = nil
     ) {
         self.selectionState = OptimisticCandleGlyphStyleState(initialStyle: initialStyle)
         self.subChartSelectionState = OptimisticSubChartBarStyleState(initialStyle: initialSubChartStyle)
+        self.skinSelectionState = OptimisticChartSkinState(initialSkin: initialChartSkin)
         self.persist = persist
         self.currentStoreStyle = currentStoreStyle
         self.persistSubChart = persistSubChart ?? { _ in }
         self.currentStoreSubChartStyle = currentStoreSubChartStyle ?? { initialSubChartStyle }
+        self.persistSkin = persistChartSkin ?? { _ in }
+        self.currentStoreSkin = currentStoreChartSkin ?? { initialChartSkin }
     }
 
     public convenience init(settings: SettingsStore) {
@@ -178,6 +220,14 @@ public final class ChartStyleSelectionController {
             },
             currentStoreSubChartStyle: { [weak settings] in
                 settings?.settings.subChartBarStyle ?? .default
+            },
+            initialChartSkin: settings.settings.chartSkin,
+            persistChartSkin: { [weak settings] skin in
+                guard let settings else { return }
+                try await settings.update { $0.chartSkin = skin }
+            },
+            currentStoreChartSkin: { [weak settings] in
+                settings?.settings.chartSkin ?? .default
             }
         )
     }
@@ -194,12 +244,22 @@ public final class ChartStyleSelectionController {
         scheduleDrainIfNeeded()
     }
 
+    public func selectChartSkin(_ skin: AppChartSkin) {
+        guard let token = skinSelectionState.select(skin) else { return }
+        pendingSkinTarget = (skin, token)
+        scheduleDrainIfNeeded()
+    }
+
     public func syncFromStore(_ storeStyle: CandleGlyphStyle) {
         selectionState.syncFromStore(storeStyle)
     }
 
     public func syncSubChartFromStore(_ storeStyle: SubChartBarStyle) {
         subChartSelectionState.syncFromStore(storeStyle)
+    }
+
+    public func syncChartSkinFromStore(_ storeSkin: AppChartSkin) {
+        skinSelectionState.syncFromStore(storeSkin)
     }
 
     internal func waitUntilIdle() async {
@@ -217,7 +277,7 @@ public final class ChartStyleSelectionController {
 
     private func drainPendingSelections() async {
         defer { drainTask = nil }
-        while pendingMainTarget != nil || pendingSubChartTarget != nil {
+        while pendingMainTarget != nil || pendingSubChartTarget != nil || pendingSkinTarget != nil {
             if let target = pendingMainTarget {
                 pendingMainTarget = nil
                 await persistMainTarget(target)
@@ -225,6 +285,10 @@ public final class ChartStyleSelectionController {
             if let subTarget = pendingSubChartTarget {
                 pendingSubChartTarget = nil
                 await persistSubChartTarget(subTarget)
+            }
+            if let skinTarget = pendingSkinTarget {
+                pendingSkinTarget = nil
+                await persistSkinTarget(skinTarget)
             }
         }
     }
@@ -252,6 +316,21 @@ public final class ChartStyleSelectionController {
             if subChartSelectionState.failAndRollbackIfLatest(
                 token: target.token,
                 storeStyle: currentStoreSubChartStyle()
+            ) {
+                lastFailureMessage = "保存失败，请重试"
+                failureSequence &+= 1
+            }
+        }
+    }
+
+    private func persistSkinTarget(_ target: (skin: AppChartSkin, token: UInt64)) async {
+        do {
+            try await persistSkin(target.skin)
+            skinSelectionState.completeSuccess(token: target.token)
+        } catch {
+            if skinSelectionState.failAndRollbackIfLatest(
+                token: target.token,
+                storeSkin: currentStoreSkin()
             ) {
                 lastFailureMessage = "保存失败，请重试"
                 failureSequence &+= 1

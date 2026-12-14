@@ -20,6 +20,7 @@ struct DrawingStyleParams: View {
     let enabled: Bool
     let toolType: DrawingToolType
     let scheme: AppColorScheme
+    var chartSkin: AppChartSkin = .default
     /// D49：写入路由由调用方提供（有选中 → 改那条线；无选中 → 改默认）。
     /// ⚠️ codex 整支 R3（本 PR 引入的回归修复）：传的是**变更意图**（mutation 闭包），不是完整对象。
     ///   `commit` **绝不能**再从 `style`（本视图渲染那一刻捕获的快照）出发拼下一个值——若两个控件
@@ -166,7 +167,7 @@ struct DrawingStyleParams: View {
     }
 
     private func swatchColor(_ token: DrawingColorToken) -> Color {
-        let c = DrawingColorResolver.resolve(token, scheme: scheme)
+        let c = DrawingColorResolver.resolve(token, scheme: scheme, skin: chartSkin)
         return Color(red: c.red, green: c.green, blue: c.blue)
     }
 

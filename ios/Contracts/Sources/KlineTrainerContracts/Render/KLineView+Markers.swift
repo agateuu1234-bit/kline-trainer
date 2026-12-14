@@ -42,14 +42,28 @@ extension KLineView {
             let color: UIColor
             let letter: String
             let glyphColor: UIColor
+            let strokeColor: UIColor?
             switch p.direction {
-            case .buy:  color = currentPalette.candleUp;   letter = "B"; glyphColor = .white
-            case .sell: color = currentPalette.candleDown; letter = "S"; glyphColor = .black
+            case .buy:
+                color = currentPalette.buyMarkerFill
+                letter = "B"
+                glyphColor = currentPalette.buyMarkerText
+                strokeColor = currentPalette.buyMarkerStroke
+            case .sell:
+                color = currentPalette.sellMarkerFill
+                letter = "S"
+                glyphColor = currentPalette.sellMarkerText
+                strokeColor = currentPalette.sellMarkerStroke
             }
             color.setFill()
             let dotRect = CGRect(x: p.center.x - radius, y: p.center.y - radius,
                                  width: radius * 2, height: radius * 2)
             ctx.fillEllipse(in: dotRect)
+            if let strokeColor {
+                ctx.setStrokeColor(strokeColor.cgColor)
+                ctx.setLineWidth(1.0)
+                ctx.strokeEllipse(in: dotRect.insetBy(dx: 0.5, dy: 0.5))
+            }
 
             let textAttrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: glyphColor]
             let str = letter as NSString

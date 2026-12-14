@@ -17,6 +17,7 @@ enum SettingsDAOImpl {
     private static let keyPeriodPaneConfig = "period_pane_config"
     private static let keyCandleGlyphStyle = "candle_glyph_style"
     private static let keySubChartBarStyle = "sub_chart_bar_style"
+    private static let keyChartSkin = "chart_skin"
 
     static func loadSettings(_ db: Database) throws -> AppSettings {
         // R1 修订（codex high-2）：分 missing vs malformed 两路。
@@ -40,6 +41,7 @@ enum SettingsDAOImpl {
         let periodPaneConfig = PeriodPaneConfig.decodeTolerant(from: dict[keyPeriodPaneConfig])
         let candleGlyphStyle = CandleGlyphStyle.decodeTolerant(from: dict[keyCandleGlyphStyle])
         let subChartBarStyle = SubChartBarStyle.decodeTolerant(from: dict[keySubChartBarStyle])
+        let chartSkin = AppChartSkin.decodeTolerant(from: dict[keyChartSkin])
 
         return AppSettings(commissionRate: commissionRate,
                            minCommissionEnabled: minCommissionEnabled,
@@ -51,7 +53,8 @@ enum SettingsDAOImpl {
                            chartIndicatorConfig: chartIndicatorConfig,
                            periodPaneConfig: periodPaneConfig,
                            candleGlyphStyle: candleGlyphStyle,
-                           subChartBarStyle: subChartBarStyle)
+                           subChartBarStyle: subChartBarStyle,
+                           chartSkin: chartSkin)
     }
 
     private static func parseDouble(_ raw: String?, default def: Double) throws -> Double {
@@ -193,6 +196,13 @@ enum SettingsDAOImpl {
             defaultValue: .default,
             encode: { $0.rawValue }
         )
+        try saveDefaultableJSONSetting(
+            db,
+            key: keyChartSkin,
+            value: s.chartSkin,
+            defaultValue: .default,
+            encode: { $0.rawValue }
+        )
     }
 
     private static func saveDefaultableJSONSetting<T: Equatable>(
@@ -289,7 +299,8 @@ enum SettingsDAOImpl {
             keyChartIndicatorConfig,
             keyPeriodPaneConfig,
             keyCandleGlyphStyle,
-            keySubChartBarStyle
+            keySubChartBarStyle,
+            keyChartSkin
         ])
     }
 

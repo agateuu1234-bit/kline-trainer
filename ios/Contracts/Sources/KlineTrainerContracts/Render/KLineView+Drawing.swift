@@ -18,6 +18,7 @@ extension KLineView {
                       drawings: [DrawingObject],
                       period: Period,
                       scheme: AppColorScheme,
+                      skin: AppChartSkin = .default,
                       selectedDrawingID: DrawingID?,
                       editingTextDrawingID: DrawingID? = nil,
                       timeRulerDays: [DrawingID: Int] = [:],
@@ -29,6 +30,7 @@ extension KLineView {
                           drawings: drawings,
                           period: period,
                           scheme: scheme,
+                          skin: skin,
                           selectedDrawingID: selectedDrawingID,
                           editingTextDrawingID: editingTextDrawingID,
                           timeRulerDays: timeRulerDays,
@@ -42,6 +44,7 @@ extension KLineView {
                              drawings: [DrawingObject],
                              period: Period,
                              scheme: AppColorScheme,
+                             skin: AppChartSkin = .default,
                              selectedDrawingID: DrawingID?,
                              editingTextDrawingID: DrawingID? = nil,
                              timeRulerDays: [DrawingID: Int] = [:],
@@ -65,22 +68,22 @@ extension KLineView {
             if let activePreview {
                 if let cycleTool = tool as? CycleLineTool {
                     cycleTool.render(ctx: ctx, mapper: mapper, drawing: drawing, scheme: scheme,
-                                     isSelected: isSelected, preview: activePreview)
+                                     skin: skin, isSelected: isSelected, preview: activePreview)
                 } else if let fibTool = tool as? FibonacciTimeTool {
                     fibTool.render(ctx: ctx, mapper: mapper, drawing: drawing, scheme: scheme,
-                                   isSelected: isSelected, preview: activePreview)
+                                   skin: skin, isSelected: isSelected, preview: activePreview)
                 } else {
                     tool.render(ctx: ctx, mapper: mapper, drawing: drawing, scheme: scheme,
-                                isSelected: isSelected)
+                                skin: skin, isSelected: isSelected)
                 }
             } else if drawing.toolType == .text,
                       let textTool = tool as? TextTool,
                       drawing.id == DrawingSession.textDraftPreviewID || drawing.id == editingTextDrawingID {
                 textTool.render(ctx: ctx, mapper: mapper, drawing: drawing, scheme: scheme,
-                                isSelected: isSelected, allowEmptyPlaceholder: true)
+                                skin: skin, isSelected: isSelected, allowEmptyPlaceholder: true)
             } else {
                 tool.render(ctx: ctx, mapper: mapper, drawing: drawing, scheme: scheme,
-                            isSelected: isSelected)
+                            skin: skin, isSelected: isSelected)
             }
 
             // KLineView+Drawing.swift —— tool.render 之后画价格标签。UIKit 层【零决策】：画不画/文字/色/对齐全在 labelContent，
@@ -88,7 +91,7 @@ extension KLineView {
             if drawing.toolType == .horizontal,
                let g = HorizontalLineTool.visibleGeometry(for: drawing, mapper: mapper) {   // nil = segment/超界射线/价格超出可见区间（fail-closed，codex branch-R3）
                 if let content = DrawingLabelLayout.labelContent(for: drawing, lineVisible: true) {
-                    let rgba = DrawingColorResolver.resolve(content.colorToken, scheme: scheme)
+                    let rgba = DrawingColorResolver.resolve(content.colorToken, scheme: scheme, skin: skin)
                     let color = UIColor(red: CGFloat(rgba.red), green: CGFloat(rgba.green), blue: CGFloat(rgba.blue), alpha: CGFloat(rgba.alpha))
                     // fontSize 先 clamp 再进 UIKit（codex branch-R5 medium）：持久化的 fontSize 是任意 Int，
                     // 负数 / 极大值原样喂给 UIFont + size(withAttributes:) 会让 CoreText 崩溃/卡死/极慢——
@@ -106,7 +109,7 @@ extension KLineView {
                     }
                 }
             } else if let batch = DrawingRatioLabelLayout.batch(for: drawing, mapper: mapper) {
-                let rgba = DrawingColorResolver.resolve(drawing.textColorToken, scheme: scheme)
+                let rgba = DrawingColorResolver.resolve(drawing.textColorToken, scheme: scheme, skin: skin)
                 let color = UIColor(red: CGFloat(rgba.red), green: CGFloat(rgba.green), blue: CGFloat(rgba.blue), alpha: CGFloat(rgba.alpha))
                 let attrs: [NSAttributedString.Key: Any] = [
                     .font: UIFont.monospacedDigitSystemFont(
@@ -142,7 +145,7 @@ extension KLineView {
                     items = []
                 }
                 if !items.isEmpty {
-                    let rgba = DrawingColorResolver.resolve(drawing.textColorToken, scheme: scheme)
+                    let rgba = DrawingColorResolver.resolve(drawing.textColorToken, scheme: scheme, skin: skin)
                     let color = UIColor(red: CGFloat(rgba.red), green: CGFloat(rgba.green), blue: CGFloat(rgba.blue), alpha: CGFloat(rgba.alpha))
                     let attrs: [NSAttributedString.Key: Any] = [
                         .font: UIFont.systemFont(ofSize: DrawingLabelLayout.sanitizedFontSize(drawing.fontSize)),
@@ -164,7 +167,7 @@ extension KLineView {
                       let geom = TimeRulerTool.visibleGeometry(drawing: drawing, mapper: mapper) {
                 let days = timeRulerDays[drawing.id] ?? TimeRulerMetrics.fallbackDays(bars: geom.barCount, period: period)
                 let text = TimeRulerMetrics.formattedText(bars: geom.barCount, days: days)
-                let rgba = DrawingColorResolver.resolve(drawing.colorToken, scheme: scheme)
+                let rgba = DrawingColorResolver.resolve(drawing.colorToken, scheme: scheme, skin: skin)
                 let color = UIColor(red: CGFloat(rgba.red), green: CGFloat(rgba.green), blue: CGFloat(rgba.blue), alpha: CGFloat(rgba.alpha))
                 let attrs: [NSAttributedString.Key: Any] = [
                     .font: UIFont.systemFont(ofSize: DrawingLabelLayout.sanitizedFontSize(drawing.fontSize)),
@@ -236,6 +239,7 @@ extension KLineView {
             mapper: mapper,
             pendingAnchors: pendingAnchors,
             scheme: scheme,
+            skin: renderState.chartSkin,
             colorToken: colorToken,
             thickness: thickness,
             lineStyle: lineStyle,
@@ -248,6 +252,7 @@ extension KLineView {
                                     mapper: CoordinateMapper,
                                     pendingAnchors: [DrawingAnchor],
                                     scheme: AppColorScheme,
+                                    skin: AppChartSkin = .default,
                                     colorToken: DrawingColorToken,
                                     thickness: Int,
                                     lineStyle: LineStyle,
@@ -255,7 +260,7 @@ extension KLineView {
                                     includeNodes: Bool = true) {
         let elements = DrawingPendingGeometry.elements(anchors: pendingAnchors, mapper: mapper)
         if !elements.segments.isEmpty {
-            let rgba = DrawingColorResolver.resolve(colorToken, scheme: scheme)
+            let rgba = DrawingColorResolver.resolve(colorToken, scheme: scheme, skin: skin)
             ctx.saveGState()
             ctx.clip(to: mapper.viewport.mainChartFrame)
             ctx.setStrokeColor(red: CGFloat(rgba.red),

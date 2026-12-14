@@ -55,10 +55,13 @@ public struct ReviewControlBar: View {
     private let horizontalSafeLeading: CGFloat
     private let horizontalSafeTrailing: CGFloat
     private let bottomSafeInset: CGFloat
+    private let chartSkin: AppChartSkin
     private let onAction: (ReviewControlAction) -> Void
+    @Environment(\.colorScheme) private var colorScheme
 
     public init(showsJumpToEnd: Bool, price: Double, upperPeriod: Period, lowerPeriod: Period,
                 activePanel: Binding<PanelId>, paneMode: PaneDisplayMode = .dual,
+                chartSkin: AppChartSkin = .default,
                 isCompactLandscape: Bool = false,
                 isSpaciousWidth: Bool = false,
                 landscapeHandedness: LandscapeHandedness = .rightHanded,
@@ -72,6 +75,7 @@ public struct ReviewControlBar: View {
         self.lowerPeriod = lowerPeriod
         self._activePanel = activePanel
         self.paneMode = paneMode
+        self.chartSkin = chartSkin
         self.isCompactLandscape = isCompactLandscape
         self.isSpaciousWidth = isSpaciousWidth
         self.landscapeHandedness = landscapeHandedness
@@ -80,6 +84,13 @@ public struct ReviewControlBar: View {
         self.horizontalSafeTrailing = horizontalSafeTrailing
         self.bottomSafeInset = bottomSafeInset
         self.onAction = onAction
+    }
+
+    private var panelAccent: Color {
+        guard chartSkin != .normal else { return .red }
+        let baseScheme: AppColorScheme = colorScheme == .dark ? .dark : .light
+        return AppPalette.palette(for: chartSkin.effectiveColorScheme(for: baseScheme), skin: chartSkin)
+            .skinTokens.chrome.activePanelAccent.swiftUIColor
     }
 
     public var body: some View {
@@ -203,11 +214,11 @@ public struct ReviewControlBar: View {
             let label = (visiblePanel == .upper ? upperPeriod : lowerPeriod).shortLabel
             Text(label)
                 .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(.red)
+                .foregroundStyle(panelAccent)
                 .padding(.horizontal, 12)
                 .frame(height: 28)
-                .background(Color.red.opacity(0.12), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(Color.red.opacity(0.45), lineWidth: 1))
+                .background(panelAccent.opacity(0.12), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(panelAccent.opacity(0.45), lineWidth: 1))
                 .accessibilityLabel("步进周期 \(label)")
         }
     }
