@@ -96,6 +96,8 @@ public final class TrainingEngine {
     public var indicatorCycleState: ChartIndicatorCycleState = ChartIndicatorCycleState.initial(for: .default)
     /// WP-A1：局内主图 K 线形态样式（仅作用于主图与放大镜视觉渲染，不影响真实 OHLC 撮合与读数）。
     public var candleGlyphStyle: CandleGlyphStyle = .default
+    /// WP-A1b：局内副图柱状/连续形态样式。
+    public var subChartBarStyle: SubChartBarStyle = .default
 
     public var effectiveChartIndicatorConfig: ChartIndicatorConfig {
         chartIndicatorConfig.applying(cycleState: indicatorCycleState)

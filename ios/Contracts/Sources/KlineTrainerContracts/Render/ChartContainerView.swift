@@ -145,6 +145,7 @@ public struct ChartContainerView: UIViewRepresentable {
             let globalTickIndex: Int
             let indicatorConfig: ChartIndicatorConfig
             let candleGlyphStyle: CandleGlyphStyle
+            let subChartBarStyle: SubChartBarStyle
         }
         private var lastBuiltViewportKey: ViewportFreshnessKey?
         var arbiterForTesting: ChartGestureArbiter { arbiter }
@@ -169,7 +170,8 @@ public struct ChartContainerView: UIViewRepresentable {
                 candleCount: candleCount,
                 globalTickIndex: engine.tick.globalTickIndex,
                 indicatorConfig: engine.effectiveChartIndicatorConfig,
-                candleGlyphStyle: engine.candleGlyphStyle
+                candleGlyphStyle: engine.candleGlyphStyle,
+                subChartBarStyle: engine.subChartBarStyle
             )
         }
 
@@ -395,6 +397,7 @@ public struct ChartContainerView: UIViewRepresentable {
             _ = engine.chartIndicatorConfig
             _ = engine.indicatorCycleState
             _ = engine.candleGlyphStyle
+            _ = engine.subChartBarStyle
             _ = engine.paneMode
             _ = engine.activePanel
             _ = engine.drawingSession.selectedPanel

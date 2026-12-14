@@ -16,6 +16,7 @@ enum SettingsDAOImpl {
     private static let keyChartIndicatorConfig = "chart_indicator_config"
     private static let keyPeriodPaneConfig = "period_pane_config"
     private static let keyCandleGlyphStyle = "candle_glyph_style"
+    private static let keySubChartBarStyle = "sub_chart_bar_style"
 
     static func loadSettings(_ db: Database) throws -> AppSettings {
         // R1 修订（codex high-2）：分 missing vs malformed 两路。
@@ -38,6 +39,7 @@ enum SettingsDAOImpl {
         let chartIndicatorConfig = ChartIndicatorConfig.decodeTolerant(from: dict[keyChartIndicatorConfig])
         let periodPaneConfig = PeriodPaneConfig.decodeTolerant(from: dict[keyPeriodPaneConfig])
         let candleGlyphStyle = CandleGlyphStyle.decodeTolerant(from: dict[keyCandleGlyphStyle])
+        let subChartBarStyle = SubChartBarStyle.decodeTolerant(from: dict[keySubChartBarStyle])
 
         return AppSettings(commissionRate: commissionRate,
                            minCommissionEnabled: minCommissionEnabled,
@@ -48,7 +50,8 @@ enum SettingsDAOImpl {
                            drawingGlobalDefaults: drawingGlobalDefaults,
                            chartIndicatorConfig: chartIndicatorConfig,
                            periodPaneConfig: periodPaneConfig,
-                           candleGlyphStyle: candleGlyphStyle)
+                           candleGlyphStyle: candleGlyphStyle,
+                           subChartBarStyle: subChartBarStyle)
     }
 
     private static func parseDouble(_ raw: String?, default def: Double) throws -> Double {
@@ -183,6 +186,13 @@ enum SettingsDAOImpl {
             defaultValue: .default,
             encode: { $0.rawValue }
         )
+        try saveDefaultableJSONSetting(
+            db,
+            key: keySubChartBarStyle,
+            value: s.subChartBarStyle,
+            defaultValue: .default,
+            encode: { $0.rawValue }
+        )
     }
 
     private static func saveDefaultableJSONSetting<T: Equatable>(
@@ -278,7 +288,8 @@ enum SettingsDAOImpl {
             keyDrawingGlobalDefaults,
             keyChartIndicatorConfig,
             keyPeriodPaneConfig,
-            keyCandleGlyphStyle
+            keyCandleGlyphStyle,
+            keySubChartBarStyle
         ])
     }
 

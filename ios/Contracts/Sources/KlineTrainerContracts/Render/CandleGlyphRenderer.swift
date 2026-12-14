@@ -244,7 +244,7 @@ public enum CandleGlyphLayout {
 
 // MARK: - 内部几何辅助
 
-private extension CandleGlyphLayout {
+extension CandleGlyphLayout {
     struct MappedFullCandle {
         let cx: CGFloat
         let yOpen: CGFloat
@@ -277,22 +277,22 @@ private extension CandleGlyphLayout {
             && mapper.viewport.mainChartFrame.height > 0
     }
 
-    private static func safeCandleWidth(mapper: CoordinateMapper) -> CGFloat {
+    static func safeCandleWidth(mapper: CoordinateMapper) -> CGFloat {
         let w = mapper.viewport.geometry.candleWidth
         if w.isFinite, w > 0 { return w }
         return max(1.0, mapper.viewport.geometry.candleStep * 0.7)
     }
 
-    private static func safeDisplayScale(_ mapper: CoordinateMapper) -> CGFloat {
+    static func safeDisplayScale(_ mapper: CoordinateMapper) -> CGFloat {
         let s = mapper.displayScale
         return (s.isFinite && s > 0) ? s : 2.0
     }
 
-    private static func snap(_ value: CGFloat, scale: CGFloat) -> CGFloat {
+    static func snap(_ value: CGFloat, scale: CGFloat) -> CGFloat {
         (value * scale).rounded(.toNearestOrAwayFromZero) / scale
     }
 
-    private static func slotBounds(index: Int, mapper: CoordinateMapper) -> (minX: CGFloat, maxX: CGFloat, width: CGFloat) {
+    static func slotBounds(index: Int, mapper: CoordinateMapper) -> (minX: CGFloat, maxX: CGFloat, width: CGFloat) {
         let vp = mapper.viewport
         let step = vp.geometry.candleStep
         let scale = safeDisplayScale(mapper)
@@ -303,7 +303,7 @@ private extension CandleGlyphLayout {
         return (x0, max(x0 + minPixel, x1), max(minPixel, x1 - x0))
     }
 
-    private static func mapFullCandle(_ c: KLineCandle, index: Int, mapper: CoordinateMapper) -> MappedFullCandle? {
+    static func mapFullCandle(_ c: KLineCandle, index: Int, mapper: CoordinateMapper) -> MappedFullCandle? {
         guard c.open.isFinite, c.high.isFinite, c.low.isFinite, c.close.isFinite else { return nil }
         let cx = mapper.indexToX(index)
         let yOpen = mapper.priceToY(c.open)
@@ -314,7 +314,7 @@ private extension CandleGlyphLayout {
         return MappedFullCandle(cx: cx, yOpen: yOpen, yHigh: yHigh, yLow: yLow, yClose: yClose, isUp: c.close >= c.open)
     }
 
-    private static func mapBodyCandle(_ c: KLineCandle, index: Int, mapper: CoordinateMapper) -> MappedBodyCandle? {
+    static func mapBodyCandle(_ c: KLineCandle, index: Int, mapper: CoordinateMapper) -> MappedBodyCandle? {
         guard c.open.isFinite, c.high.isFinite, c.low.isFinite, c.close.isFinite else { return nil }
         let cx = mapper.indexToX(index)
         let yOpen = mapper.priceToY(c.open)

@@ -477,6 +477,7 @@ public struct TrainingView: View {
         trainingStackWithOverlays
         .onAppear {
             engine.candleGlyphStyle = lifecycle.coordinator.settings.settings.candleGlyphStyle
+            engine.subChartBarStyle = lifecycle.coordinator.settings.settings.subChartBarStyle
             periodSwipeController.dualPaneAxis = layoutConfig.dualPaneAxis
             refreshLandscapeIslandEdge()
             maybeAutoEnd()                                                       // M2：resume-at-maxTick
@@ -488,6 +489,9 @@ public struct TrainingView: View {
         }
         .onChange(of: lifecycle.coordinator.settings.settings.candleGlyphStyle) { _, newStyle in
             engine.candleGlyphStyle = newStyle
+        }
+        .onChange(of: lifecycle.coordinator.settings.settings.subChartBarStyle) { _, newStyle in
+            engine.subChartBarStyle = newStyle
         }
         .onChange(of: layoutConfig.dualPaneAxis) { _, newAxis in
             periodSwipeController.dualPaneAxis = newAxis

@@ -17,7 +17,14 @@ extension KLineView {
                 ctx.saveGState()
                 ctx.clip(to: slot.plotFrame)
                 drawSubChartRefLines(ctx: ctx, slot: slot, palette: palette, scale: scale)
-                drawSubChartBars(ctx: ctx, bars: slot.bars, scheme: scheme)
+                SubChartBarUIKitRenderer.draw(
+                    ctx: ctx,
+                    slot: slot,
+                    style: renderState.subChartBarStyle,
+                    palette: palette,
+                    scheme: scheme,
+                    displayScale: scale
+                )
                 drawSubChartPolylines(ctx: ctx, polylines: slot.polylines, scheme: scheme)
                 ctx.restoreGState()
             }
@@ -64,13 +71,6 @@ extension KLineView {
             ctx.strokePath()
         }
         ctx.setLineDash(phase: 0, lengths: [])
-    }
-
-    private func drawSubChartBars(ctx: CGContext, bars: [SubChartBarItem], scheme: AppColorScheme) {
-        for bar in bars where bar.rect.width > 0 && bar.rect.height > 0 {
-            ctx.setFillColor(IndicatorColorPalette.uiColor(bar.resolvedColor(for: scheme)).cgColor)
-            ctx.fill(bar.rect)
-        }
     }
 
     private func drawSubChartPolylines(

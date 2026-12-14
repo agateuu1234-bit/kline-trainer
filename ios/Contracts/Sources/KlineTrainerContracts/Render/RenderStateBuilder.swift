@@ -203,7 +203,8 @@ public enum RenderStateBuilder {
             ghostDrawingIDs: ghostDrawingIDs,
             selectedDrawingIsReadOnly: selectedDrawingIsReadOnly,
             candleGlyphStyle: engine.candleGlyphStyle,
-            visualCandles: stage.visualCandles)
+            visualCandles: stage.visualCandles,
+            subChartBarStyle: engine.subChartBarStyle)
     }
 
     @MainActor

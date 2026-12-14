@@ -30,10 +30,10 @@ struct SettingsChartStyleViewTests {
         #expect(SettingsChartStyleContent.heikinAshiNote.contains("真实 K 线价格"))
     }
 
-    @Test("分组列表覆盖全部 12 种形态且标题无违禁词")
+    @Test("分组列表覆盖全部 19 种形态且标题无违禁词")
     func groupCoverageAndNeutralCopy() {
         let allGrouped = CandleGlyphGroup.allCases.flatMap { SettingsChartStyleContent.styles(in: $0) }
-        #expect(allGrouped.count == 12)
+        #expect(allGrouped.count == 19)
         #expect(Set(allGrouped) == Set(CandleGlyphStyle.allCases))
         #expect(SettingsChartStyleContent.pageTitle == "K 线形态")
         let forbidden = ["摸鱼", "防偷窥", "老板键", "stealth"]

@@ -123,10 +123,25 @@ public struct MainChartOverlayData: Equatable, Sendable {
 public struct SubChartBarItem: Equatable, Sendable {
     public let rect: CGRect
     public let colorRole: IndicatorColorRole
+    public let slotMinX: CGFloat?
+    public let slotMaxX: CGFloat?
+    public let numericValue: Double?
+    public let barIndex: Int?
 
-    public init(rect: CGRect, colorRole: IndicatorColorRole) {
+    public init(
+        rect: CGRect,
+        colorRole: IndicatorColorRole,
+        slotMinX: CGFloat? = nil,
+        slotMaxX: CGFloat? = nil,
+        numericValue: Double? = nil,
+        barIndex: Int? = nil
+    ) {
         self.rect = rect
         self.colorRole = colorRole
+        self.slotMinX = slotMinX
+        self.slotMaxX = slotMaxX
+        self.numericValue = numericValue
+        self.barIndex = barIndex
     }
 
     public func resolvedColor(for scheme: AppColorScheme) -> AppColorRGBA {

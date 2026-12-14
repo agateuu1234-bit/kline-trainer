@@ -84,6 +84,8 @@ public struct KLineRenderState: Equatable, Sendable {
     public let candleGlyphStyle: CandleGlyphStyle
     /// WP-A1：平均 K 线（Heikin-Ashi）视觉渲染专用序列；非 `.heikinAshi` 形态时为 `nil`（严格与真实 OHLC `visibleCandles` 隔离）。
     public let visualCandles: ArraySlice<KLineCandle>?
+    /// WP-A1b：当前生效的副图柱状/连续形态样式。
+    public let subChartBarStyle: SubChartBarStyle
 
     public init(panel: PanelViewState,
                 frames: ChartPanelFrames,
@@ -110,7 +112,8 @@ public struct KLineRenderState: Equatable, Sendable {
                 ghostDrawingIDs: Set<DrawingID> = [],
                 selectedDrawingIsReadOnly: Bool = false,
                 candleGlyphStyle: CandleGlyphStyle = .default,
-                visualCandles: ArraySlice<KLineCandle>? = nil) {
+                visualCandles: ArraySlice<KLineCandle>? = nil,
+                subChartBarStyle: SubChartBarStyle = .default) {
         self.panel = panel
         self.frames = frames
         self.viewport = viewport
@@ -137,6 +140,7 @@ public struct KLineRenderState: Equatable, Sendable {
         self.selectedDrawingIsReadOnly = selectedDrawingIsReadOnly
         self.candleGlyphStyle = candleGlyphStyle
         self.visualCandles = visualCandles
+        self.subChartBarStyle = subChartBarStyle
     }
 
     public static let empty: KLineRenderState = .init(

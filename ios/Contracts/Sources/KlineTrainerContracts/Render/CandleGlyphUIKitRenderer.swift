@@ -6,7 +6,7 @@ import CoreGraphics
 import UIKit
 
 enum CandleGlyphUIKitRenderer {
-    fileprivate struct RenderContext {
+    struct RenderContext {
         let ctx: CGContext
         let mapper: CoordinateMapper
         let candles: ArraySlice<KLineCandle>
@@ -47,6 +47,9 @@ enum CandleGlyphUIKitRenderer {
             drawOHLCBars(rc)
         case .tightWaterfallBlocks, .roundedCapsule, .dumbbell, .ellipseBubble, .soft3DCylinder, .stepRibbonBlocks:
             drawMinimalGeometric(rc, style: style)
+        case .extremeEnvelope, .openCloseRibbon, .closeLineExtremeDots, .ecgPathLine,
+             .statisticalErrorBar, .horizontalDash, .directionalChevron:
+            drawNonBarStyles(rc, style: style)
         }
     }
 

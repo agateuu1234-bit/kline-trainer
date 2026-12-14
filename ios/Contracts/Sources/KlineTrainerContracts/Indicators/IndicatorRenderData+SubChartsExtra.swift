@@ -186,6 +186,22 @@ extension IndicatorRenderDataBuilder {
         }
     }
 
+    private static func snappedSlotBounds(
+        index: Int,
+        mapper: IndicatorMapper,
+        displayScale: CGFloat
+    ) -> (minX: CGFloat, maxX: CGFloat) {
+        let step = mapper.geometry.candleStep
+        let scale = (displayScale.isFinite && displayScale > 0) ? displayScale : 2.0
+        let rel = CGFloat(index - mapper.viewport.startIndex)
+        let raw0 = (rel - 0.5) * step + mapper.viewport.pixelShift
+        let raw1 = (rel + 0.5) * step + mapper.viewport.pixelShift
+        let x0 = (raw0 * scale).rounded(.toNearestOrAwayFromZero) / scale
+        let x1 = (raw1 * scale).rounded(.toNearestOrAwayFromZero) / scale
+        let minPx = 1.0 / scale
+        return (x0, max(x0 + minPx, x1))
+    }
+
     private static func buildVolBars(
         _ volumes: [Double?],
         candles: ArraySlice<KLineCandle>,
@@ -204,7 +220,15 @@ extension IndicatorRenderDataBuilder {
             let height = max(baseline - top, minBar)
             let role: IndicatorColorRole = candles[idx].close >= candles[idx].open ? .candleUp : .candleDown
             let rect = CGRect(x: cx - width / 2, y: baseline - height, width: width, height: height)
-            bars.append(SubChartBarItem(rect: rect, colorRole: role))
+            let slot = snappedSlotBounds(index: idx, mapper: mapper, displayScale: displayScale)
+            bars.append(SubChartBarItem(
+                rect: rect,
+                colorRole: role,
+                slotMinX: slot.minX,
+                slotMaxX: slot.maxX,
+                numericValue: v,
+                barIndex: idx
+            ))
         }
         return bars
     }
@@ -227,7 +251,15 @@ extension IndicatorRenderDataBuilder {
             let height = max(abs(yVal - zeroY), minBar)
             let y = v >= 0 ? min(rawTop, zeroY - height) : zeroY
             let role: IndicatorColorRole = v >= 0 ? .macdBarPositive : .macdBarNegative
-            bars.append(SubChartBarItem(rect: CGRect(x: cx - width / 2, y: y, width: width, height: height), colorRole: role))
+            let slot = snappedSlotBounds(index: idx, mapper: mapper, displayScale: displayScale)
+            bars.append(SubChartBarItem(
+                rect: CGRect(x: cx - width / 2, y: y, width: width, height: height),
+                colorRole: role,
+                slotMinX: slot.minX,
+                slotMaxX: slot.maxX,
+                numericValue: v,
+                barIndex: idx
+            ))
         }
         return bars
     }
