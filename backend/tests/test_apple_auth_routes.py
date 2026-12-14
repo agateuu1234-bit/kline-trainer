@@ -974,3 +974,46 @@ def test_apple_auth_route_rejects_malformed_jwt_header_json_limits_with_401_no_j
         assert mock_srv.jwks_calls == 0
     finally:
         mock_srv.close()
+
+
+@pytest.mark.parametrize(
+    "claims_bytes",
+    [
+        pytest.param(b'{"n":' + (b"9" * 4500) + b"}", id="oversized_jwt_claims_int"),
+        pytest.param((b'{"a":' * 1200) + b"1" + (b"}" * 1200), id="deep_jwt_claims_recursion"),
+    ],
+)
+def test_apple_auth_route_rejects_malformed_jwt_claims_json_limits_with_401(
+    tmp_path: Path,
+    claims_bytes: bytes,
+) -> None:
+    import base64
+    from cryptography.hazmat.primitives import hashes as crypto_hashes
+    from cryptography.hazmat.primitives.asymmetric import padding as crypto_padding
+
+    mock_srv = _MockAppleHttpsServer(tmp_path)
+    try:
+        settings = _settings_for(mock_srv)
+        client, _ar, _ = _wire_route_app(mock_srv, settings)
+        header_bytes = json.dumps(
+            {"alg": "RS256", "kid": mock_srv.rsa_kid}, separators=(",", ":")
+        ).encode("utf-8")
+        hdr_b64 = base64.urlsafe_b64encode(header_bytes).rstrip(b"=").decode("ascii")
+        claims_b64 = base64.urlsafe_b64encode(claims_bytes).rstrip(b"=").decode("ascii")
+        signing_input = f"{hdr_b64}.{claims_b64}".encode("ascii")
+        sig = mock_srv.rsa_priv.sign(
+            signing_input,
+            crypto_padding.PKCS1v15(),
+            crypto_hashes.SHA256(),
+        )
+        sig_b64 = base64.urlsafe_b64encode(sig).rstrip(b"=").decode("ascii")
+        crafted_jwt = f"{hdr_b64}.{claims_b64}.{sig_b64}"
+        assert len(crafted_jwt) <= 16384
+        r = client.post(
+            "/auth/apple",
+            json={"identity_token": crafted_jwt},
+        )
+        assert r.status_code == 401
+        assert r.json() == {"error": "unauthorized"}
+    finally:
+        mock_srv.close()

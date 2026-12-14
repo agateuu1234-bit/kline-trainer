@@ -50,7 +50,7 @@ _MAX_HEADER_COUNT = 100
 _MAX_HEADER_TOTAL_BYTES = 64 * 1024
 _MAX_INTERIM_RESPONSES = 4
 _HTTP_HEADER_NAME_RE = re.compile(rb"\A[!#$%&'*+\-.^_`|~0-9A-Za-z]+\Z")
-_HTTP_STATUS_LINE_RE = re.compile(r"\AHTTP/1\.[01] ([0-9]{3})(?: [^\r\n]*)?\Z")
+_HTTP_STATUS_LINE_RE = re.compile(r"\AHTTP/1\.([01]) ([0-9]{3})(?: ([^\r\n]*))?\Z")
 _HTTP_HEXDIG_BYTES = frozenset(b"0123456789abcdefABCDEF")
 _HTTP_TCHAR_BYTES = frozenset(
     b"!#$%&'*+-.^_`|~0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
@@ -843,6 +843,7 @@ def _read_http_response_strict(
 ) -> HttpResponse:
     """Strictly parse HTTP/1.x informational blocks, status line, CRLF headers, and body framing."""
     total_header_bytes = 0
+    http_minor = "1"
     status = 0
     headers: dict[str, str] = {}
     final_received = False
@@ -865,7 +866,13 @@ def _read_http_response_strict(
         match = _HTTP_STATUS_LINE_RE.match(status_text)
         if match is None:
             raise AppleTransportError(f"Malformed HTTP status line: {status_text!r}")
-        status = int(match.group(1), 10)
+        http_minor = match.group(1)
+        status = int(match.group(2), 10)
+        reason = match.group(3)
+        if reason is not None:
+            for b in reason.encode("latin-1"):
+                if (b < 0x20 and b != 0x09) or b == 0x7F:
+                    raise AppleTransportError("Invalid control character in HTTP status reason phrase")
         if not (100 <= status <= 599):
             raise AppleTransportError(f"Unsupported HTTP status code: {status}")
         if status == 101:
@@ -897,6 +904,8 @@ def _read_http_response_strict(
         if not terminated:
             raise AppleTransportError("Too many HTTP response headers")
         if 100 <= status < 200:
+            if http_minor == "0":
+                raise AppleTransportError(f"Unsupported HTTP {status} response on HTTP/1.0")
             if "transfer-encoding" in headers or "content-length" in headers:
                 raise AppleTransportError(f"Prohibited framing header on HTTP {status}")
             continue
@@ -921,6 +930,8 @@ def _read_http_response_strict(
         return HttpResponse(status=status, headers=headers, body=b"")
 
     if "transfer-encoding" in headers:
+        if http_minor == "0":
+            raise AppleTransportError("Prohibited Transfer-Encoding header on HTTP/1.0 response")
         if "content-length" in headers:
             raise AppleTransportError(
                 "Ambiguous Transfer-Encoding and Content-Length headers"
@@ -1097,6 +1108,7 @@ def _read_chunked_body_strict(
             raise AppleTransportError("Incomplete or oversized chunk size line")
         chunk_size = _parse_chunk_size_line(line)
         if chunk_size == 0:
+            trailer_bytes = 0
             for _ in range(_MAX_TRAILER_LINES + 1):
                 _apply_http_deadline(
                     sock=sock,
@@ -1107,9 +1119,16 @@ def _read_chunked_body_strict(
                 tline = fp.readline(_MAX_CHUNK_LINE_BYTES + 1)
                 if not tline or len(tline) > _MAX_CHUNK_LINE_BYTES or not tline.endswith(b"\r\n"):
                     raise AppleTransportError("Incomplete or oversized chunked trailer section")
+                trailer_bytes += len(tline)
+                if trailer_bytes > _MAX_HEADER_TOTAL_BYTES:
+                    raise AppleTransportError("Chunked HTTP trailers exceeded size cap")
                 if tline == b"\r\n":
                     return bytes(body_buf)
-                _parse_http_header_line(tline)
+                tkey, _ = _parse_http_header_line(tline)
+                if tkey in ("transfer-encoding", "content-length"):
+                    raise AppleTransportError(
+                        f"Prohibited framing header in chunked trailer: {tkey}"
+                    )
             raise AppleTransportError("Too many chunked trailer lines")
         if len(body_buf) + chunk_size > max_bytes:
             raise AppleTransportError(f"Response body exceeded {max_bytes} byte cap")

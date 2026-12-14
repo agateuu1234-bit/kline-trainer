@@ -1358,6 +1358,39 @@ def _run_raw_tls_outbox_sequence(
             True,
             id="malformed_final_chunk_ext_trailing_tab",
         ),
+        pytest.param(
+            b"HTTP/1.0 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n0\r\n\r\n",
+            True,
+            id="http10_chunked_200",
+        ),
+        pytest.param(
+            b"HTTP/1.0 202 Accepted\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n0\r\n\r\n",
+            True,
+            id="http10_chunked_202",
+        ),
+        pytest.param(
+            b"HTTP/1.0 100 Continue\r\n\r\n"
+            b"HTTP/1.0 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            True,
+            id="http10_100_then_200",
+        ),
+        pytest.param(
+            b"HTTP/1.1 200 OK\x00bad\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            True,
+            id="status_reason_nul",
+        ),
+        pytest.param(
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+            b"0\r\nTransfer-Encoding: chunked\r\n\r\n",
+            True,
+            id="chunked_trailer_transfer_encoding",
+        ),
+        pytest.param(
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+            b"0\r\nContent-Length: 0\r\n\r\n",
+            True,
+            id="chunked_trailer_content_length",
+        ),
     ],
 )
 def test_truncated_and_invalid_framing_responses_stay_pending_retry_with_ciphertext(
@@ -1410,12 +1443,14 @@ def test_valid_204_and_complete_chunked_200_with_trailer_confirm_succeeded(
                 b'4;foo=bar;baz="a\\"b"\r\ntest\r\n0;fin\r\n\r\n',
                 True,
             ),
+            lambda _p: (b"HTTP/1.0 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", True),
         ],
         tokens=[
             "rt-valid-204",
             "rt-valid-chunked-200",
             "rt-100-then-204",
             "rt-103-then-chunk-ext-200",
+            "rt-valid-http10-200",
         ],
     )
     by_client = {rows[r.outbox_id].apple_client_id: (r, rows[r.outbox_id]) for r in results}
@@ -1431,6 +1466,9 @@ def test_valid_204_and_complete_chunked_200_with_trailer_confirm_succeeded(
     assert by_client["com.kline.app.3"][0].final_status == "succeeded"
     assert by_client["com.kline.app.3"][1].last_http_status == 200
     assert by_client["com.kline.app.3"][1].token_ciphertext is None
+    assert by_client["com.kline.app.4"][0].final_status == "succeeded"
+    assert by_client["com.kline.app.4"][1].last_http_status == 200
+    assert by_client["com.kline.app.4"][1].token_ciphertext is None
 
 
 def test_redirect_boundary_and_unhandled_3xx_dead_letter_without_stopping_worker(
