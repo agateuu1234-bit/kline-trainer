@@ -817,3 +817,135 @@ def test_readyz_requires_all_three_tables_user_training_sets_users_refresh_token
         assert "public.refresh_tokens" in joined
     finally:
         app.dependency_overrides.clear()
+
+
+@pytest.mark.parametrize(
+    "missing_table",
+    ["user_identities", "apple_auth_challenges", "apple_revocation_outbox"],
+)
+def test_main_lifespan_fails_closed_when_0009_tables_missing(monkeypatch, missing_table) -> None:
+    import sys
+    import types
+
+    monkeypatch.setenv("AUTH_MODE", "strict")
+    monkeypatch.setenv("AUTH_JWT_SECRET", VALID_SECRET)
+    monkeypatch.setenv("STORAGE_BACKEND", "s3")
+    monkeypatch.setenv("S3_ENDPOINT_URL", "https://s3.example.com")
+    monkeypatch.setenv("S3_BUCKET", "b")
+    monkeypatch.setenv("S3_REGION", "us-east-1")
+    monkeypatch.setenv("S3_ACCESS_KEY_ID", "ak")
+    monkeypatch.setenv("S3_SECRET_ACCESS_KEY", "sk")
+    monkeypatch.setenv("DATABASE_URL", "postgresql://u:p@127.0.0.1:5432/kline_test")
+    monkeypatch.setenv("APPLE_AUTH_ENABLED", "false")
+
+    closed = {"pool": False}
+    seen_queries: list[str] = []
+
+    class _FakeConn:
+        async def fetchval(self, sql: str):
+            seen_queries.append(sql)
+            return missing_table not in sql
+
+    class _FakePool:
+        async def acquire(self):
+            return _FakeConn()
+
+        async def release(self, conn):
+            return None
+
+        async def close(self):
+            closed["pool"] = True
+
+    fake_asyncpg = types.ModuleType("asyncpg")
+
+    async def _create_pool(dsn):
+        return _FakePool()
+
+    fake_asyncpg.create_pool = _create_pool
+    monkeypatch.setitem(sys.modules, "asyncpg", fake_asyncpg)
+
+    with pytest.raises(RuntimeError, match="0009"):
+        with TestClient(app):
+            pass
+
+    assert closed["pool"] is True
+    joined = "\n".join(seen_queries)
+    for tbl in (
+        "public.user_training_sets",
+        "public.users",
+        "public.refresh_tokens",
+        "public.user_identities",
+        "public.apple_auth_challenges",
+        "public.apple_revocation_outbox",
+    ):
+        assert tbl in joined
+
+
+def test_main_lifespan_wires_and_clears_apple_auth_service(monkeypatch) -> None:
+    import sys
+    import types
+
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+
+    import app.auth_routes as auth_routes
+
+    priv = ec.generate_private_key(ec.SECP256R1())
+    pem = priv.private_bytes(
+        serialization.Encoding.PEM,
+        serialization.PrivateFormat.PKCS8,
+        serialization.NoEncryption(),
+    ).decode("ascii")
+
+    monkeypatch.setenv("AUTH_MODE", "strict")
+    monkeypatch.setenv("AUTH_JWT_SECRET", VALID_SECRET)
+    monkeypatch.setenv("STORAGE_BACKEND", "s3")
+    monkeypatch.setenv("S3_ENDPOINT_URL", "https://s3.example.com")
+    monkeypatch.setenv("S3_BUCKET", "b")
+    monkeypatch.setenv("S3_REGION", "us-east-1")
+    monkeypatch.setenv("S3_ACCESS_KEY_ID", "ak")
+    monkeypatch.setenv("S3_SECRET_ACCESS_KEY", "sk")
+    monkeypatch.setenv("DATABASE_URL", "postgresql://u:p@127.0.0.1:5432/kline_test")
+    monkeypatch.setenv("APPLE_AUTH_ENABLED", "true")
+    monkeypatch.setenv("APPLE_ALLOWED_AUDIENCES", "com.kline.app")
+    monkeypatch.setenv("APPLE_TEAM_ID", "TEAM123456")
+    monkeypatch.setenv("APPLE_KEY_ID", "KEY1234567")
+    monkeypatch.setenv("APPLE_PRIVATE_KEY_PEM", pem)
+    monkeypatch.setenv("APPLE_TOKEN_ENCRYPTION_KEYS", "k1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
+    monkeypatch.setenv("APPLE_TOKEN_ENCRYPTION_ACTIVE_KEY_ID", "k1")
+
+    closed = {"pool": False}
+
+    class _FakeConn:
+        async def fetchval(self, sql: str):
+            return True
+
+    class _FakePool:
+        async def acquire(self):
+            return _FakeConn()
+
+        async def release(self, conn):
+            return None
+
+        async def close(self):
+            closed["pool"] = True
+
+    fake_asyncpg = types.ModuleType("asyncpg")
+
+    async def _create_pool(dsn):
+        return _FakePool()
+
+    fake_asyncpg.create_pool = _create_pool
+    monkeypatch.setitem(sys.modules, "asyncpg", fake_asyncpg)
+
+    with TestClient(app):
+        svc = auth_routes.get_apple_auth_service()
+        assert svc is not None
+        assert svc.allowed_audiences == ("com.kline.app",)
+
+    assert auth_routes.get_apple_auth_service() is None
+    assert closed["pool"] is True
+
+
+def test_fastapi_app_version_matches_openapi_spec() -> None:
+    assert app.version == "1.7"

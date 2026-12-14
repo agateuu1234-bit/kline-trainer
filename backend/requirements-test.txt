@@ -8,5 +8,6 @@ fastapi==0.115.12
 apscheduler==3.10.4
 boto3==1.37.38
 PyJWT==2.10.1
+cryptography==51.0.1
 pandas==2.2.3
 numpy==2.4.6

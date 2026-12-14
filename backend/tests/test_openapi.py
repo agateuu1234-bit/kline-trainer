@@ -26,9 +26,9 @@ def test_openapi_yaml_is_valid_openapi3():
 
 
 def test_openapi_1_5_endpoints_and_security_present():
-    """OpenAPI 1.6 必须完整登记 12 条路径与 Bearer JWT 安全定义。"""
+    """OpenAPI 1.7 必须完整登记 15 条路径（含 Sign in with Apple，严禁 /sync/*）与 Bearer JWT。"""
     spec = _load_spec()
-    assert spec["info"]["version"] == "1.6"
+    assert spec["info"]["version"] == "1.7"
     schemes = spec["components"]["securitySchemes"]
     assert schemes["bearerAuth"]["type"] == "http"
     assert schemes["bearerAuth"]["scheme"] == "bearer"
@@ -40,6 +40,9 @@ def test_openapi_1_5_endpoints_and_security_present():
         "/auth/logout",
         "/auth/me",
         "/auth/account",
+        "/auth/apple/challenge",
+        "/auth/apple",
+        "/auth/apple/link",
         "/training-sets/meta",
         "/training-set/{id}/download",
         "/training-set/{id}/confirm",
@@ -47,6 +50,7 @@ def test_openapi_1_5_endpoints_and_security_present():
         "/healthz",
         "/readyz",
     }, f"unexpected paths: {paths}"
+    assert not any(p.startswith("/sync") for p in paths)
 
 
 def test_meta_count_query_has_bounds():
@@ -110,7 +114,7 @@ def test_content_hash_pattern_matches_sql_check():
 
 
 def test_error_response_enum_is_exact():
-    """ErrorResponse.error enum 必须与 OpenAPI 1.6 错误码全集严格一致。"""
+    """ErrorResponse.error enum 必须与 OpenAPI 1.7 错误码全集严格一致。"""
     spec = _load_spec()
     err_enum = spec["components"]["schemas"]["ErrorResponse"]["properties"]["error"]["enum"]
     assert set(err_enum) == {
@@ -126,6 +130,7 @@ def test_error_response_enum_is_exact():
         "reauth_required",
         "payload_too_large",
         "service_unavailable",
+        "apple_identity_conflict",
     }
 
 
@@ -258,7 +263,7 @@ def test_probe_endpoints_documented_in_openapi_1_5():
 
 
 def test_auth_core_endpoints_and_bodyless_delete_in_openapi_1_6():
-    """OpenAPI 1.6 文档化 6 个 /auth/* 路由、bodyless DELETE、413/503 及 DTO schema。"""
+    """OpenAPI 1.7 文档化所有 /auth/* 与 Apple 路由、DELETE 200/202/204 及 DTO schema。"""
     spec = _load_spec()
     for p, method, codes in (
         ("/auth/register", "post", {"201", "409", "413", "422", "429", "503"}),
@@ -266,10 +271,17 @@ def test_auth_core_endpoints_and_bodyless_delete_in_openapi_1_6():
         ("/auth/refresh", "post", {"200", "401", "413", "422", "429", "503"}),
         ("/auth/logout", "post", {"204", "413", "422", "429", "503"}),
         ("/auth/me", "get", {"200", "401", "413", "429", "503"}),
-        ("/auth/account", "delete", {"204", "401", "403", "413", "422", "429", "503"}),
+        ("/auth/account", "delete", {"200", "202", "204", "401", "403", "413", "422", "429", "503"}),
+        ("/auth/apple/challenge", "post", {"200", "401", "413", "422", "429", "503"}),
+        ("/auth/apple", "post", {"200", "401", "413", "422", "429", "503"}),
+        ("/auth/apple/link", "post", {"200", "401", "409", "413", "422", "429", "503"}),
     ):
         op = spec["paths"][p][method]
         assert codes <= set(op["responses"].keys()), f"{p} {method} missing responses"
+
+    del_op = spec["paths"]["/auth/apple/challenge"]["post"]
+    assert del_op["security"] == [{}, {"bearerAuth": []}]
+    assert "login" in del_op["description"] and "link" in del_op["description"]
 
     del_op = spec["paths"]["/auth/account"]["delete"]
     assert "requestBody" not in del_op
@@ -282,4 +294,18 @@ def test_auth_core_endpoints_and_bodyless_delete_in_openapi_1_6():
     schemas = spec["components"]["schemas"]
     assert set(schemas["AuthSessionResponse"]["required"]) == {"user", "tokens"}
     assert set(schemas["UserMeResponse"]["required"]) == {"user"}
-    assert "password_hash" not in schemas["UserProfile"]["properties"]
+    user_prof = schemas["UserProfile"]
+    assert "password_hash" not in user_prof["properties"]
+    assert user_prof["properties"]["email"].get("nullable") is True
+    assert "linked_providers" in user_prof["required"]
+    lp_schema = user_prof["properties"]["linked_providers"]
+    assert lp_schema["type"] == "array"
+    assert lp_schema["items"]["enum"] == ["apple"]
+
+    link_req = schemas["AppleLinkRequest"]
+    assert {"password", "identity_token", "authorization_code"} <= set(link_req["required"])
+    assert "AppleChallengeRequest" in schemas
+    assert "AppleChallengeResponse" in schemas
+    assert "AppleAuthRequest" in schemas
+    assert "AccountDeletionPendingResponse" in schemas
+    assert "AccountDeletionDeadLetterResponse" in schemas

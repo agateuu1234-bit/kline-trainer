@@ -21,7 +21,9 @@ def _install_fake_asyncpg(
     *,
     lock_result: bool = True,
     schema_ready: bool = True,
+    missing_tables: tuple[str, ...] = (),
     create_calls: dict | None = None,
+    unlock_calls: dict | None = None,
 ):
     import sys
     import types
@@ -39,20 +41,43 @@ def _install_fake_asyncpg(
 
         async def fetchval(self, q, *a):
             if "to_regclass" in q:
+                if not schema_ready:
+                    return False if "IS NOT NULL" in q else None
+                for missing in missing_tables:
+                    if missing in q:
+                        return False if "IS NOT NULL" in q else None
                 if "IS NOT NULL" in q:
-                    return schema_ready
-                return "public.user_training_sets" if schema_ready else None
+                    return True
+                return "public.user_training_sets"
             return lock_result
 
         async def fetch(self, q, *a):
             return []
 
         async def execute(self, q, *a):
+            if unlock_calls is not None and "pg_advisory_unlock" in q:
+                unlock_calls["n"] += 1
             return "OK"
 
+    class _AcquireCtx:
+        def __init__(self, conn):
+            self._conn = conn
+
+        async def _get(self):
+            return self._conn
+
+        def __await__(self):
+            return self._get().__await__()
+
+        async def __aenter__(self):
+            return self._conn
+
+        async def __aexit__(self, *a):
+            return False
+
     class _FakePool:
-        async def acquire(self):
-            return _FakeConn()
+        def acquire(self):
+            return _AcquireCtx(_FakeConn())
 
         async def release(self, conn):
             return None
@@ -279,4 +304,160 @@ def test_reclaim_only_fails_closed_when_0007_schema_missing(monkeypatch):
 
     with pytest.raises(RuntimeError, match="user_training_sets"):
         asyncio.run(sm.run_scheduler_process("postgres://x", None))
+    assert closed["pool"] is True
+
+
+@pytest.mark.parametrize(
+    "missing_table",
+    ["apple_auth_challenges", "apple_revocation_outbox"],
+)
+def test_scheduler_fails_closed_when_0009_apple_tables_missing(monkeypatch, missing_table):
+    import app.scheduler_main as sm
+
+    monkeypatch.setenv("STORAGE_BACKEND", "s3")
+    monkeypatch.delenv("SCHEDULER_MODE", raising=False)
+    closed = {"pool": False}
+    unlock_calls = {"n": 0}
+    _install_fake_asyncpg(
+        monkeypatch,
+        closed,
+        missing_tables=(missing_table,),
+        unlock_calls=unlock_calls,
+    )
+
+    async def _quick_block():
+        return
+
+    with pytest.raises(RuntimeError, match=missing_table):
+        asyncio.run(sm.run_scheduler_process("postgres://x", None, block=_quick_block))
+    assert unlock_calls["n"] == 1
+    assert closed["pool"] is True
+
+
+@pytest.mark.parametrize("mode", ["full", "reclaim_only"])
+def test_scheduler_spawns_supervised_outbox_worker_in_both_modes(monkeypatch, tmp_path, mode):
+    pytest.importorskip("apscheduler")
+    import app.scheduler as sched_mod
+    import app.scheduler_main as sm
+
+    monkeypatch.setenv("STORAGE_BACKEND", "local")
+    monkeypatch.setenv("SCHEDULER_MODE", mode)
+    monkeypatch.delenv("APPLE_AUTH_ENABLED", raising=False)
+
+    closed = {"pool": False}
+    unlock_calls = {"n": 0}
+    _install_fake_asyncpg(monkeypatch, closed, unlock_calls=unlock_calls)
+
+    worker_started = {"called": False, "enabled": None}
+
+    class _FakeSched:
+        def shutdown(self, wait=False):
+            return None
+
+    monkeypatch.setattr(sched_mod, "build_generate_batch", lambda *a, **k: None)
+    monkeypatch.setattr(sched_mod, "start_b4_scheduler", lambda *a, **k: _FakeSched())
+    monkeypatch.setattr(sched_mod, "start_reclaim_scheduler", lambda *a, **k: _FakeSched())
+
+    async def _fake_worker(repo, service, **kwargs):
+        worker_started["called"] = True
+        worker_started["enabled"] = kwargs.get("enabled")
+        await asyncio.sleep(5)
+
+    monkeypatch.setattr(sm, "run_apple_outbox_worker", _fake_worker, raising=False)
+
+    async def _block():
+        for _ in range(40):
+            if worker_started["called"]:
+                return
+            await asyncio.sleep(0.01)
+
+    output_dir = str(tmp_path) if mode == "full" else None
+    asyncio.run(sm.run_scheduler_process("postgres://x", output_dir, block=_block))
+    assert worker_started["called"] is True
+    assert worker_started["enabled"] is False
+    assert unlock_calls["n"] == 1
+    assert closed["pool"] is True
+
+
+def test_scheduler_surfaces_outbox_worker_crash_and_cleans_up(monkeypatch):
+    pytest.importorskip("apscheduler")
+    import app.scheduler as sched_mod
+    import app.scheduler_main as sm
+
+    monkeypatch.setenv("STORAGE_BACKEND", "s3")
+    monkeypatch.delenv("SCHEDULER_MODE", raising=False)
+    closed = {"pool": False}
+    unlock_calls = {"n": 0}
+    shut_down = {"n": 0}
+    _install_fake_asyncpg(monkeypatch, closed, unlock_calls=unlock_calls)
+
+    class _SpySched:
+        def shutdown(self, wait=False):
+            shut_down["n"] += 1
+
+    monkeypatch.setattr(sched_mod, "start_reclaim_scheduler", lambda *a, **k: _SpySched())
+
+    async def _crashing_worker(*a, **k):
+        await asyncio.sleep(0.01)
+        raise RuntimeError("boom outbox worker")
+
+    monkeypatch.setattr(sm, "run_apple_outbox_worker", _crashing_worker, raising=False)
+
+    async def _bounded_wait():
+        # Bounded ceiling avoids hanging if supervision is broken while remaining >> 0.01s crash delay
+        await asyncio.sleep(1.5)
+
+    with pytest.raises(RuntimeError, match="boom outbox worker"):
+        asyncio.run(sm.run_scheduler_process("postgres://x", None, block=_bounded_wait))
+
+    assert shut_down["n"] == 1
+    assert unlock_calls["n"] == 1
+    assert closed["pool"] is True
+
+
+def test_scheduler_bounds_outbox_worker_drain_timeout_and_still_closes_pool(monkeypatch):
+    pytest.importorskip("apscheduler")
+    import app.scheduler as sched_mod
+    import app.scheduler_main as sm
+
+    monkeypatch.setenv("STORAGE_BACKEND", "s3")
+    monkeypatch.setenv("APPLE_HTTP_TIMEOUT_SECONDS", "1")
+    monkeypatch.setenv("APPLE_REVOCATION_LEASE_SECONDS", "15")
+
+    closed = {"pool": False}
+    unlock_calls = {"n": 0}
+    _install_fake_asyncpg(monkeypatch, closed, unlock_calls=unlock_calls)
+
+    class _DummySched:
+        def shutdown(self, wait=False):
+            return None
+
+    monkeypatch.setattr(sched_mod, "start_reclaim_scheduler", lambda *a, **k: _DummySched())
+
+    async def _unresponsive_worker(*a, **k):
+        while True:
+            try:
+                await asyncio.sleep(10)
+            except asyncio.CancelledError:
+                # Simulate misbehaving cleanup that tries to hang briefly beyond drain budget
+                await asyncio.sleep(10)
+
+    monkeypatch.setattr(sm, "run_apple_outbox_worker", _unresponsive_worker, raising=False)
+
+    drain_waits: list[float] = []
+    orig_wait_for = asyncio.wait_for
+
+    async def _spy_wait_for(aw, timeout):
+        drain_waits.append(timeout)
+        # Shrink actual test sleep timeout to keep unit suite fast while verifying passed timeout
+        return await orig_wait_for(aw, timeout=0.05)
+
+    monkeypatch.setattr(sm.asyncio, "wait_for", _spy_wait_for)
+
+    async def _quick_block():
+        await asyncio.sleep(0.01)
+
+    asyncio.run(sm.run_scheduler_process("postgres://x", None, block=_quick_block))
+    assert drain_waits == [3.0]
+    assert unlock_calls["n"] == 1
     assert closed["pool"] is True

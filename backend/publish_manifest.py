@@ -94,7 +94,7 @@ def build_manifest(
     """Construct an immutable ``publish_manifest.json`` payload.
 
     WP-B1 收敛态：v3 训练包（``schema_version=3``，1m 原子轴 / 9 周期）与双端
-    ``contract_version="1.21"``（自 ``"1.20"`` 随 0008_auth_core 账号核心契约同步）保持一致。
+    ``contract_version="1.22"``（自 ``"1.21"`` 随 0009_apple_auth_and_outbox 契约同步）保持一致。
     """
     validate_bundle_id(bundle_id)
     return {

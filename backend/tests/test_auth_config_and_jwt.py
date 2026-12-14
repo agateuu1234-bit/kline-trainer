@@ -682,3 +682,261 @@ def test_managed_sub_jwt_validation_mint_rotation_and_p02_compat() -> None:
     rotated_settings = load_settings_from_env(rotated_env)
     with pytest.raises(AuthError):
         resolve_tenant_identity(_auth_hdr(minted), rotated_settings, now=now)
+
+
+# ── 2. WP-B2 Apple Sign-In & Outbox configuration invariants ───────────────────
+
+
+def _generate_test_p256_pem(*, escape_newlines: bool = False) -> str:
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+
+    key = ec.generate_private_key(ec.SECP256R1())
+    pem = key.private_bytes(
+        encoding=serialization.Encoding.PEM,
+        format=serialization.PrivateFormat.PKCS8,
+        encryption_algorithm=serialization.NoEncryption(),
+    ).decode("ascii")
+    return pem.replace("\n", "\\n") if escape_newlines else pem
+
+
+def test_apple_disabled_defaults_allow_clean_startup_without_credentials() -> None:
+    s_strict = load_settings_from_env(_strict_env())
+    assert s_strict.apple_auth_enabled is False
+    assert s_strict.apple_issuer == "https://appleid.apple.com"
+    assert s_strict.apple_allowed_audiences == ()
+    assert s_strict.apple_allowed_origin == "https://appleid.apple.com"
+    assert s_strict.apple_jwks_url == "https://appleid.apple.com/auth/keys"
+    assert s_strict.apple_token_url == "https://appleid.apple.com/auth/token"
+    assert s_strict.apple_revoke_url == "https://appleid.apple.com/auth/revoke"
+    assert s_strict.apple_challenge_ttl_seconds == 300
+    assert s_strict.apple_jwks_cache_ttl_seconds == 300
+    assert s_strict.apple_http_timeout_seconds == 10
+    assert s_strict.apple_http_max_inflight == 8
+    assert s_strict.apple_revocation_poll_interval_seconds == 15
+    assert s_strict.apple_revocation_lease_seconds == 60
+    assert s_strict.apple_revocation_max_attempts == 8
+
+    s_compat = load_settings_from_env(_compat_env())
+    assert s_compat.apple_auth_enabled is False
+
+
+@pytest.mark.parametrize(
+    "bad_origin",
+    [
+        "http://appleid.apple.com",
+        "https://appleid.apple.com/auth",
+        "https://appleid.apple.com/?x=1",
+        "https://appleid.apple.com/#frag",
+        "https://user:pass@appleid.apple.com",
+        "https://appleid.apple.com/",
+    ],
+)
+@pytest.mark.parametrize("mode", ["strict", "legacy_compat"])
+def test_apple_origin_validation_rejects_bad_origin_even_when_disabled(
+    mode: str, bad_origin: str
+) -> None:
+    base = _strict_env() if mode == "strict" else _compat_env()
+    base["APPLE_AUTH_ENABLED"] = "false"
+    base["APPLE_ALLOWED_ORIGIN"] = bad_origin
+    with pytest.raises(ConfigError):
+        load_settings_from_env(base)
+
+
+@pytest.mark.parametrize("url_key", ["APPLE_JWKS_URL", "APPLE_TOKEN_URL", "APPLE_REVOKE_URL"])
+@pytest.mark.parametrize(
+    "bad_url",
+    [
+        "http://appleid.apple.com/auth/keys",
+        "https://evil.example.com/auth/keys",
+        "https://appleid.apple.com:8443/auth/keys",
+        "https://user@appleid.apple.com/auth/keys",
+        "https://appleid.apple.com/auth/keys#frag",
+    ],
+)
+@pytest.mark.parametrize("mode", ["strict", "legacy_compat"])
+def test_apple_endpoint_urls_must_match_allowed_origin_even_when_disabled(
+    mode: str, url_key: str, bad_url: str
+) -> None:
+    base = _strict_env() if mode == "strict" else _compat_env()
+    base["APPLE_AUTH_ENABLED"] = "false"
+    base[url_key] = bad_url
+    with pytest.raises(ConfigError):
+        load_settings_from_env(base)
+
+
+@pytest.mark.parametrize("mode", ["strict", "legacy_compat"])
+def test_apple_keyring_validated_and_jwt_reuse_rejected_even_when_disabled(mode: str) -> None:
+    base = _strict_env() if mode == "strict" else _compat_env(AUTH_JWT_SECRET=VALID_SECRET)
+    base["APPLE_AUTH_ENABLED"] = "false"
+
+    # Reusing AUTH_JWT_SECRET inside APPLE_TOKEN_ENCRYPTION_KEYS fails closed
+    env_reuse = dict(
+        base,
+        APPLE_TOKEN_ENCRYPTION_KEYS=f"k1:{VALID_SECRET}",
+        APPLE_TOKEN_ENCRYPTION_ACTIVE_KEY_ID="k1",
+    )
+    with pytest.raises(ConfigError):
+        load_settings_from_env(env_reuse)
+
+    # Active KID missing or absent from keyring fails closed
+    env_missing_active = dict(
+        base,
+        APPLE_TOKEN_ENCRYPTION_KEYS="k1:apple-token-enc-secret-at-least-32-bytes!",
+    )
+    with pytest.raises(ConfigError):
+        load_settings_from_env(env_missing_active)
+
+    env_unknown_active = dict(
+        base,
+        APPLE_TOKEN_ENCRYPTION_KEYS="k1:apple-token-enc-secret-at-least-32-bytes!",
+        APPLE_TOKEN_ENCRYPTION_ACTIVE_KEY_ID="k2",
+    )
+    with pytest.raises(ConfigError):
+        load_settings_from_env(env_unknown_active)
+
+    # Weak or short key fails closed
+    env_short = dict(
+        base,
+        APPLE_TOKEN_ENCRYPTION_KEYS="k1:short-key",
+        APPLE_TOKEN_ENCRYPTION_ACTIVE_KEY_ID="k1",
+    )
+    with pytest.raises(ConfigError):
+        load_settings_from_env(env_short)
+
+
+def test_apple_enabled_requires_db_jwt_audiences_p256_and_keyring() -> None:
+    pem = _generate_test_p256_pem(escape_newlines=True)
+    enc_secret = "b64:" + base64.b64encode(b"A" * 32).decode("ascii")
+    valid_enabled = _strict_env(
+        DATABASE_URL="postgresql://kline:pw@127.0.0.1:5433/kline_trainer",
+        APPLE_AUTH_ENABLED="true",
+        APPLE_ALLOWED_AUDIENCES="com.kline.app,com.kline.web",
+        APPLE_TEAM_ID="TEAM123456",
+        APPLE_KEY_ID="KEY1234567",
+        APPLE_PRIVATE_KEY_PEM=pem,
+        APPLE_TOKEN_ENCRYPTION_KEYS=f"k1:{enc_secret},k2:{'hex:' + ('ab' * 32)}",
+        APPLE_TOKEN_ENCRYPTION_ACTIVE_KEY_ID="k1",
+    )
+    settings = load_settings_from_env(valid_enabled)
+    assert settings.apple_auth_enabled is True
+    assert settings.apple_allowed_audiences == ("com.kline.app", "com.kline.web")
+    assert set(settings.apple_token_encryption_keys) == {"k1", "k2"}
+
+    # Missing each critical field fails closed
+    for drop_key in (
+        "DATABASE_URL",
+        "AUTH_JWT_SECRET",
+        "APPLE_ALLOWED_AUDIENCES",
+        "APPLE_TEAM_ID",
+        "APPLE_KEY_ID",
+        "APPLE_PRIVATE_KEY_PEM",
+        "APPLE_TOKEN_ENCRYPTION_KEYS",
+        "APPLE_TOKEN_ENCRYPTION_ACTIVE_KEY_ID",
+    ):
+        broken = dict(valid_enabled)
+        if drop_key == "AUTH_JWT_SECRET":
+            broken = _compat_env(
+                **{k: v for k, v in valid_enabled.items() if k not in {"AUTH_MODE", "AUTH_JWT_SECRET"}}
+            )
+        else:
+            broken.pop(drop_key)
+        with pytest.raises(ConfigError):
+            load_settings_from_env(broken)
+
+    # Too many audiences (> 8) rejected
+    too_many_auds = dict(
+        valid_enabled,
+        APPLE_ALLOWED_AUDIENCES=",".join(f"com.app.a{i}" for i in range(9)),
+    )
+    with pytest.raises(ConfigError):
+        load_settings_from_env(too_many_auds)
+
+    # Non-P256 / invalid PEM rejected
+    bad_pem = dict(valid_enabled, APPLE_PRIVATE_KEY_PEM="not-a-pem")
+    with pytest.raises(ConfigError):
+        load_settings_from_env(bad_pem)
+
+    # Out-of-bounds ints and unsafe lease < timeout + 2 rejected
+    for key, val in [
+        ("APPLE_CHALLENGE_TTL_SECONDS", "29"),
+        ("APPLE_CHALLENGE_TTL_SECONDS", "901"),
+        ("APPLE_JWKS_CACHE_TTL_SECONDS", "59"),
+        ("APPLE_JWKS_CACHE_TTL_SECONDS", "3601"),
+        ("APPLE_HTTP_TIMEOUT_SECONDS", "0"),
+        ("APPLE_HTTP_TIMEOUT_SECONDS", "31"),
+        ("APPLE_HTTP_MAX_INFLIGHT", "0"),
+        ("APPLE_HTTP_MAX_INFLIGHT", "65"),
+        ("APPLE_REVOCATION_POLL_INTERVAL_SECONDS", "0"),
+        ("APPLE_REVOCATION_POLL_INTERVAL_SECONDS", "301"),
+        ("APPLE_REVOCATION_LEASE_SECONDS", "14"),
+        ("APPLE_REVOCATION_LEASE_SECONDS", "601"),
+        ("APPLE_REVOCATION_MAX_ATTEMPTS", "0"),
+        ("APPLE_REVOCATION_MAX_ATTEMPTS", "51"),
+    ]:
+        env_bad = dict(valid_enabled)
+        env_bad[key] = val
+        with pytest.raises(ConfigError):
+            load_settings_from_env(env_bad)
+
+    unsafe_lease = dict(
+        valid_enabled,
+        APPLE_HTTP_TIMEOUT_SECONDS="20",
+        APPLE_REVOCATION_LEASE_SECONDS="21",
+    )
+    with pytest.raises(ConfigError):
+        load_settings_from_env(unsafe_lease)
+
+
+def test_no_static_jwks_env_var_exists() -> None:
+    from pathlib import Path
+
+    env_example = (Path(__file__).resolve().parents[1] / ".env.example").read_text(encoding="utf-8")
+    assert "APPLE_STATIC_JWKS" not in env_example
+    config_text = (Path(__file__).resolve().parents[1] / "app" / "config.py").read_text(encoding="utf-8")
+    assert "APPLE_STATIC_JWKS" not in config_text
+
+
+def test_load_apple_settings_from_env_least_privilege_for_scheduler() -> None:
+    from app.config import load_apple_settings_from_env
+
+    pem = _generate_test_p256_pem(escape_newlines=True)
+    enc_secret = "b64:" + base64.b64encode(b"B" * 32).decode("ascii")
+    worker_env = {
+        "APPLE_AUTH_ENABLED": "true",
+        "APPLE_ALLOWED_AUDIENCES": "com.kline.app",
+        "APPLE_TEAM_ID": "TEAM123456",
+        "APPLE_KEY_ID": "KEY1234567",
+        "APPLE_PRIVATE_KEY_PEM": pem,
+        "APPLE_TOKEN_ENCRYPTION_KEYS": f"k1:{enc_secret}",
+        "APPLE_TOKEN_ENCRYPTION_ACTIVE_KEY_ID": "k1",
+    }
+
+    # Succeeds without AUTH_JWT_SECRET when DATABASE_URL is in env or passed as database_url=
+    s_env_dsn = load_apple_settings_from_env(
+        {**worker_env, "DATABASE_URL": "postgresql://kline:pw@127.0.0.1:5433/kline_trainer"}
+    )
+    assert s_env_dsn.apple_auth_enabled is True
+    assert s_env_dsn.auth_jwt_secret is None
+    assert s_env_dsn.database_url == "postgresql://kline:pw@127.0.0.1:5433/kline_trainer"
+
+    s_kw_dsn = load_apple_settings_from_env(
+        worker_env, database_url="postgresql://kline:pw@127.0.0.1:5433/kline_trainer"
+    )
+    assert s_kw_dsn.apple_auth_enabled is True
+    assert s_kw_dsn.database_url == "postgresql://kline:pw@127.0.0.1:5433/kline_trainer"
+
+    # Rejects missing DB when APPLE_AUTH_ENABLED=true
+    with pytest.raises(ConfigError, match="DATABASE_URL"):
+        load_apple_settings_from_env(worker_env)
+
+    # Still rejects key reuse when AUTH_JWT_SECRET IS present
+    with pytest.raises(ConfigError, match="AUTH_JWT_SECRET"):
+        load_apple_settings_from_env(
+            {
+                **worker_env,
+                "DATABASE_URL": "postgresql://kline:pw@127.0.0.1:5433/kline_trainer",
+                "AUTH_JWT_SECRET": VALID_SECRET,
+                "APPLE_TOKEN_ENCRYPTION_KEYS": f"k1:{VALID_SECRET}",
+            }
+        )

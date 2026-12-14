@@ -37,6 +37,7 @@ EXPECTED_API_PACKAGES = {
     "apscheduler",
     "boto3",
     "pyjwt",
+    "cryptography",
 }
 
 # 只认单一 PEP 440 精确 pin：`name==version`（含可选 epoch `1!`、预发布 `2.0-rc1`、`post`/`dev` 与 `+local`）；
@@ -82,8 +83,25 @@ def test_api_requirements_is_not_empty():
 
 
 def test_api_requirements_package_set_is_exact():
-    """T1-4：包集合恰好六项，多一个少一个都红。"""
+    """T1-4：包集合恰好七项，多一个少一个都红。"""
     assert set(_parse(API_REQS)) == EXPECTED_API_PACKAGES
+
+
+def test_api_and_main_requirements_exclude_httpx():
+    """WP-B2 安全约束：生产清单禁止引入 httpx（统一 stdlib asyncio 单源钉死传输层）。"""
+    assert "httpx" not in _parse(API_REQS)
+    assert "httpx" not in _parse(MAIN_REQS)
+
+
+def test_cryptography_pinned_across_all_three_lists():
+    """WP-B2 运行时唯一新增依赖 cryptography==51.0.1 必须三方同版本 pin。"""
+    api = _parse(API_REQS)
+    main = _parse(MAIN_REQS)
+    test = _parse(TEST_REQS)
+    assert "cryptography" in api
+    assert "cryptography" in main
+    assert "cryptography" in test
+    assert api["cryptography"] == main["cryptography"] == test["cryptography"]
 
 
 def test_api_requirements_pins_match_main_requirements():

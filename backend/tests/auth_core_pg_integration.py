@@ -366,15 +366,15 @@ def test_pg_concurrent_delete_vs_leases_reclaim_and_intervening_disable() -> Non
                 # 1. Intervening disable via deterministic barrier: route liveness succeeds, THEN ud is disabled BEFORE FOR UPDATE
                 entered_delete = asyncio.Event()
                 allow_delete = asyncio.Event()
-                orig_delete = auth_repo.delete_account_atomic
+                orig_delete = auth_repo.delete_user_account_and_enqueue_apple_revocations
 
-                async def gated_delete(uid: str) -> None:
+                async def gated_delete(uid: str, *, now=None):
                     if uid == ud.user_id:
                         entered_delete.set()
                         await allow_delete.wait()
-                    await orig_delete(uid)
+                    return await orig_delete(uid, now=now)
 
-                auth_repo.delete_account_atomic = gated_delete  # type: ignore[method-assign]
+                auth_repo.delete_user_account_and_enqueue_apple_revocations = gated_delete  # type: ignore[method-assign]
                 try:
                     del_task = asyncio.create_task(
                         ac.delete(
@@ -391,7 +391,7 @@ def test_pg_concurrent_delete_vs_leases_reclaim_and_intervening_disable() -> Non
                     allow_delete.set()
                     r_dis = await del_task
                 finally:
-                    auth_repo.delete_account_atomic = orig_delete  # type: ignore[method-assign]
+                    auth_repo.delete_user_account_and_enqueue_apple_revocations = orig_delete  # type: ignore[method-assign]
 
                 assert entered_delete.is_set()
                 assert r_dis.status_code == 401
