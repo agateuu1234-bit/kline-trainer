@@ -168,8 +168,29 @@ public final class ChartStyleSelectionController {
     @ObservationIgnored private var pendingTarget: (style: CandleGlyphStyle, token: UInt64)?
     @ObservationIgnored private var drainTask: Task<Void, Never>?
 
+    private struct WeakStoreEntry {
+        weak var store: SettingsStore?
+        let controller: ChartStyleSelectionController
+    }
+
+    private static var sharedControllers: [ObjectIdentifier: WeakStoreEntry] = [:]
+
     public var selectedStyle: CandleGlyphStyle {
         selectionState.selectedStyle
+    }
+
+    /// 按 `SettingsStore` 实例生命周期复用同一串行选择协调器，
+    /// 确保用户在保存仍处于异步挂起时退出并重新进入设置页，后续点击仍排队在同一串行队列中合并。
+    public static func shared(for settings: SettingsStore) -> ChartStyleSelectionController {
+        sharedControllers = sharedControllers.filter { $0.value.store != nil }
+        let key = ObjectIdentifier(settings)
+        if let existing = sharedControllers[key], existing.store === settings {
+            existing.controller.syncFromStore(settings.settings.candleGlyphStyle)
+            return existing.controller
+        }
+        let controller = ChartStyleSelectionController(settings: settings)
+        sharedControllers[key] = WeakStoreEntry(store: settings, controller: controller)
+        return controller
     }
 
     public init(
@@ -185,11 +206,12 @@ public final class ChartStyleSelectionController {
     public convenience init(settings: SettingsStore) {
         self.init(
             initialStyle: settings.settings.candleGlyphStyle,
-            persist: { style in
+            persist: { [weak settings] style in
+                guard let settings else { return }
                 try await settings.update { $0.candleGlyphStyle = style }
             },
-            currentStoreStyle: {
-                settings.settings.candleGlyphStyle
+            currentStoreStyle: { [weak settings] in
+                settings?.settings.candleGlyphStyle ?? .default
             }
         )
     }
@@ -262,15 +284,13 @@ struct SettingsChartStyleEntryRow: View {
 
 public struct SettingsChartStyleView: View {
     private let settings: SettingsStore
+    private let controller: ChartStyleSelectionController
     @Environment(\.colorScheme) private var colorScheme
-    @State private var controller: ChartStyleSelectionController
     @State private var toast = ToastState()
 
     public init(settings: SettingsStore) {
         self.settings = settings
-        self._controller = State(
-            initialValue: ChartStyleSelectionController(settings: settings)
-        )
+        self.controller = ChartStyleSelectionController.shared(for: settings)
     }
 
     private var effectiveScheme: AppColorScheme {
@@ -286,6 +306,9 @@ public struct SettingsChartStyleView: View {
         }
         .navigationTitle(SettingsChartStyleContent.pageTitle)
         .toastOverlay(toast.message)
+        .onAppear {
+            controller.syncFromStore(settings.settings.candleGlyphStyle)
+        }
         .onChange(of: settings.settings.candleGlyphStyle) { _, storeStyle in
             controller.syncFromStore(storeStyle)
         }

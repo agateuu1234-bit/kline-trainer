@@ -161,6 +161,36 @@ struct SettingsChartStyleViewTests {
         #expect(controller.selectedStyle == .soft3DCylinder)
         #expect(controller.failureSequence == 1)
     }
+
+    @Test("挂起保存期间退出重进设置页共享同一 store 协调器，后续点击覆盖旧挂起目标")
+    @MainActor
+    func chartStyleSelectionControllerSharedPerStoreSurvivesViewReopenUnderSuspendedSave() async throws {
+        let dao = LockedGatedSettingsDAO()
+        let store = SettingsStore(settingsDAO: dao)
+        let firstPage = ChartStyleSelectionController.shared(for: store)
+
+        dao.armGate(failNextSave: false)
+        firstPage.select(.dumbbell)
+        await dao.waitUntilEnteredGate()
+        firstPage.select(.roundedCapsule)
+
+        // 模拟在首个写入尚未完成时离开并重新打开 SettingsChartStyleView(settings: store)
+        let reopenedPage = ChartStyleSelectionController.shared(for: store)
+        #expect(reopenedPage === firstPage)
+        #expect(reopenedPage.selectedStyle == .roundedCapsule)
+
+        reopenedPage.select(.heikinAshi)
+        dao.releaseGate()
+        await reopenedPage.waitUntilIdle()
+
+        #expect(reopenedPage.selectedStyle == .heikinAshi)
+        #expect(store.settings.candleGlyphStyle == .heikinAshi)
+        #expect(try dao.loadSettings().candleGlyphStyle == .heikinAshi)
+        #expect(reopenedPage.failureSequence == 0)
+
+        let store2 = SettingsStore(settingsDAO: InMemorySettingsDAO())
+        #expect(ChartStyleSelectionController.shared(for: store2) !== firstPage)
+    }
 }
 
 private final class LockedGatedSettingsDAO: SettingsDAO, @unchecked Sendable {
