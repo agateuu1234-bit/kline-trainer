@@ -33,7 +33,7 @@
 - [x] Branch `feat/wp-b2-apple-auth-and-outbox` off `origin/main` (`4ca6040a`), AGC snapshot persisted, `cryptography==51.0.1` verified in `.venv` and `python:3.11.14-slim`
 - [x] Write formal Design Spec (`2026-12-14-wp-b2-apple-auth-and-outbox-design.md`) & pass L3 Spec Review (`PASS` Round 5)
 - [x] Write formal Implementation Plan (`2026-12-14-wp-b2-apple-auth-and-outbox.md`) & pass L3 Plan Review (`PASS` Round 4)
-- [x] Implement Tasks 1–8 with TDD (`ac364d76`, `02770c41`, `590ad1de`, `897b9496`, `bb578345`, `0593f3cb`, `575c6fc4`, `01f5a80d`, `64f1093c`, `58814acb`)
+- [x] Implement Tasks 1–8 with TDD (`ac364d76`, `02770c41`, `590ad1de`, `897b9496`, `bb578345`, `0593f3cb`, `575c6fc4`, `01f5a80d`, `64f1093c`, `58814acb`) & Round 1 L3 remediation (`8ccb7f25`, `44af64ed`, `445ad375`)
 - [x] Run full verification (`pytest`, `0008/rehearse.sh`, `0009/rehearse.sh`, live PG 15.12 integration suites, Compose smoke, iOS `swift test`, `quality-check.sh --shell`)
 - [ ] Pass L3 Pre-PR Review & open PR with disclaimer + non-dev Chinese acceptance checklist
 
@@ -77,18 +77,28 @@
 - Status: `PASS` (`4 / 4 / 6`)
 
 ### 4.3 Pre-PR Review
-- Status: `PENDING`
+- Reviewer: `codex_sol_high` (`omp` CLI, `openai-codex/gpt-6.2-sol`, `effort=high`, read-only)
+- Budget: `2 / 3 / 6` (Round 2)
+- Rounds:
+  - Round 1 (at `d1f3eb55`): `CHANGES_REQUIRED` — 5 Major + 1 Minor findings (all resolved in `8ccb7f25` & `445ad375`):
+    1. `[Major]` `backend/app/apple_auth.py` — `SingleOriginHttpsClient._send_once` switched to `_PinnedIpHTTPSConnection(http.client.HTTPSConnection)` dialing pre-resolved IPs directly with `server_hostname=host`, shared `deadline`, incremental `max_bytes` reading, and immediate socket `shutdown`/`close` abort without blocking on TLS `close_notify` (verified by `test_single_origin_client_silent_tls_shutdown_does_not_exceed_deadline`).
+    2. `[Major]` `backend/app/auth_repo.py` — Unified claimability via `_is_outbox_claimable` in `InMemoryAuthRepository` and added `AND next_retry_at IS NOT NULL AND next_retry_at <= $2` to `AsyncpgAuthRepository.claim_apple_revocation_outbox_by_ids` so worker-first `429` backoff is never bypassed by foreground by-ID claims (`test_worker_first_429_backoff_skips_foreground_by_id_claim`, `test_pg_10`).
+    3. `[Major]` `backend/app/auth_repo.py`, `backend/sql/schema.sql`, `backend/sql/migrations/0009_apple_auth_and_outbox/forward.sql`, `.github/workflows/schema-smoke.yml` — Enforced non-empty `encrypted_refresh_token` (`ValueError`) in repo new-user signup and `link_apple_identity` (allowing returning login without new `authorization_code` when `known_user_id` is resolved), updated `is_valid_apple_revocation_credentials` with `AND EXISTS (SELECT 1 FROM jsonb_each(creds))`, dropped `DEFAULT '{}'::jsonb` on `user_identities.revocation_credentials`, updated CI seed row, and resynced 10-table snapshot chain (`test_apple_empty_refresh_token_rejected_and_returning_user_allowed`, `test_pg_10`).
+    4. `[Major]` `backend/sql/migrations/0009_apple_auth_and_outbox/forward.sql` & `rehearse.sh` — Added `SET LOCAL search_path = pg_catalog, public;`, `LOCK TABLE public.users IN ACCESS EXCLUSIVE MODE;`, and exact `a145a51e` symmetric-difference baseline verification across all 7 columns, 6 constraints, and 2 indexes; added drifted-constraint, drifted-index, empty-`{}`, and omitted-column negative rehearsal checks (`26/26` PASS).
+    5. `[Major]` `backend/app/apple_outbox.py` — `deliver_outbox_items` spawns explicit `asyncio.create_task`s and cancels/joins incomplete siblings under `except BaseException:` before re-raising (`test_deliver_outbox_cancels_sibling_tasks_on_unexpected_error`).
+    6. `[Minor]` `backend/openapi.yaml` — Added `security: [{}, {bearerAuth: []}]` and login/link auth `description` on `POST /auth/apple/challenge` (`test_auth_core_endpoints_and_bodyless_delete_in_openapi_1_6`).
+  - Round 2: `PENDING`
 
 ## 5. Verification Evidence Log
 - `cryptography==51.0.1` wheel preflight (`2026-12-14`): installed in `.venv` (`Python 3.11.15`) and verified in `python:3.11.14-slim@sha256:c8271b1f627d0068857dce5b53e14a9558603b527e46f1f901722f935b786a39` (`--no-cache-dir --only-binary=:all:`) with `PyJWT==2.10.1` (`RS256` JWKS + `ES256` signing + `HKDF` + `AESGCM`).
-- **Full Backend Unit/Contract Suite (`58814acb`)**: `cd backend && ../.venv/bin/python -m pytest tests/ -q -rs` -> `1414 passed, 29 skipped` in `230.08s` (29 skips are Linux-only `util-linux flock`/`dash`/`/proc` checks in `tests/test_nas_expose_watchdog_flock.py` on macOS).
-- **Live PG 15.12 Integration Suites (`58814acb`)**:
-  - `tests/pilot_pg_integration.py` (`docker-compose.pilot.yml`): `9 passed, 0 skipped, 0 failed, 0 errors` (`8.40s`, `/tmp/final2-pilot-pg.xml`).
-  - `tests/apple_auth_pg_integration.py` (ephemeral `postgres:15.12` + `schema.sql` + local self-signed TLS HTTPS server + standalone `python -m app.scheduler_main` subprocess without `AUTH_JWT_SECRET`): `8 passed, 0 skipped, 0 failed, 0 errors` (`8.62s`, `/tmp/final2-apple-pg.xml`).
-  - `tests/auth_core_pg_integration.py`: `6 passed, 0 skipped, 0 failed, 0 errors` (`3.67s`, `/tmp/final2-auth-core-pg.xml`).
-- **Migration Rehearsals (unchanged SQL/schema since `590ad1de`)**:
+- **Full Backend Unit/Contract Suite (post-fix `8ccb7f25`; `445ad375` only updated `apple_auth_pg_integration.py` which is outside `tests/test_*.py`)**: `cd backend && ../.venv/bin/python -m pytest tests/ -q` -> `1418 passed, 29 skipped` in `152.18s` (29 skips are Linux-only `util-linux flock`/`dash`/`/proc` checks in `tests/test_nas_expose_watchdog_flock.py` on macOS).
+- **Live PG 15.12 Integration Suites (`8ccb7f25` / `445ad375`)**:
+  - `tests/pilot_pg_integration.py` (`docker-compose.pilot.yml`): `9 passed, 0 skipped, 0 failed, 0 errors` (`6.06s`, `/tmp/pilot-pg-pytest.xml`).
+  - `tests/auth_core_pg_integration.py`: `6 passed, 0 skipped, 0 failed, 0 errors` (`1.38s`, `/tmp/auth-core-pg-pytest.xml`).
+  - `tests/apple_auth_pg_integration.py` (ephemeral `postgres:15.12` + `schema.sql` + local self-signed TLS HTTPS server + standalone `python -m app.scheduler_main` subprocess without `AUTH_JWT_SECRET`, incl. `test_pg_10` empty-creds/DB-constraint & worker-first `429` backoff): `9 passed, 0 skipped, 0 failed, 0 errors` (`7.12s`, `/tmp/apple-auth-pg-pytest.xml`).
+- **Migration Rehearsals & Snapshot Sync (unchanged SQL/schema since `8ccb7f25`)**:
   - `./backend/sql/migrations/0008_auth_core/rehearse.sh`: `PASS` (`20/20` assertions, post-`0008` P6b pinned to `a145a51e`, `7` tables).
-  - `./backend/sql/migrations/0009_apple_auth_and_outbox/rehearse.sh`: `PASS` (`22/22` assertions, `forward -> constraints -> two-level rollback -> re-forward`, `10` tables + `1` sequence, `CANONICAL_BUSINESS_CATALOG_SHA256 = e63e128f24267327a901edc6b8c90cb9fc80f034474f66d9091d4b7a8708e953`).
-- **Local Docker Compose Smoke (`64f1093c`)**: `backend/docker-compose.yml` image build + DB schema load + `/readyz` HTTP `200` (`{"status":"ok","database":"asyncpg_ok","storage":"local_ok"}`); `docker inspect` confirmed `db` has zero `APPLE_*`/`AUTH_JWT_*` env vars and `api` has `APPLE_AUTH_ENABLED=false` with zero `APPLE_PRIVATE_KEY_PEM`/`APPLE_TOKEN_ENCRYPTION_KEYS` leaked even when set on host shell.
-- **iOS Contracts & Persistence (`58814acb`)**: `cd ios/Contracts && swift test --scratch-path /tmp/kt-swift-build` -> `2693 tests in 322 suites passed` (`12.587s`).
-- **Quality & Boundary Audits (`58814acb`)**: `scripts/quality-check.sh --incremental --shell --base 4ca6040aacaaa7c1f7eecfed39a51b3057db5749 --head HEAD --enforce-mode observe` -> `blocking=0 advisory=1 pre_existing=0 fp_filtered=0` (`ruff` not installed locally in `.venv`/PATH; shell checks ran cleanly); 57-file `git diff --name-only origin/main...HEAD` boundary audit `BOUNDARY_AUDIT_OK` (strictly 7 allowlisted iOS files, zero prod/NAS/baseline/`0008/forward.sql`/`.agc/` changes, zero `/sync/*` or `sync_*` additions).
+  - `./backend/sql/migrations/0009_apple_auth_and_outbox/rehearse.sh`: `PASS` (`26/26` assertions, drifted-baseline preflight + `forward` -> `{}`/null/plaintext constraint checks -> two-level rollback -> `re-forward`, `10` tables + `1` owned sequence, `CANONICAL_BUSINESS_CATALOG_SHA256 = c9c7b5530ff415191eeb66fc186502ba263bf71f3ee50be70510e6d49755a59a`, `schema.sql md5 = 5d8b8ec7c262db0a8c1b53fdd78c4e9c`).
+- **Local Docker Compose Smoke (`445ad375`)**: `backend/docker-compose.yml` image build + DB schema load + `/readyz` HTTP `200` (`{"status":"ok","database":"asyncpg_ok","storage":"local_ok"}`); `docker inspect` confirmed `db` has zero `APPLE_*`/`AUTH_*` env vars and `api` has `APPLE_AUTH_ENABLED=false` with zero leaked `APPLE_PRIVATE_KEY_PEM`/`APPLE_TOKEN_ENCRYPTION_KEYS` from host shell (`docker compose down -v` torn down cleanly).
+- **iOS Contracts & Persistence (`8ccb7f25`)**: `cd ios/Contracts && swift test --scratch-path /tmp/kt-swift-build` -> `2693 tests in 322 suites passed` (`.build` dir absent).
+- **Quality & Boundary Audits (`8ccb7f25` / `445ad375`)**: `./scripts/quality-check.sh --shell` -> exit 0 (`blocking=0`; `shellcheck 0.11.0`; `ruff` binary not installed locally in `.venv`/host PATH, reported honestly); 57-file `git diff --name-status origin/main...HEAD` boundary audit verified (strictly 7 allowlisted iOS files, zero prod/NAS/baseline/`0008/forward.sql`/`.agc/` changes, zero `/sync/*` or `sync_*` additions).
