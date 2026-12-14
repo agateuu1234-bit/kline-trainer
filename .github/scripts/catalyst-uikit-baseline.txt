@@ -93,6 +93,11 @@ layoutSubviews 同 bounds 只回调一次（lastLaidOutBounds 去重，挡重复
 布局重算同步 engine bounds → 静态界面后续 pinch 生效（codex R1-F1：不被 stale .zero bounds no-op）
 瞬态零尺寸 layout 不 clamp panel offset（codex R2-F1：滚动位置不被吞）
 零尺寸 rebuild（updateUIView 路径）不 clamp offset（codex R3-F1：observation 路径同护）
+WP-A4-1 dualSync: 主屏长按拖动联动副屏竖线与去重广播，松手后切换主控权平滑接管
+WP-A4-2 autoScroll: 大→小周期联动目标越出可视区时温和滚入且不泄露未来 K 线
+WP-A4-3 cleanup: 退出光标、切入画线模式、切单屏与切周期均彻底清空双屏
+WP-A4-4 renderBand: KLineView 绘制联动竖线、大→小区间高亮带与主控十字星均不崩溃
+WP-A4-5 sanitizeRedraw: copySanitizationMode 变更在仅存在 syncedCrosshair 时触发重绘且保留联动状态
 D94 spike：defaultStyle 变化 → onChange 触发 → coordinator 真落盘一次
 对照组：既有 drawingsRevision 触发同一路径（供判定 spike 手法本身是否可靠）
 宽度 390pt：四个底栏等高（≤0.5pt 容差）

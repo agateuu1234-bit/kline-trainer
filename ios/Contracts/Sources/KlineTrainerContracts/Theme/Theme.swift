@@ -168,6 +168,24 @@ public struct AppPalette: Equatable, Sendable {
     public var subChartZeroLine: AppColorRGBA {
         gridLine.withAlpha(min(1.0, gridLine.alpha * 1.4))
     }
+
+    // MARK: - WP-A4 跨屏联动十字光标派生语义色阶（全皮肤自适应，零硬编码红绿）
+
+    public var syncedCrosshairLine: AppColorRGBA {
+        text.withAlpha(0.75)
+    }
+
+    public var syncedCrosshairTimeLabelText: AppColorRGBA {
+        text
+    }
+
+    public var syncedCrosshairHighlightBandFill: AppColorRGBA {
+        text.blended(with: background, fraction: 0.25).withAlpha(0.10)
+    }
+
+    public var syncedCrosshairHighlightBandBorder: AppColorRGBA {
+        text.blended(with: background, fraction: 0.35).withAlpha(0.22)
+    }
 }
 
 /// 跨平台共享透明度比例常量，确保 UIKit 主图与 SwiftUI 预览采用同一透明度策略且无硬编码分散。
@@ -280,6 +298,8 @@ public struct UIChartPalette: Sendable {
     public let buyMarkerFill, buyMarkerText, sellMarkerFill, sellMarkerText: UIColor
     public let buyMarkerStroke, sellMarkerStroke: UIColor?
     public let crosshairCardBackground, crosshairCardBorder, crosshairCardLabel, crosshairCardFlat, crosshairCardNeutral: UIColor
+    public let syncedCrosshairLine, syncedCrosshairTimeLabelText: UIColor
+    public let syncedCrosshairHighlightBandFill, syncedCrosshairHighlightBandBorder: UIColor
 
     public static let candleCapsuleOuterAlpha: CGFloat = CGFloat(CandleGlyphAlpha.capsuleOuter)
     public static let candleDumbbellSpineAlpha: CGFloat = CGFloat(CandleGlyphAlpha.dumbbellSpine)
@@ -337,6 +357,10 @@ public struct UIChartPalette: Sendable {
         crosshairCardLabel = UIColor(rgba: p.crosshairCardLabel)
         crosshairCardFlat = UIColor(rgba: p.crosshairCardFlat)
         crosshairCardNeutral = UIColor(rgba: p.crosshairCardNeutral)
+        syncedCrosshairLine = UIColor(rgba: p.syncedCrosshairLine)
+        syncedCrosshairTimeLabelText = UIColor(rgba: p.syncedCrosshairTimeLabelText)
+        syncedCrosshairHighlightBandFill = UIColor(rgba: p.syncedCrosshairHighlightBandFill)
+        syncedCrosshairHighlightBandBorder = UIColor(rgba: p.syncedCrosshairHighlightBandBorder)
     }
 
     public static let dark  = UIChartPalette(.dark)

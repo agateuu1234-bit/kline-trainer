@@ -122,6 +122,7 @@ public struct TrainingView: View {
     //    猜错的代价不对称 —— 把中途返回的用户送进结算弹窗，一点「重试」就把没打完的局入账。
     @State private var discardFailedFrom: DiscardFailureOrigin? = nil
     @State private var crosshairOwner: PanelId? = nil  // RFC-C：当前持十字光标的面板（跨面板互斥，同时只一个图有光标）
+    @State private var crosshairSyncBridge = CrosshairSyncBridge()
     @State private var drawingTapBridge = ChartDrawingTapBridge()
     @State private var periodSwipeController = PeriodSwipeTransitionController()
     // review-redesign Task 13：复盘「结束」保存弹窗 + 专用失败态（不复用 backFailed——那会误走
@@ -303,6 +304,7 @@ public struct TrainingView: View {
         // （spec §2.1）。drawingModeActive 此刻仍是**切换前**的值，故 `!active` == 「即将进入」。
         // 退出方向不动展开态（避免与退出动画/清理抢状态）——「记住工具与样式」是另一回事（session.defaultStyle）。
         if !engine.drawingSession.drawingModeActive { typeRowExpanded = true }
+        if !engine.drawingSession.drawingModeActive { clearAllCrosshairs() }
         engine.toggleDrawingMode()
     }
 
@@ -618,13 +620,14 @@ public struct TrainingView: View {
         .onChange(of: engine.paneMode) { _, newMode in
             tradeStrip = nil
             drawingSettingsPresented = false
-            if case .single(let visible) = newMode, crosshairOwner != visible {
-                crosshairOwner = nil
+            if newMode != .dual {
+                clearAllCrosshairs()
             }
             lifecycle.autosave(immediate: true)
         }
         .onChange(of: engine.periodStateRevision) { _, _ in
             tradeStrip = nil
+            clearAllCrosshairs()
             lifecycle.autosave(immediate: false)
         }
         .onChange(of: viewportSize) { _, _ in
@@ -657,6 +660,7 @@ public struct TrainingView: View {
         // 1a-iii 切片2 Task2：view 消失（导航退出）也显式清盾——三重防御的第三处（几何未齐 fail-closed +
         // 两个 onChange + 本处），生命周期上不留残留 shield 死区。
         .onDisappear {
+            clearAllCrosshairs()
             pendingDraftPeriodSwitch = nil
             periodSwipeController.cancelTransition()
             engine.drawingSession.clearAllShields()
@@ -1299,6 +1303,7 @@ public struct TrainingView: View {
                                    requestPeriodSwitchIfNeeded(.combo(direction: dir, swipe: swipe, velocityY: velocityY))
                                }
                            ))
+            .crosshairSyncBridge(crosshairSyncBridge)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             // 内联买卖小条：仅当该面板被点开时悬浮贴底（conjoint guard 含 showsTradeButtons，
             // 防 Normal 置位的 tradeStrip 在模式翻转至 Review/会话结束后悬空，spec §5.3 L3）。
@@ -1415,7 +1420,7 @@ public struct TrainingView: View {
             isTradeBoxTextFieldFocused = false
             tradeStrip = nil
         case .dismissCrosshair:
-            crosshairOwner = nil
+            clearAllCrosshairs()
         case .exitDrawingMode:
             if isDrawingActive {
                 toggleDrawing()
@@ -1423,6 +1428,11 @@ public struct TrainingView: View {
         case .selectActivePanel(let panel):
             engine.setActivePanel(panel)
         }
+    }
+
+    private func clearAllCrosshairs() {
+        crosshairOwner = nil
+        crosshairSyncBridge.clear()
     }
 
     private func handleTogglePane(for panel: PanelId) {

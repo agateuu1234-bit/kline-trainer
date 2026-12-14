@@ -14,6 +14,7 @@ extension RenderStateBuilder {
         let config: ChartIndicatorConfig
         let frames: ChartPanelFrames
         let crosshair: CGPoint?
+        let syncedCrosshairIndex: Int?
         let topBarStyle: MainLegendTopBarStyle
         let maxVisibleSubCharts: Int
         let candleGlyphStyle: CandleGlyphStyle
@@ -52,7 +53,8 @@ extension RenderStateBuilder {
         )
         let focusIndex = resolveLegendFocusIndex(
             visibleRange: visibleRange, currentIdx: input.currentIdx,
-            baseViewport: baseViewport, crosshair: input.crosshair
+            baseViewport: baseViewport, crosshair: input.crosshair,
+            syncedCrosshairIndex: input.syncedCrosshairIndex
         )
         let legend = IndicatorLegendLayout.build(
             config: input.config, snapshot: snapshot, focusIndex: focusIndex,
@@ -167,16 +169,20 @@ extension RenderStateBuilder {
         visibleRange: Range<Int>,
         currentIdx: Int,
         baseViewport: ChartViewport,
-        crosshair: CGPoint?
+        crosshair: CGPoint?,
+        syncedCrosshairIndex: Int?
     ) -> Int {
         if visibleRange.isEmpty {
             return currentIdx
         }
-        guard let crosshair else {
-            return visibleRange.upperBound - 1
+        if let crosshair {
+            let baseMapper = CoordinateMapper(viewport: baseViewport, displayScale: 2.0)
+            let nearest = baseMapper.nearestIndex(forX: crosshair.x)
+            return min(max(nearest, visibleRange.lowerBound), visibleRange.upperBound - 1)
         }
-        let baseMapper = CoordinateMapper(viewport: baseViewport, displayScale: 2.0)
-        let nearest = baseMapper.nearestIndex(forX: crosshair.x)
-        return min(max(nearest, visibleRange.lowerBound), visibleRange.upperBound - 1)
+        if let syncedCrosshairIndex, visibleRange.contains(syncedCrosshairIndex) {
+            return syncedCrosshairIndex
+        }
+        return visibleRange.upperBound - 1
     }
 }
