@@ -34,7 +34,7 @@ jobs:
           python-version: '3.11'
       - name: Install test deps
         working-directory: backend
-        run: python -m pip install -r requirements-test.txt
+        run: python -m pip install -r requirements-test.txt uvicorn==0.34.2
       # backend/tests/__init__.py 使 pytest 把 backend/ 注入 sys.path（与 CWD 无关）；
       # working-directory: backend + python -m pytest 为习惯与稳健标准形。
       #

@@ -776,3 +776,44 @@ def test_download_clock_advance_across_authorize_download_clamps_ttl_and_expires
     assert r_local_exp.status_code == 409
     assert r_local_exp.json() == {"error": "lease_expired"}
 
+
+
+def test_readyz_requires_all_three_tables_user_training_sets_users_refresh_tokens(tmp_path) -> None:
+    from app.lease_repo import AsyncpgLeaseRepository
+    from app.storage import LocalStorageProvider
+
+    seen_queries: list[str] = []
+
+    class _PartialSchemaConn:
+        async def fetchval(self, sql: str):
+            seen_queries.append(sql)
+            if "SELECT 1" in sql:
+                return 1
+            return False
+
+    class _Acq:
+        async def __aenter__(self):
+            return _PartialSchemaConn()
+
+        async def __aexit__(self, *a):
+            return False
+
+    class _Pool:
+        def acquire(self):
+            return _Acq()
+
+    ts_dir = tmp_path / "ts"
+    ts_dir.mkdir()
+    app.dependency_overrides[routes.get_repository] = lambda: AsyncpgLeaseRepository(pool=_Pool())
+    app.dependency_overrides[routes.get_storage_provider] = lambda: LocalStorageProvider(str(ts_dir))
+    client = TestClient(app)
+    try:
+        r = client.get("/readyz")
+        assert r.status_code == 503
+        assert r.json()["database"] == "schema_not_ready"
+        joined = "\n".join(seen_queries)
+        assert "public.user_training_sets" in joined
+        assert "public.users" in joined
+        assert "public.refresh_tokens" in joined
+    finally:
+        app.dependency_overrides.clear()

@@ -430,3 +430,102 @@ def test_asyncpg_repo_mock_pool_sql_contracts():
     calls.clear()
     assert asyncio.run(repo.rollback_expired(NOW)) == [1, 2]
     assert any(op == "fetch" and "DELETE FROM public.user_training_sets" in sql for op, sql, _ in calls)
+
+
+def test_managed_user_liveness_and_asyncpg_users_first_lock_order() -> None:
+    import pytest
+
+    from app.auth_repo import InMemoryAuthRepository
+    from app.lease_repo import ManagedUserInactiveError
+
+    managed_uid = "usr_" + "b" * 32
+    missing_uid = "usr_" + "c" * 32
+
+    async def inmem_scenario() -> None:
+        auth_repo = InMemoryAuthRepository()
+        lease_repo = InMemoryLeaseRepository(_catalog(2), auth_repo=auth_repo)
+        # Seed managed user
+        from app.auth_repo import UserRecord
+
+        auth_repo._users[managed_uid] = UserRecord(
+            user_id=managed_uid,
+            email="live@example.com",
+            password_hash="hash",
+            display_name=None,
+            status="active",
+            created_at=NOW,
+            updated_at=NOW,
+        )
+        reserved = await lease_repo.reserve_meta(1, LEASE_A, FUTURE, NOW, user_id=managed_uid)
+        assert len(reserved) == 1
+
+        with pytest.raises(ManagedUserInactiveError):
+            await lease_repo.reserve_meta(1, LEASE_B, FUTURE, NOW, user_id=missing_uid)
+        with pytest.raises(ManagedUserInactiveError):
+            await lease_repo.confirm(reserved[0]["id"], LEASE_A, NOW, user_id=missing_uid)
+        with pytest.raises(ManagedUserInactiveError):
+            await lease_repo.authorize_download(
+                reserved[0]["id"], lease_id=LEASE_A, user_id=missing_uid, now=NOW
+            )
+
+        # Disabled user also rejected
+        auth_repo._users[managed_uid].status = "disabled"
+        with pytest.raises(ManagedUserInactiveError):
+            await lease_repo.confirm(reserved[0]["id"], LEASE_A, NOW, user_id=managed_uid)
+
+    asyncio.run(inmem_scenario())
+
+    calls: list[tuple[str, str, tuple]] = []
+
+    class _FakeTx:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+    class _FakeConn:
+        def transaction(self):
+            return _FakeTx()
+
+        async def execute(self, sql, *args):
+            calls.append(("execute", sql, args))
+            return "OK"
+
+        async def fetch(self, sql, *args):
+            calls.append(("fetch", sql, args))
+            return []
+
+        async def fetchrow(self, sql, *args):
+            calls.append(("fetchrow", sql, args))
+            if "FROM public.users" in sql:
+                return {"?column?": 1}
+            return None
+
+        async def fetchval(self, sql, *args):
+            calls.append(("fetchval", sql, args))
+            return True
+
+    class _FakeAcq:
+        async def __aenter__(self):
+            return _FakeConn()
+
+        async def __aexit__(self, *a):
+            return False
+
+    class _FakePool:
+        def acquire(self):
+            return _FakeAcq()
+
+    asyncpg_repo = AsyncpgLeaseRepository(_FakePool())
+    asyncio.run(asyncpg_repo.reserve_meta(1, LEASE_A, FUTURE, NOW, user_id=managed_uid))
+    sql_seq = [sql for _op, sql, _args in calls]
+    idx_u = next(i for i, s in enumerate(sql_seq) if "SELECT 1 FROM public.users WHERE user_id = $1 AND status = 'active' FOR KEY SHARE" in s)
+    idx_adv = next(i for i, s in enumerate(sql_seq) if "pg_advisory_xact_lock(hashtextextended('uts:' || $1::text, 0))" in s)
+    assert idx_u < idx_adv
+
+    calls.clear()
+    asyncio.run(asyncpg_repo.rollback_expired(NOW))
+    rb_sql = next(s for _op, s, _args in calls if "DELETE FROM public.user_training_sets" in s)
+    assert "FOR UPDATE SKIP LOCKED" in rb_sql
+    assert "ORDER BY user_id, training_set_id" in rb_sql

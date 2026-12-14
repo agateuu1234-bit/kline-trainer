@@ -572,3 +572,113 @@ def test_jwt_signed_huge_int_exp_rejected_with_auth_error_not_overflow(huge_exp:
     assert exc_info.value.headers == {"WWW-Authenticate": "Bearer"}
     assert exc_info.value.reason.startswith("auth_invalid_")
 
+
+
+def test_default_tenant_id_rejects_managed_user_namespace() -> None:
+    from app.config import ConfigError, load_settings_from_env
+
+    env = _compat_env()
+    env["DEFAULT_TENANT_ID"] = "usr_" + "a" * 32
+    with pytest.raises(ConfigError):
+        load_settings_from_env(env)
+
+
+def test_wp_b1_auth_settings_defaults_bounds_and_repr() -> None:
+    from app.config import ConfigError, load_settings_from_env
+
+    settings = load_settings_from_env(_strict_env())
+    assert settings.auth_access_token_ttl_seconds == 900
+    assert settings.auth_refresh_token_ttl_seconds == 2592000
+    assert settings.auth_delete_reauth_max_age_seconds == 300
+    assert settings.auth_scrypt_max_workers == 2
+    assert settings.auth_scrypt_max_inflight == 8
+    assert settings.auth_rate_limit_ip_max_requests == 20
+    assert settings.auth_rate_limit_email_max_requests == 10
+    assert VALID_SECRET not in repr(settings)
+
+    invalid_cases = [
+        ("AUTH_ACCESS_TOKEN_TTL_SECONDS", "59"),
+        ("AUTH_ACCESS_TOKEN_TTL_SECONDS", "3601"),
+        ("AUTH_REFRESH_TOKEN_TTL_SECONDS", "299"),
+        ("AUTH_REFRESH_TOKEN_TTL_SECONDS", "7776001"),
+        ("AUTH_DELETE_REAUTH_MAX_AGE_SECONDS", "29"),
+        ("AUTH_DELETE_REAUTH_MAX_AGE_SECONDS", "901"),
+        ("AUTH_SCRYPT_MAX_WORKERS", "0"),
+        ("AUTH_SCRYPT_MAX_WORKERS", "9"),
+        ("AUTH_SCRYPT_MAX_INFLIGHT", "0"),
+        ("AUTH_SCRYPT_MAX_INFLIGHT", "65"),
+        ("AUTH_RATE_LIMIT_IP_MAX_REQUESTS", "0"),
+        ("AUTH_RATE_LIMIT_EMAIL_MAX_REQUESTS", "0"),
+    ]
+    for key, val in invalid_cases:
+        env = _strict_env()
+        env[key] = val
+        with pytest.raises(ConfigError):
+            load_settings_from_env(env)
+
+
+def test_managed_sub_jwt_validation_mint_rotation_and_p02_compat() -> None:
+    from starlette.requests import Request
+
+    from app.auth import (
+        AuthError,
+        is_managed_user_id,
+        mint_access_token,
+        resolve_tenant_identity,
+    )
+    from app.config import load_settings_from_env
+
+    managed_uid = "usr_" + "0123456789abcdef" * 2
+    assert is_managed_user_id(managed_uid) is True
+    assert is_managed_user_id("tenant-a") is False
+    assert is_managed_user_id("usr_short") is False
+
+    settings = load_settings_from_env(_strict_env())
+    now = int(time.time())
+
+    def _auth_hdr(tok: str) -> str:
+        return f"Bearer {tok}"
+
+    # Minted managed access token succeeds with auth_time populated
+    minted = mint_access_token(settings, user_id=managed_uid, auth_time=now, now=now)
+    ident = resolve_tenant_identity(_auth_hdr(minted), settings, now=now)
+    assert ident.user_id == managed_uid
+    assert ident.is_anonymous_compat is False
+    assert ident.auth_time == now
+
+    # Legacy P0-2 non-managed sub continues to work without token_use/auth_time
+    p02_tok = _make_hs256_token({"sub": "tenant-legacy", "exp": now + 300})
+    p02_ident = resolve_tenant_identity(_auth_hdr(p02_tok), settings, now=now)
+    assert p02_ident.user_id == "tenant-legacy"
+    assert p02_ident.auth_time is None
+
+    # Managed sub missing token_use or wrong token_use fails 401
+    bad_use_1 = _make_hs256_token({"sub": managed_uid, "exp": now + 300, "auth_time": now})
+    with pytest.raises(AuthError):
+        resolve_tenant_identity(_auth_hdr(bad_use_1), settings, now=now)
+
+    bad_use_2 = _make_hs256_token(
+        {"sub": managed_uid, "exp": now + 300, "token_use": "refresh", "auth_time": now}
+    )
+    with pytest.raises(AuthError):
+        resolve_tenant_identity(_auth_hdr(bad_use_2), settings, now=now)
+
+    # Managed sub missing / bool / <=0 / future auth_time fails 401
+    for bad_auth_time in (None, True, False, 0, -5, now + 600):
+        claims: dict[str, object] = {
+            "sub": managed_uid,
+            "exp": now + 300,
+            "token_use": "access",
+        }
+        if bad_auth_time is not None:
+            claims["auth_time"] = bad_auth_time
+        tok = _make_hs256_token(claims)
+        with pytest.raises(AuthError):
+            resolve_tenant_identity(_auth_hdr(tok), settings, now=now)
+
+    # Secret rotation invalidates old managed token
+    rotated_env = _strict_env()
+    rotated_env["AUTH_JWT_SECRET"] = "b" * 64
+    rotated_settings = load_settings_from_env(rotated_env)
+    with pytest.raises(AuthError):
+        resolve_tenant_identity(_auth_hdr(minted), rotated_settings, now=now)

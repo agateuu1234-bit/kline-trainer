@@ -3,21 +3,24 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
-from typing import Optional
+from typing import Mapping, Optional
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, PlainTextResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+import app.auth_routes as auth_routes
 import app.routes as routes
 from app.auth import AuthError
+from app.auth_repo import AsyncpgAuthRepository, InMemoryAuthRepository
 from app.config import load_settings_from_env
 from app.lease_repo import AsyncpgLeaseRepository, InMemoryLeaseRepository
 from app.rate_limit import (
     EXEMPT_PROBE_PATHS,
     BoundedSlidingWindowRateLimiter,
 )
+from app.scrypt_pool import BoundedScryptPool
 from app.training_set_paths import verify_training_sets_root
 
 
@@ -45,8 +48,14 @@ async def lifespan(app: FastAPI):
         window_seconds=settings.rate_limit_window_seconds,
         ip_max_requests=settings.rate_limit_ip_max_requests,
         user_max_requests=settings.rate_limit_user_max_requests,
+        auth_ip_max_requests=settings.auth_rate_limit_ip_max_requests,
+        auth_email_max_requests=settings.auth_rate_limit_email_max_requests,
         max_buckets=settings.max_rate_limit_buckets,
         trusted_proxies=settings.rate_limit_trusted_proxies,
+    )
+    scrypt_pool = BoundedScryptPool(
+        max_workers=settings.auth_scrypt_max_workers,
+        max_inflight=settings.auth_scrypt_max_inflight,
     )
 
     pool = None
@@ -58,41 +67,80 @@ async def lifespan(app: FastAPI):
             conn = await pool.acquire()
             try:
                 schema_ready = await conn.fetchval(
-                    "SELECT to_regclass('public.user_training_sets') IS NOT NULL"
+                    """
+                    SELECT to_regclass('public.user_training_sets') IS NOT NULL
+                       AND to_regclass('public.users') IS NOT NULL
+                       AND to_regclass('public.refresh_tokens') IS NOT NULL
+                    """
                 )
             finally:
                 await pool.release(conn)
             if not schema_ready:
                 raise RuntimeError(
-                    "Schema migration 0007 required: public.user_training_sets does not exist"
+                    "Schema migration 0007/0008 required: "
+                    "public.user_training_sets, public.users, and public.refresh_tokens must exist"
                 )
             routes.set_default_repo(AsyncpgLeaseRepository(pool))
+            auth_routes.set_default_auth_repo(AsyncpgAuthRepository(pool))
         else:
-            routes.set_default_repo(InMemoryLeaseRepository())
+            mem_auth = InMemoryAuthRepository()
+            mem_lease = InMemoryLeaseRepository(auth_repo=mem_auth)
+            mem_auth._lease_repo = mem_lease
+            routes.set_default_repo(mem_lease)
+            auth_routes.set_default_auth_repo(mem_auth)
 
         routes.set_default_training_sets_dir(normalized_root, root_identity=root_identity)
         routes.set_default_settings(settings)
         routes.set_default_storage_provider(storage_provider)
         routes.set_default_rate_limiter(rate_limiter)
+        auth_routes.set_default_scrypt_pool(scrypt_pool)
 
         yield
     finally:
         try:
-            if pool is not None:
-                await pool.close()
+            scrypt_pool.shutdown(wait=True)
         finally:
-            routes.set_default_repo(InMemoryLeaseRepository())
-            routes.set_default_training_sets_dir(None)
-            routes.set_default_settings(None)
-            routes.set_default_storage_provider(None)
-            routes.set_default_rate_limiter(None)
+            try:
+                if pool is not None:
+                    await pool.close()
+            finally:
+                mem_auth_reset = InMemoryAuthRepository()
+                mem_lease_reset = InMemoryLeaseRepository(auth_repo=mem_auth_reset)
+                mem_auth_reset._lease_repo = mem_lease_reset
+                routes.set_default_repo(mem_lease_reset)
+                routes.set_default_training_sets_dir(None)
+                routes.set_default_settings(None)
+                routes.set_default_storage_provider(None)
+                routes.set_default_rate_limiter(None)
+                auth_routes.set_default_auth_repo(mem_auth_reset)
+                auth_routes.set_default_scrypt_pool(None)
 
 
-app = FastAPI(title="Kline Trainer API", version="1.5", lifespan=lifespan)
+app = FastAPI(title="Kline Trainer API", version="1.6", lifespan=lifespan)
 
 # 默认 repo：无 DATABASE_URL 时用 InMemory（本地 dev / 测试基线）；
-# 有 DSN 时 lifespan startup 覆盖为 AsyncpgLeaseRepository(pool)。
-routes.set_default_repo(InMemoryLeaseRepository())
+# 有 DSN 时 lifespan startup 覆盖为 Asyncpg*Repository(pool)。
+_init_auth_repo = InMemoryAuthRepository()
+_init_lease_repo = InMemoryLeaseRepository(auth_repo=_init_auth_repo)
+_init_auth_repo._lease_repo = _init_lease_repo
+routes.set_default_repo(_init_lease_repo)
+auth_routes.set_default_auth_repo(_init_auth_repo)
+
+# 注册顺序：先加内层 AuthBodyLimitMiddleware，再注册外层 rate_limit_middleware（后注册在最外层）
+app.add_middleware(auth_routes.AuthBodyLimitMiddleware)
+
+
+def _with_auth_headers(
+    request: Request,
+    headers: Optional[Mapping[str, str]] = None,
+    *,
+    force_no_store: bool = False,
+) -> Optional[dict[str, str]]:
+    merged = dict(headers) if headers else {}
+    if force_no_store or auth_routes.AuthBodyLimitMiddleware._is_auth_path(request.url.path):
+        merged["Cache-Control"] = "no-store"
+        merged["Pragma"] = "no-cache"
+    return merged or None
 
 
 @app.middleware("http")
@@ -110,43 +158,91 @@ async def rate_limit_middleware(request: Request, call_next):
             return JSONResponse(
                 status_code=429,
                 content={"error": "rate_limited"},
-                headers={"Retry-After": str(decision.retry_after)},
+                headers=_with_auth_headers(
+                    request, {"Retry-After": str(decision.retry_after)}
+                ),
             )
     return await call_next(request)
 
 
 @app.exception_handler(RequestValidationError)
-async def validation_exception_handler(_request: Request, _exc: RequestValidationError):
-    return JSONResponse(status_code=422, content={"error": "validation_error"})
+async def validation_exception_handler(request: Request, _exc: RequestValidationError):
+    return JSONResponse(
+        status_code=422,
+        content={"error": "validation_error"},
+        headers=_with_auth_headers(request),
+    )
 
 
 @app.exception_handler(AuthError)
-async def auth_exception_handler(_request: Request, exc: AuthError):
-    return JSONResponse(status_code=exc.status_code, content=exc.body, headers=exc.headers)
+async def auth_exception_handler(request: Request, exc: AuthError):
+    return JSONResponse(
+        status_code=exc.status_code,
+        content=exc.body,
+        headers=_with_auth_headers(request, exc.headers, force_no_store=True),
+    )
 
 
 @app.exception_handler(StarletteHTTPException)
-async def http_exception_handler(_request: Request, exc: StarletteHTTPException):
+async def http_exception_handler(request: Request, exc: StarletteHTTPException):
+    headers = _with_auth_headers(request, exc.headers)
     if exc.status_code == 405:
         return JSONResponse(
             status_code=405,
             content={"error": "method_not_allowed"},
-            headers=exc.headers,
+            headers=headers,
         )
     if exc.status_code == 429:
         return JSONResponse(
             status_code=429,
             content={"error": "rate_limited"},
-            headers=exc.headers,
+            headers=headers,
+        )
+    if exc.status_code == 503 and exc.detail == "service_unavailable":
+        return JSONResponse(
+            status_code=503,
+            content={"error": "service_unavailable"},
+            headers=headers,
+        )
+    if auth_routes.AuthBodyLimitMiddleware._is_auth_path(request.url.path):
+        code_map = {
+            400: "validation_error",
+            401: "unauthorized",
+            403: "unauthorized",
+            404: "not_found",
+            405: "method_not_allowed",
+            409: "validation_error",
+            413: "payload_too_large",
+            422: "validation_error",
+            429: "rate_limited",
+            503: "service_unavailable",
+        }
+        default_code = "internal_error" if exc.status_code >= 500 else "validation_error"
+        return JSONResponse(
+            status_code=exc.status_code,
+            content={"error": code_map.get(exc.status_code, default_code)},
+            headers=headers,
         )
     return JSONResponse(
         status_code=exc.status_code,
         content={"detail": exc.detail},
-        headers=exc.headers,
+        headers=headers,
     )
 
 
+@app.exception_handler(Exception)
+async def internal_exception_handler(request: Request, _exc: Exception):
+    if auth_routes.AuthBodyLimitMiddleware._is_auth_path(request.url.path):
+        return JSONResponse(
+            status_code=500,
+            content={"error": "internal_error"},
+            headers=_with_auth_headers(request, force_no_store=True),
+        )
+    return PlainTextResponse("Internal Server Error", status_code=500)
+
+
 app.include_router(routes.router)
+app.include_router(auth_routes.router)
 
 
 @app.get("/health")

@@ -13,6 +13,7 @@ on:
       - 'backend/requirements.txt'
       - 'backend/requirements-api.txt'
       - 'backend/requirements-test.txt'
+      - 'backend/tests/auth_core_pg_integration.py'
       - 'backend/tests/pilot_pg_integration.py'
       - 'backend/tests/publish_compose_e2e.py'
       - 'backend/tests/linux_bind_mount_integration.py'
@@ -72,15 +73,15 @@ jobs:
           pg_isready -h 127.0.0.1 -p 5432 -U postgres
       - name: Deploy schema.sql
         run: psql -v ON_ERROR_STOP=1 -f backend/sql/schema.sql
-      - name: Verify fresh schema against P6b shape check (81 items)
+      - name: Verify fresh schema against P6b shape check (116 items)
         run: |
           OUT=$(psql -v ON_ERROR_STOP=1 -f docs/runbooks/2026-08-24-qmt-nas-p6b-schema-shape-check.sql 2>&1)
           printf '%s\n' "$OUT"
-          printf '%s\n' "$OUT" | grep -q 'P6b GATE PASS: 46 列 + 22 约束' || { echo "FAIL: fresh P6b gate did not pass"; exit 1; }
-      - name: Assert 5 application tables
+          printf '%s\n' "$OUT" | grep -q 'P6b GATE PASS: 62 列 + 35 约束' || { echo "FAIL: fresh P6b gate did not pass"; exit 1; }
+      - name: Assert 7 application tables
         run: |
-          COUNT=$(psql -tAc "SELECT count(*) FROM pg_tables WHERE schemaname='public' AND tablename IN ('stocks','klines','stock_coverage','training_sets','user_training_sets');")
-          [[ "$COUNT" == "5" ]] || { echo "FAIL: expected 5 tables, got $COUNT"; exit 1; }
+          COUNT=$(psql -tAc "SELECT count(*) FROM pg_tables WHERE schemaname='public' AND tablename IN ('stocks','klines','stock_coverage','training_sets','user_training_sets','users','refresh_tokens');")
+          [[ "$COUNT" == "7" ]] || { echo "FAIL: expected 7 tables, got $COUNT"; exit 1; }
       - name: Assert uq_stock_start constraint
         run: |
           COUNT=$(psql -tAc "SELECT count(*) FROM pg_constraint WHERE conname='uq_stock_start';")
@@ -328,9 +329,9 @@ jobs:
                TIMESTAMPTZ '2026-12-03 11:00:00+00', TIMESTAMPTZ '2026-12-03 10:50:00+00');
           SQL
 
-          # Scenario 1: default anonymous_default forward + P6b
+          # Scenario 1: default anonymous_default forward + P6b (pinned to post-0007 9c6069c9)
           psql -v ON_ERROR_STOP=1 -d kt_mig_0007_rehearsal -f backend/sql/migrations/0007_multi_tenant_user_training_sets/forward.sql
-          P6B_0007=$(psql -v ON_ERROR_STOP=1 -d kt_mig_0007_rehearsal -f docs/runbooks/2026-08-24-qmt-nas-p6b-schema-shape-check.sql 2>&1)
+          P6B_0007=$(git show 9c6069c9:docs/runbooks/2026-08-24-qmt-nas-p6b-schema-shape-check.sql | psql -v ON_ERROR_STOP=1 -d kt_mig_0007_rehearsal -f - 2>&1)
           printf '%s\n' "$P6B_0007"
           printf '%s\n' "$P6B_0007" | grep -q 'P6b GATE PASS: 46 列 + 22 约束' || { echo "FAIL: post-0007 P6b failed"; exit 1; }
           [[ "$(psql -d kt_mig_0007_rehearsal -tAc "SELECT count(*) FROM public.user_training_sets WHERE user_id='anonymous_default';")" == "2" ]] || exit 1
@@ -361,13 +362,13 @@ jobs:
           grep -q 'status = completed' "$ERR_CMP" || { cat "$ERR_CMP"; rm -f "$ERR_CMP"; exit 1; }
           rm -f "$ERR_CMP"
 
-          # Scenario 5: clean blockers -> safe rollback -> 506f9c80 P6b -> second forward -> HEAD P6b
+          # Scenario 5: clean blockers -> safe rollback -> 506f9c80 P6b -> second forward -> post-0007 (9c6069c9) P6b
           psql -v ON_ERROR_STOP=1 -d kt_mig_0007_rehearsal -c "DELETE FROM public.user_training_sets WHERE status = 'completed';"
           psql -v ON_ERROR_STOP=1 -d kt_mig_0007_rehearsal -f backend/sql/migrations/0007_multi_tenant_user_training_sets/rollback.sql
           P6B_506=$(git show 506f9c80:docs/runbooks/2026-08-24-qmt-nas-p6b-schema-shape-check.sql | psql -v ON_ERROR_STOP=1 -d kt_mig_0007_rehearsal -f - 2>&1)
           printf '%s\n' "$P6B_506" | grep -q 'P6b GATE PASS: 38 列 + 16 约束' || { echo "FAIL: post-0007 rollback P6b failed"; exit 1; }
           psql -v ON_ERROR_STOP=1 -d kt_mig_0007_rehearsal -f backend/sql/migrations/0007_multi_tenant_user_training_sets/forward.sql
-          P6B_RE=$(psql -v ON_ERROR_STOP=1 -d kt_mig_0007_rehearsal -f docs/runbooks/2026-08-24-qmt-nas-p6b-schema-shape-check.sql 2>&1)
+          P6B_RE=$(git show 9c6069c9:docs/runbooks/2026-08-24-qmt-nas-p6b-schema-shape-check.sql | psql -v ON_ERROR_STOP=1 -d kt_mig_0007_rehearsal -f - 2>&1)
           printf '%s\n' "$P6B_RE" | grep -q 'P6b GATE PASS: 46 列 + 22 约束' || { echo "FAIL: second forward P6b failed"; exit 1; }
 
           # Scenario 2: custom kline.legacy_tenant forward & paired rollback
@@ -383,6 +384,36 @@ jobs:
           [[ "$(psql -d kt_mig_0007_custom -tAc "SELECT string_agg(DISTINCT user_id, ',') FROM public.user_training_sets;")" == "nas_legacy_01" ]] || exit 1
           PGOPTIONS="-c kline.legacy_tenant=nas_legacy_01" psql -v ON_ERROR_STOP=1 -d kt_mig_0007_custom -f backend/sql/migrations/0007_multi_tenant_user_training_sets/rollback.sql
           [[ "$(psql -d kt_mig_0007_custom -tAc "SELECT COALESCE(to_regclass('public.user_training_sets')::text, '<NULL>');")" == "<NULL>" ]] || exit 1
+      - name: Rehearse 0008 migration and rollback in isolated database (kt_mig_0008_rehearsal)
+        run: |
+          createdb kt_mig_0008_rehearsal
+          git show 9c6069c9:backend/sql/schema.sql | psql -v ON_ERROR_STOP=1 -d kt_mig_0008_rehearsal
+          psql -v ON_ERROR_STOP=1 -d kt_mig_0008_rehearsal <<'SQL'
+          INSERT INTO public.training_sets (stock_code, stock_name, start_datetime, end_datetime, schema_version, file_path, content_hash)
+          VALUES ('000001.SZ', '000001.SZ', 1756656000, 1777996799, 2, '000001.SZ_1756656000.zip', 'd05c7a27');
+          SQL
+          psql -v ON_ERROR_STOP=1 -d kt_mig_0008_rehearsal -f backend/sql/migrations/0008_auth_core/forward.sql
+          psql -v ON_ERROR_STOP=1 -d kt_mig_0008_rehearsal <<'SQL'
+          INSERT INTO public.users (user_id, email, password_hash)
+          VALUES ('usr_0123456789abcdef0123456789abcdef', 'ci@example.com', 'scrypt$n=16384$r=8$p=1$aa$bb');
+          INSERT INTO public.user_training_sets (user_id, training_set_id, status, lease_id, leased_at, lease_expires_at)
+          SELECT 'usr_0123456789abcdef0123456789abcdef', id, 'reserved', gen_random_uuid(), NOW(), NOW() + interval '10 minutes'
+          FROM public.training_sets LIMIT 1;
+          SQL
+          ERR_08=$(mktemp)
+          if psql -v ON_ERROR_STOP=1 -d kt_mig_0008_rehearsal -f backend/sql/migrations/0008_auth_core/rollback.sql 2>"$ERR_08"; then
+              rm -f "$ERR_08"; echo "FAIL: 0008 rollback must abort when populated without confirmation"; exit 1
+          fi
+          grep -q 'populated auth state detected' "$ERR_08" || { cat "$ERR_08"; rm -f "$ERR_08"; exit 1; }
+          rm -f "$ERR_08"
+          PGOPTIONS="-c search_path=public -c kline.rollback_confirm=ALLOW_DROP_POPULATED_AUTH_CORE" psql -v ON_ERROR_STOP=1 -d kt_mig_0008_rehearsal -f backend/sql/migrations/0008_auth_core/rollback.sql
+          P6B_08_OLD=$(git show 9c6069c9:docs/runbooks/2026-08-24-qmt-nas-p6b-schema-shape-check.sql | psql -v ON_ERROR_STOP=1 -d kt_mig_0008_rehearsal -f - 2>&1)
+          printf '%s\n' "$P6B_08_OLD"
+          printf '%s\n' "$P6B_08_OLD" | grep -q 'P6b GATE PASS: 46 列 + 22 约束' || { echo "FAIL: post-0008 rollback P6b failed"; exit 1; }
+          psql -v ON_ERROR_STOP=1 -d kt_mig_0008_rehearsal -f backend/sql/migrations/0008_auth_core/forward.sql
+          P6B_08_NEW=$(psql -v ON_ERROR_STOP=1 -d kt_mig_0008_rehearsal -f docs/runbooks/2026-08-24-qmt-nas-p6b-schema-shape-check.sql 2>&1)
+          printf '%s\n' "$P6B_08_NEW"
+          printf '%s\n' "$P6B_08_NEW" | grep -q 'P6b GATE PASS: 62 列 + 35 约束' || { echo "FAIL: second 0008 forward P6b failed"; exit 1; }
       - name: Verify P11/P15 runbooks and shadow-schema public qualification (kt_p11_p15_smoke)
         run: |
           createdb kt_p11_p15_smoke
@@ -628,6 +659,67 @@ jobs:
           python - <<'PY' || rc=1
           import os, sys, xml.etree.ElementTree as ET
           path = os.path.join(os.environ.get("RUNNER_TEMP") or "/tmp", "linux-bind-mount-pytest.xml")
+          root = ET.parse(path).getroot()
+          def total(attr):
+              return sum(int(s.get(attr, 0)) for s in root.iter("testsuite"))
+          tests = total("tests")
+          bad = [f"{n} {label}" for n, label in
+                 ((total("skipped"), "skipped"),
+                  (total("failures"), "failed"),
+                  (total("errors"), "errored")) if n]
+          if tests == 0:
+              bad.append("0 tests collected")
+          if bad:
+              print("FAIL: " + " / ".join(bad))
+              sys.exit(1)
+          print(f"OK: {tests} passed / 0 skipped / 0 failed / 0 errored")
+          PY
+          exit $rc
+
+  auth-core-pg-integration:
+    name: Auth Core PostgreSQL 15.12 integration
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:15.12
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: auth_int
+          POSTGRES_DB: kt_auth_int
+        ports:
+          - 15432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Setup Python 3.11
+        uses: actions/setup-python@0b93645e9fea7318ecaed2b359559ac225c90a2b
+        with:
+          python-version: '3.11'
+      - name: Install auth integration test deps
+        run: |
+          set -euo pipefail
+          pytest_spec=$(grep -m1 -E '^pytest==' backend/requirements-test.txt)
+          uvicorn_spec=$(grep -m1 -E '^uvicorn==' backend/requirements-api.txt)
+          asyncpg_spec=$(grep -m1 -E '^asyncpg==' backend/requirements.txt)
+          python -m pip install --no-cache-dir -r backend/requirements-test.txt "$pytest_spec" "$uvicorn_spec" "$asyncpg_spec"
+      - name: Apply schema.sql
+        env:
+          PGPASSWORD: auth_int
+        run: psql -h 127.0.0.1 -p 15432 -U postgres -d kt_auth_int -v ON_ERROR_STOP=1 -f backend/sql/schema.sql
+      - name: Run auth_core_pg_integration.py (0-skip)
+        env:
+          AUTH_TEST_DATABASE_URL: postgresql://postgres:auth_int@127.0.0.1:15432/kt_auth_int
+        run: |
+          rc=0
+          python -m pytest backend/tests/auth_core_pg_integration.py -q -rs --junitxml="${RUNNER_TEMP:-/tmp}/auth-core-pg-pytest.xml" || rc=$?
+          python - <<'PY' || rc=1
+          import os, sys, xml.etree.ElementTree as ET
+          path = os.path.join(os.environ.get("RUNNER_TEMP") or "/tmp", "auth-core-pg-pytest.xml")
           root = ET.parse(path).getroot()
           def total(attr):
               return sum(int(s.get(attr, 0)) for s in root.iter("testsuite"))

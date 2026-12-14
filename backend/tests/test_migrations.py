@@ -10,8 +10,8 @@ import re
 from pathlib import Path
 
 import pglast
-from pglast.ast import AlterTableStmt, CommentStmt, Constraint, CreateStmt, DropStmt, IndexStmt, InsertStmt, UpdateStmt
-from pglast.enums import AlterTableType, ConstrType, ObjectType, TransactionStmtKind
+from pglast.ast import AlterTableStmt, CommentStmt, Constraint, CreateStmt, DropStmt, IndexStmt, InsertStmt, LockStmt, UpdateStmt
+from pglast.enums import AlterTableType, ConstrType, LockClauseStrength, ObjectType, TransactionStmtKind
 from pglast.visitors import Visitor
 
 MIGRATIONS_DIR = Path(__file__).parent.parent / "sql" / "migrations"
@@ -19,6 +19,7 @@ MIG_0004 = MIGRATIONS_DIR / "0004_qmt_price_double_and_coverage"
 MIG_0005 = MIGRATIONS_DIR / "0005_schema_version_fail_closed"
 MIG_0006 = MIGRATIONS_DIR / "0006_training_sets_relative_file_path"
 MIG_0007 = MIGRATIONS_DIR / "0007_multi_tenant_user_training_sets"
+MIG_0008 = MIGRATIONS_DIR / "0008_auth_core"
 
 
 def _sql_normalized(path: Path) -> str:
@@ -149,12 +150,13 @@ def test_rehearse_script_braces_vars_before_cjk():
     """
     import re
     scripts = sorted(MIGRATIONS_DIR.glob("*/rehearse.sh"))
-    assert len(scripts) >= 4, (
-        f"只找到 {len(scripts)} 个 rehearse.sh —— 本仓至少有 0004、0005、0006 与 0007 四个，"
+    assert len(scripts) >= 5, (
+        f"只找到 {len(scripts)} 个 rehearse.sh —— 本仓至少有 0004、0005、0006、0007 与 0008 五个，"
         "glob 坏了（防空转）")
     names = {p.parent.name for p in scripts}
     assert "0006_training_sets_relative_file_path" in names
     assert "0007_multi_tenant_user_training_sets" in names
+    assert "0008_auth_core" in names
     bad = [
         (path.parent.name, i, line)
         for path in scripts
@@ -652,3 +654,182 @@ def test_migration_0007_rollback_guards_before_writeback_and_drop():
     assert "lease_id = null" in norm_rb
     assert "lease_expires_at = null" in norm_rb
     assert "reserved_at = null" in norm_rb
+
+
+# ---- Migration 0008：纯后端邮箱认证核心（users + refresh_tokens） ----
+
+
+def test_migration_0008_has_four_piece_set():
+    """0008 四件套（forward/rollback/README/可执行 rehearse.sh）必须齐全。"""
+    for name in ("forward.sql", "rollback.sql", "README.md", "rehearse.sh"):
+        assert (MIG_0008 / name).is_file(), f"0008 缺少 {name}"
+    assert os.access(MIG_0008 / "rehearse.sh", os.X_OK), "0008/rehearse.sh 必须具备可执行权限"
+
+
+def test_migration_0008_forward_and_rollback_are_valid_postgres():
+    """forward.sql 与 rollback.sql 均为合法 PG15 SQL 且包在单事务 BEGIN..COMMIT 内。"""
+    for name in ("forward.sql", "rollback.sql"):
+        sql = (MIG_0008 / name).read_text(encoding="utf-8")
+        stmts = [s.stmt for s in pglast.parse_sql(sql)]
+        assert len(stmts) >= 4, f"0008/{name} 语句数异常"
+        assert stmts[0].__class__.__name__ == "TransactionStmt"
+        assert stmts[0].kind == TransactionStmtKind.TRANS_STMT_BEGIN
+        assert stmts[-1].__class__.__name__ == "TransactionStmt"
+        assert stmts[-1].kind == TransactionStmtKind.TRANS_STMT_COMMIT
+
+
+def test_migration_0008_forward_preflight_creates_tables_and_indexes():
+    """0008/forward.sql 须在建表前 fail-closed 核验 0007 基线与命名空间隔离，建表/索引禁 IF NOT EXISTS。"""
+    import pglast.stream
+
+    fwd_text = (MIG_0008 / "forward.sql").read_text(encoding="utf-8")
+    stmts = [s.stmt for s in pglast.parse_sql(fwd_text)]
+
+    creates = [
+        (i, st)
+        for i, st in enumerate(stmts)
+        if isinstance(st, CreateStmt) and st.relation and st.relation.schemaname == "public"
+    ]
+    create_map = {st.relation.relname: (i, st) for i, st in creates}
+    assert set(create_map) == {"users", "refresh_tokens"}, f"0008 仅允许建 users/refresh_tokens，实得 {set(create_map)}"
+    for relname, (_idx, cst) in create_map.items():
+        assert not cst.if_not_exists, f"0008/forward.sql {relname} 禁止使用 CREATE TABLE IF NOT EXISTS"
+
+    first_create_idx = min(idx for idx, _st in create_map.values())
+    do_indices = [i for i, st in enumerate(stmts) if st.__class__.__name__ == "DoStmt" and i < first_create_idx]
+    assert do_indices, "0008/forward.sql 必须在 CREATE TABLE 之前执行前置基线与命名空间 DO 校验"
+    pre_do_body = "\n".join(
+        a.arg.sval
+        for i in do_indices
+        for a in (stmts[i].args or ())
+        if a.defname == "as" and hasattr(a.arg, "sval")
+    )
+    for token in (
+        "public.users",
+        "public.refresh_tokens",
+        "public.training_sets",
+        "public.user_training_sets",
+        "ck_user_training_sets_user_id",
+        "ck_user_training_sets_status",
+        "ck_user_training_sets_time_order",
+        "ck_user_training_sets_state_invariant",
+        "idx_user_training_sets_lease_expire",
+        "idx_user_training_sets_user_status",
+        "idx_user_training_sets_training_set_id",
+        "^usr_[0-9a-f]{32}$",
+        "RAISE EXCEPTION",
+    ):
+        assert token in pre_do_body, f"0008 preflight DO 缺少 {token!r}"
+
+    # CHECK AST 与 schema.sql 一致
+    schema_stmts = [
+        s.stmt
+        for s in pglast.parse_sql((MIGRATIONS_DIR.parent / "schema.sql").read_text(encoding="utf-8"))
+    ]
+    for tbl_name in ("users", "refresh_tokens"):
+        schema_create = next(
+            st
+            for st in schema_stmts
+            if isinstance(st, CreateStmt) and st.relation and st.relation.relname == tbl_name
+        )
+        _idx, fwd_create = create_map[tbl_name]
+        fwd_checks = {
+            e.conname: pglast.stream.RawStream()(e.raw_expr)
+            for e in fwd_create.tableElts
+            if isinstance(e, Constraint) and e.contype == ConstrType.CONSTR_CHECK
+        }
+        schema_checks = {
+            e.conname: pglast.stream.RawStream()(e.raw_expr)
+            for e in schema_create.tableElts
+            if isinstance(e, Constraint) and e.contype == ConstrType.CONSTR_CHECK
+        }
+        assert fwd_checks and fwd_checks == schema_checks, (
+            f"0008/forward.sql {tbl_name} CHECK 约束与 schema.sql 不一致"
+        )
+
+    fwd_indexes = {
+        st.idxname: (st.relation.schemaname, st.relation.relname, st.unique, st.if_not_exists)
+        for st in stmts
+        if isinstance(st, IndexStmt)
+    }
+    assert set(fwd_indexes) == {
+        "uq_users_email_lower",
+        "idx_refresh_tokens_user_id",
+        "idx_refresh_tokens_family_id",
+        "idx_refresh_tokens_expires_at",
+    }
+    for idx_name, (sch, _rel, _uniq, if_ne) in fwd_indexes.items():
+        assert sch == "public", f"{idx_name} 须显式限定 public."
+        assert not if_ne, f"0008/forward.sql 索引 {idx_name} 禁止使用 IF NOT EXISTS"
+    assert fwd_indexes["uq_users_email_lower"][2] is True
+
+
+def test_migration_0008_rollback_locks_users_first_guards_populated_and_drops_strictly():
+    """0008/rollback.sql 须按 users -> refresh_tokens -> user_training_sets 加锁，防误删存量并先清托管租约。"""
+    rb_text = (MIG_0008 / "rollback.sql").read_text(encoding="utf-8")
+    stmts = [s.stmt for s in pglast.parse_sql(rb_text)]
+
+    locks = [
+        (i, [(r.schemaname, r.relname) for r in (st.relations or ())], st.mode)
+        for i, st in enumerate(stmts)
+        if isinstance(st, LockStmt)
+    ]
+    assert [(rels, mode) for _i, rels, mode in locks[:3]] == [
+        ([("public", "users")], 8),  # AccessExclusiveLock = 8
+        ([("public", "refresh_tokens")], 8),
+        ([("public", "user_training_sets")], 6),  # ShareRowExclusiveLock = 6
+    ], f"0008/rollback.sql 锁顺序或锁模式不符合 Spec §2.2: {locks!r}"
+
+    do_idx = next((i for i, st in enumerate(stmts) if st.__class__.__name__ == "DoStmt"), None)
+    drop_indices = [
+        i
+        for i, st in enumerate(stmts)
+        if isinstance(st, DropStmt) and st.removeType == ObjectType.OBJECT_TABLE
+    ]
+    assert do_idx is not None and locks[2][0] < do_idx < min(drop_indices)
+    do_body = "\n".join(
+        a.arg.sval
+        for a in (stmts[do_idx].args or ())
+        if a.defname == "as" and hasattr(a.arg, "sval")
+    )
+    for token in (
+        "kline.rollback_confirm",
+        "ALLOW_DROP_POPULATED_AUTH_CORE",
+        "public.users",
+        "public.refresh_tokens",
+        "public.user_training_sets",
+        "^usr_[0-9a-f]{32}$",
+        "DELETE FROM public.user_training_sets",
+        "RAISE EXCEPTION",
+    ):
+        assert token in do_body, f"0008/rollback.sql DO 守卫缺少 {token!r}"
+
+    dropped_seq = []
+    for idx in drop_indices:
+        dst = stmts[idx]
+        assert not dst.missing_ok, "0008/rollback.sql DROP TABLE 禁止使用 IF EXISTS"
+        for obj in (dst.objects or ()):
+            dropped_seq.append([n.sval for n in obj if hasattr(n, "sval")])
+    assert dropped_seq == [["public", "refresh_tokens"], ["public", "users"]]
+
+
+def test_migration_0008_readme_documents_cutover_and_downgrade_safeguard():
+    """0008/README.md 须写清切流前 issuer 前置条件、停流回滚锁表与降级密钥轮换要求。"""
+    text = (MIG_0008 / "README.md").read_text(encoding="utf-8")
+    for token in (
+        r"\Ausr_[0-9a-f]{32}\Z",
+        "ACCESS EXCLUSIVE",
+        "SHARE ROW EXCLUSIVE",
+        "ALLOW_DROP_POPULATED_AUTH_CORE",
+        "AUTH_JWT_SECRET",
+        "WP-B5",
+    ):
+        assert token in text, f"0008/README.md 缺少关键运维契约 {token!r}"
+
+
+def test_migration_0007_rehearse_pins_post_0007_sha_cohesively():
+    """0007/rehearse.sh 须将 post-0007 所有基线与指纹比较同源锚定到 9c6069c9。"""
+    text = (MIG_0007 / "rehearse.sh").read_text(encoding="utf-8")
+    assert 'POST_0007_SHA="9c6069c9"' in text
+    assert text.count("${POST_0007_SHA}:") >= 4
+    assert "load_catalog_fp_sql" in text and "load_canonical_catalog_sha" in text

@@ -93,8 +93,8 @@ def build_manifest(
 ) -> dict[str, Any]:
     """Construct an immutable ``publish_manifest.json`` payload.
 
-    C1.5/P0-2 收敛态：v3 训练包（``schema_version=3``，1m 原子轴 / 9 周期）与双端
-    ``contract_version="1.20"``（自 ``"1.19"`` 随 0007 多租户/云就绪契约同步）保持一致。
+    WP-B1 收敛态：v3 训练包（``schema_version=3``，1m 原子轴 / 9 周期）与双端
+    ``contract_version="1.21"``（自 ``"1.20"`` 随 0008_auth_core 账号核心契约同步）保持一致。
     """
     validate_bundle_id(bundle_id)
     return {

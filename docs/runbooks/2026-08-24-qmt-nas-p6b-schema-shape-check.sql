@@ -16,10 +16,10 @@
 --   ② 约束：PRIMARY KEY / FOREIGN KEY / UNIQUE / CHECK 全部四类，按 (所属表, 名字)
 --      匹配、比对 pg_get_constraintdef() 完整定义，限定 connamespace='public'；
 --   ③ 索引：pg_indexes 的完整 indexdef（**含部分索引的 WHERE 谓词与有序列**）；
---   ④ 表持久性：五张应用表必须均为常规持久表（relpersistence = 'p'，严禁 UNLOGGED）。
+--   ④ 表持久性：七张应用表必须均为常规持久表（relpersistence = 'p'，严禁 UNLOGGED）。
 --
 -- ⚠️ 本文件是 backend/sql/schema.sql 在 PostgreSQL 15.12 上产出形状的**快照**：
---    schema.sql md5 = 73c6757b83de08ae318cf370342d06ab
+--    schema.sql md5 = 9e69ff48b3a61deb54478e742047510d
 --    若 schema.sql 变了，本文件必须重新生成（症状：在**全新空卷**上本门也会红 ——
 --    全新卷还红就说明是快照过期，不是部署有问题）。
 --
@@ -46,6 +46,15 @@ CREATE TEMP VIEW p6b_want_col(tbl, col, want_type, want_null, want_default) AS V
     ('klines', 'macd_diff', $p6b$numeric(10,6)$p6b$, $p6b$NULL$p6b$, $p6b$$p6b$),
     ('klines', 'macd_dea', $p6b$numeric(10,6)$p6b$, $p6b$NULL$p6b$, $p6b$$p6b$),
     ('klines', 'macd_bar', $p6b$numeric(10,6)$p6b$, $p6b$NULL$p6b$, $p6b$$p6b$),
+    ('refresh_tokens', 'token_hash', $p6b$character(64)$p6b$, $p6b$NOT NULL$p6b$, $p6b$$p6b$),
+    ('refresh_tokens', 'user_id', $p6b$text$p6b$, $p6b$NOT NULL$p6b$, $p6b$$p6b$),
+    ('refresh_tokens', 'family_id', $p6b$uuid$p6b$, $p6b$NOT NULL$p6b$, $p6b$$p6b$),
+    ('refresh_tokens', 'device_info', $p6b$text$p6b$, $p6b$NULL$p6b$, $p6b$$p6b$),
+    ('refresh_tokens', 'auth_time', $p6b$timestamp with time zone$p6b$, $p6b$NOT NULL$p6b$, $p6b$now()$p6b$),
+    ('refresh_tokens', 'expires_at', $p6b$timestamp with time zone$p6b$, $p6b$NOT NULL$p6b$, $p6b$$p6b$),
+    ('refresh_tokens', 'revoked_at', $p6b$timestamp with time zone$p6b$, $p6b$NULL$p6b$, $p6b$$p6b$),
+    ('refresh_tokens', 'replaced_by_hash', $p6b$character(64)$p6b$, $p6b$NULL$p6b$, $p6b$$p6b$),
+    ('refresh_tokens', 'created_at', $p6b$timestamp with time zone$p6b$, $p6b$NOT NULL$p6b$, $p6b$now()$p6b$),
     ('stock_coverage', 'stock_code', $p6b$text$p6b$, $p6b$NOT NULL$p6b$, $p6b$$p6b$),
     ('stock_coverage', 'dense_1m_start_date', $p6b$date$p6b$, $p6b$NOT NULL$p6b$, $p6b$$p6b$),
     ('stock_coverage', 'dense_1m_end_date', $p6b$date$p6b$, $p6b$NOT NULL$p6b$, $p6b$$p6b$),
@@ -73,7 +82,14 @@ CREATE TEMP VIEW p6b_want_col(tbl, col, want_type, want_null, want_default) AS V
     ('user_training_sets', 'leased_at', $p6b$timestamp with time zone$p6b$, $p6b$NOT NULL$p6b$, $p6b$$p6b$),
     ('user_training_sets', 'lease_expires_at', $p6b$timestamp with time zone$p6b$, $p6b$NOT NULL$p6b$, $p6b$$p6b$),
     ('user_training_sets', 'completed_at', $p6b$timestamp with time zone$p6b$, $p6b$NULL$p6b$, $p6b$$p6b$),
-    ('user_training_sets', 'updated_at', $p6b$timestamp with time zone$p6b$, $p6b$NOT NULL$p6b$, $p6b$now()$p6b$);
+    ('user_training_sets', 'updated_at', $p6b$timestamp with time zone$p6b$, $p6b$NOT NULL$p6b$, $p6b$now()$p6b$),
+    ('users', 'user_id', $p6b$text$p6b$, $p6b$NOT NULL$p6b$, $p6b$$p6b$),
+    ('users', 'email', $p6b$text$p6b$, $p6b$NOT NULL$p6b$, $p6b$$p6b$),
+    ('users', 'password_hash', $p6b$text$p6b$, $p6b$NOT NULL$p6b$, $p6b$$p6b$),
+    ('users', 'display_name', $p6b$text$p6b$, $p6b$NULL$p6b$, $p6b$$p6b$),
+    ('users', 'status', $p6b$character varying(16)$p6b$, $p6b$NOT NULL$p6b$, $p6b$'active'::character varying$p6b$),
+    ('users', 'created_at', $p6b$timestamp with time zone$p6b$, $p6b$NOT NULL$p6b$, $p6b$now()$p6b$),
+    ('users', 'updated_at', $p6b$timestamp with time zone$p6b$, $p6b$NOT NULL$p6b$, $p6b$now()$p6b$);
 
 CREATE TEMP VIEW p6b_want_con(tbl, conname, want_def) AS VALUES
     ('klines', 'ck_klines_price_finite_positive', $p6b$CHECK (((open > (0)::double precision) AND (open <> 'NaN'::double precision) AND (open <> 'Infinity'::double precision) AND (high > (0)::double precision) AND (high <> 'NaN'::double precision) AND (high <> 'Infinity'::double precision) AND (low > (0)::double precision) AND (low <> 'NaN'::double precision) AND (low <> 'Infinity'::double precision) AND (close > (0)::double precision) AND (close <> 'NaN'::double precision) AND (close <> 'Infinity'::double precision)))$p6b$),
@@ -81,6 +97,13 @@ CREATE TEMP VIEW p6b_want_con(tbl, conname, want_def) AS VALUES
     ('klines', 'klines_pkey', $p6b$PRIMARY KEY (id)$p6b$),
     ('klines', 'klines_stock_code_fkey', $p6b$FOREIGN KEY (stock_code) REFERENCES stocks(code)$p6b$),
     ('klines', 'klines_stock_code_period_datetime_key', $p6b$UNIQUE (stock_code, period, datetime)$p6b$),
+    ('refresh_tokens', 'ck_refresh_tokens_device_info_len', $p6b$CHECK (((device_info IS NULL) OR (length(device_info) <= 256)))$p6b$),
+    ('refresh_tokens', 'ck_refresh_tokens_hash_hex', $p6b$CHECK ((token_hash ~ '^[0-9a-f]{64}$'::text))$p6b$),
+    ('refresh_tokens', 'ck_refresh_tokens_replaced_hash', $p6b$CHECK (((replaced_by_hash IS NULL) OR (replaced_by_hash ~ '^[0-9a-f]{64}$'::text)))$p6b$),
+    ('refresh_tokens', 'ck_refresh_tokens_replaced_implies_revoked', $p6b$CHECK (((replaced_by_hash IS NULL) OR (revoked_at IS NOT NULL)))$p6b$),
+    ('refresh_tokens', 'ck_refresh_tokens_time_order', $p6b$CHECK ((expires_at > created_at))$p6b$),
+    ('refresh_tokens', 'refresh_tokens_pkey', $p6b$PRIMARY KEY (token_hash)$p6b$),
+    ('refresh_tokens', 'refresh_tokens_user_id_fkey', $p6b$FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE$p6b$),
     ('stock_coverage', 'ck_stock_coverage_day_count', $p6b$CHECK ((dense_day_count >= 0))$p6b$),
     ('stock_coverage', 'ck_stock_coverage_dropped_is_array', $p6b$CHECK ((jsonb_typeof(dropped_1m_dates) = 'array'::text))$p6b$),
     ('stock_coverage', 'ck_stock_coverage_range', $p6b$CHECK ((dense_1m_start_date <= dense_1m_end_date))$p6b$),
@@ -97,12 +120,22 @@ CREATE TEMP VIEW p6b_want_con(tbl, conname, want_def) AS VALUES
     ('user_training_sets', 'ck_user_training_sets_time_order', $p6b$CHECK ((lease_expires_at >= leased_at))$p6b$),
     ('user_training_sets', 'ck_user_training_sets_user_id', $p6b$CHECK ((user_id ~ '^[A-Za-z0-9._:@-]{1,128}$'::text))$p6b$),
     ('user_training_sets', 'user_training_sets_pkey', $p6b$PRIMARY KEY (user_id, training_set_id)$p6b$),
-    ('user_training_sets', 'user_training_sets_training_set_id_fkey', $p6b$FOREIGN KEY (training_set_id) REFERENCES training_sets(id) ON DELETE RESTRICT$p6b$);
+    ('user_training_sets', 'user_training_sets_training_set_id_fkey', $p6b$FOREIGN KEY (training_set_id) REFERENCES training_sets(id) ON DELETE RESTRICT$p6b$),
+    ('users', 'ck_users_display_name_len', $p6b$CHECK (((display_name IS NULL) OR ((length(display_name) >= 1) AND (length(display_name) <= 64))))$p6b$),
+    ('users', 'ck_users_email_normalized', $p6b$CHECK (((email = lower(btrim(email))) AND ((length(email) >= 3) AND (length(email) <= 254)) AND (POSITION(('@'::text) IN (email)) > 1)))$p6b$),
+    ('users', 'ck_users_password_hash_nonempty', $p6b$CHECK ((length(password_hash) > 0))$p6b$),
+    ('users', 'ck_users_status', $p6b$CHECK (((status)::text = ANY ((ARRAY['active'::character varying, 'disabled'::character varying])::text[])))$p6b$),
+    ('users', 'ck_users_user_id', $p6b$CHECK ((user_id ~ '^usr_[0-9a-f]{32}$'::text))$p6b$),
+    ('users', 'users_pkey', $p6b$PRIMARY KEY (user_id)$p6b$);
 
 CREATE TEMP VIEW p6b_want_idx(tbl, idxname, want_def) AS VALUES
     ('klines', 'idx_klines_lookup', $p6b$CREATE INDEX idx_klines_lookup ON public.klines USING btree (stock_code, period, datetime)$p6b$),
     ('klines', 'klines_pkey', $p6b$CREATE UNIQUE INDEX klines_pkey ON public.klines USING btree (id)$p6b$),
     ('klines', 'klines_stock_code_period_datetime_key', $p6b$CREATE UNIQUE INDEX klines_stock_code_period_datetime_key ON public.klines USING btree (stock_code, period, datetime)$p6b$),
+    ('refresh_tokens', 'idx_refresh_tokens_expires_at', $p6b$CREATE INDEX idx_refresh_tokens_expires_at ON public.refresh_tokens USING btree (expires_at) WHERE (revoked_at IS NULL)$p6b$),
+    ('refresh_tokens', 'idx_refresh_tokens_family_id', $p6b$CREATE INDEX idx_refresh_tokens_family_id ON public.refresh_tokens USING btree (family_id)$p6b$),
+    ('refresh_tokens', 'idx_refresh_tokens_user_id', $p6b$CREATE INDEX idx_refresh_tokens_user_id ON public.refresh_tokens USING btree (user_id)$p6b$),
+    ('refresh_tokens', 'refresh_tokens_pkey', $p6b$CREATE UNIQUE INDEX refresh_tokens_pkey ON public.refresh_tokens USING btree (token_hash)$p6b$),
     ('stock_coverage', 'stock_coverage_pkey', $p6b$CREATE UNIQUE INDEX stock_coverage_pkey ON public.stock_coverage USING btree (stock_code)$p6b$),
     ('stocks', 'stocks_pkey', $p6b$CREATE UNIQUE INDEX stocks_pkey ON public.stocks USING btree (code)$p6b$),
     ('training_sets', 'idx_training_sets_lease', $p6b$CREATE INDEX idx_training_sets_lease ON public.training_sets USING btree (lease_id) WHERE (lease_id IS NOT NULL)$p6b$),
@@ -112,7 +145,9 @@ CREATE TEMP VIEW p6b_want_idx(tbl, idxname, want_def) AS VALUES
     ('user_training_sets', 'idx_user_training_sets_lease_expire', $p6b$CREATE INDEX idx_user_training_sets_lease_expire ON public.user_training_sets USING btree (lease_expires_at) WHERE ((status)::text = 'reserved'::text)$p6b$),
     ('user_training_sets', 'idx_user_training_sets_training_set_id', $p6b$CREATE INDEX idx_user_training_sets_training_set_id ON public.user_training_sets USING btree (training_set_id)$p6b$),
     ('user_training_sets', 'idx_user_training_sets_user_status', $p6b$CREATE INDEX idx_user_training_sets_user_status ON public.user_training_sets USING btree (user_id, status, lease_expires_at)$p6b$),
-    ('user_training_sets', 'user_training_sets_pkey', $p6b$CREATE UNIQUE INDEX user_training_sets_pkey ON public.user_training_sets USING btree (user_id, training_set_id)$p6b$);
+    ('user_training_sets', 'user_training_sets_pkey', $p6b$CREATE UNIQUE INDEX user_training_sets_pkey ON public.user_training_sets USING btree (user_id, training_set_id)$p6b$),
+    ('users', 'uq_users_email_lower', $p6b$CREATE UNIQUE INDEX uq_users_email_lower ON public.users USING btree (lower(email))$p6b$),
+    ('users', 'users_pkey', $p6b$CREATE UNIQUE INDEX users_pkey ON public.users USING btree (user_id)$p6b$);
 
 CREATE TEMP VIEW p6b_got_col AS
 SELECT c.relname AS tbl, a.attname AS col,
@@ -183,7 +218,7 @@ SELECT * FROM p6b_col_report
 UNION ALL SELECT * FROM p6b_con_report
 UNION ALL SELECT * FROM p6b_idx_report;
 
--- 只打印不合格项（合格项 81 条，全打出来会淹没结论）
+-- 只打印不合格项（合格项 116 条，全打出来会淹没结论）
 SELECT kind, name, verdict, left(expected, 70) AS expected_head, left(actual, 70) AS actual_head
 FROM p6b WHERE verdict <> 'pass' ORDER BY kind, name;
 
@@ -193,8 +228,8 @@ BEGIN
     SELECT count(*) INTO n_col FROM p6b_want_col;
     SELECT count(*) INTO n_con FROM p6b_want_con;
     SELECT count(*) INTO n_idx FROM p6b_want_idx;
-    IF n_col <> 46 OR n_con <> 22 OR n_idx <> 13 THEN
-        RAISE EXCEPTION 'P6b GATE FAIL: 期望表被改坏了（列 %/46，约束 %/22，索引 %/13）', n_col, n_con, n_idx;
+    IF n_col <> 62 OR n_con <> 35 OR n_idx <> 19 THEN
+        RAISE EXCEPTION 'P6b GATE FAIL: 期望表被改坏了（列 %/62，约束 %/35，索引 %/19）', n_col, n_con, n_idx;
     END IF;
     SELECT count(*) FILTER (WHERE verdict <> 'pass'), count(*) FILTER (WHERE verdict = 'pass')
       INTO bad, n_pass FROM p6b;
@@ -207,13 +242,13 @@ BEGIN
       JOIN pg_namespace n ON n.oid = c.relnamespace
      WHERE n.nspname = 'public'
        AND c.relkind = 'r'
-       AND c.relname IN ('klines', 'stock_coverage', 'stocks', 'training_sets', 'user_training_sets')
+       AND c.relname IN ('klines', 'refresh_tokens', 'stock_coverage', 'stocks', 'training_sets', 'user_training_sets', 'users')
        AND c.relpersistence <> 'p';
     IF unlogged_tbls IS NOT NULL THEN
         RAISE EXCEPTION 'P6b GATE FAIL: 业务表非持久 logged 表（relpersistence <> p）：% —— 停止，不得往下插数据；全新空卷经授权后走 P6-RESET 重建，已有生产卷严禁销毁，请人工只读排查恢复', unlogged_tbls;
     END IF;
-    IF n_pass <> 81 THEN
-        RAISE EXCEPTION 'P6b GATE FAIL: 合格项 % 条，期望 81 条 —— 判据本身没跑满', n_pass;
+    IF n_pass <> 116 THEN
+        RAISE EXCEPTION 'P6b GATE FAIL: 合格项 % 条，期望 116 条 —— 判据本身没跑满', n_pass;
     END IF;
-    RAISE NOTICE 'P6b GATE PASS: 46 列 + 22 约束（含主键/外键）+ 13 索引，逐条吻合且无多余项';
+    RAISE NOTICE 'P6b GATE PASS: 62 列 + 35 约束（含主键/外键）+ 19 索引，逐条吻合且无多余项';
 END $$;
