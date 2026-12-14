@@ -695,15 +695,15 @@ expect 1 total-baseline-above-delta.log  "高于上限" \
 #   新增 `TrainingLayoutMetricsTests`（+2）、`GestureClassifiersTests`（+2）、`PolylineDraftRouterTests`（+1）、`DrawingEditRouterTests`（+1）、`TrainingEnginePeriodPaneTests`（+1）、`DrawingInteractionUISourceGuardTests`（+1）与 UIKit（`DrawingBottomBarHeightTests` +2、`DrawingLayoutInvariantTests` +1、`DrawingLoupeIntegrationTests` +2、`DrawingTapHitShieldTests` +2），实得 2906 / uikit 244。pass-main-current.log 与 all-passed.tests.json 已用本轮真 Mac Catalyst 构建同步重裁。
 #   【手机端（iPhone）多周期双屏画线放大镜面积升级与 iPad 端完全一致】total 2906→2907（+1），uikit 244→245（+1）：
 #   新增 UIKit 集成测试 `DrawingLoupeIntegrationTests.phoneDualPaneLoupeHostFillsFullOppositePanelAndRespectsSafeInsets`（+1），实得 2907 / uikit 245。pass-main-current.log 与 all-passed.tests.json 已用本轮真 Mac Catalyst 构建同步重裁。
-#   【WP-A1 · K 线 12 种多形态 + Heikin-Ashi 视觉/撮合隔离 + 全局设置预览】total 2910→2924（+14），uikit 246→247（+1）：
-#   新增 `CandleGlyphStyleTests`（+5：含 +1 UIKit `UIKit 12 种 K 线形态与浅深双色渲染像素差异校验`）、`HeikinAshiIsolationTests`（+5）、`SettingsChartStyleViewTests`（+4）与 Persistence（由 host swift test 执行），实得 2924 / uikit 247。pass-main-current.log 与 all-passed.tests.json 已用本轮真 Mac Catalyst 构建同步重裁。
+#   【WP-A1 · K 线 12 种多形态 + Heikin-Ashi 视觉/撮合隔离 + 全局设置预览】total 2910→2927（+17），uikit 246→247（+1）：
+#   新增 `CandleGlyphStyleTests`（+5：含 +1 UIKit `UIKit 12 种 K 线形态与浅深双色渲染像素差异校验`）、`HeikinAshiIsolationTests`（+7）、`SettingsChartStyleViewTests`（+5）与 Persistence（由 host swift test 执行），实得 2927 / uikit 247。pass-main-current.log 与 all-passed.tests.json 已用本轮真 Mac Catalyst 构建同步重裁。
 out=$(env -u UIKIT_EXPECTED_TESTS_SCRIPT -u CATALYST_TOTAL_BASELINE_FILE bash "$GATE" "$FIX/pass-main-current.log" 2>&1)
 got=$?
-if [ "$got" -eq 0 ] && grep -qF "GATE PASS" <<<"$out" && grep -qF "2924" <<<"$out"; then
-    echo "  ok   — 活基线覆盖：代表当前分支的真日志经活基线（uikit 247 / total 2924）→ GATE PASS 且回显 2924 (exit=$got)"
+if [ "$got" -eq 0 ] && grep -qF "GATE PASS" <<<"$out" && grep -qF "2927" <<<"$out"; then
+    echo "  ok   — 活基线覆盖：代表当前分支的真日志经活基线（uikit 247 / total 2927）→ GATE PASS 且回显 2927 (exit=$got)"
     PASSED=$((PASSED + 1))
 else
-    echo "  FAIL — 活基线覆盖本该 GATE PASS 且回显 2924，实得 exit=$got, out=$out"
+    echo "  FAIL — 活基线覆盖本该 GATE PASS 且回显 2927，实得 exit=$got, out=$out"
     FAILED=$((FAILED + 1))
 fi
 

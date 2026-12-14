@@ -121,4 +121,25 @@ struct SettingsChartStyleViewTests {
         let routes: Set<SettingsRoute> = [.root, .chartIndicators, .chartStyle, .periodPane]
         #expect(routes.count == 4)
     }
+
+    @Test("快速连续发起多次异步 update 时以最后一次点选为准落盘")
+    @MainActor
+    func rapidSequentialUpdatesPersistLastSelection() async throws {
+        let dao = InMemorySettingsDAO()
+        let store = SettingsStore(settingsDAO: dao)
+        let sequence: [CandleGlyphStyle] = [
+            .allSolid, .roundedCapsule, .dumbbell, .soft3DCylinder, .heikinAshi
+        ]
+        var tasks: [Task<Void, Error>] = []
+        for style in sequence {
+            tasks.append(Task {
+                try await store.update { $0.candleGlyphStyle = style }
+            })
+        }
+        for task in tasks {
+            try await task.value
+        }
+        #expect(store.settings.candleGlyphStyle == .heikinAshi)
+        #expect(try dao.loadSettings().candleGlyphStyle == .heikinAshi)
+    }
 }

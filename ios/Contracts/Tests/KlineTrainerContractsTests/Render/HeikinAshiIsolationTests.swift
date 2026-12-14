@@ -296,4 +296,79 @@ struct HeikinAshiIsolationTests {
         #expect(Array(loupeState?.visibleCandles ?? []) == Array(rsHA.visibleCandles))
         #expect(Array(loupeState?.visualCandles ?? []) == Array(visual))
     }
+
+    @Test("HeikinAshiCache 坏点全字段重置语义与同首根替换序列防误复用")
+    @MainActor
+    func heikinAshiCacheInvalidBarResetAndReplacementSeries() {
+        var raw = (0..<6).map { idx in
+            Self.makeCandle(
+                index: idx,
+                open: 10.0 + Double(idx),
+                high: 11.0 + Double(idx),
+                low: 9.5 + Double(idx),
+                close: 10.6 + Double(idx)
+            )
+        }
+        // 仅 high 为 NaN，open/close 保持有限：必须触发透传并重置下一根 HA 递推
+        raw[2] = Self.makeCandle(index: 2, open: 12.0, high: .nan, low: 11.5, close: 12.6)
+        let expectedHA = HeikinAshiTransform.candles(from: raw)
+        let cache = HeikinAshiCache()
+
+        _ = cache.visibleSlice(for: .upper, period: .daily, candles: raw, currentIdx: 2, visibleRange: 0..<3)
+        let stagedAfterInvalid = cache.visibleSlice(for: .upper, period: .daily, candles: raw, currentIdx: 4, visibleRange: 0..<5)
+        #expect(Array(stagedAfterInvalid[0...1]) == Array(expectedHA[0...1]))
+        #expect(stagedAfterInvalid[2].high.isNaN && expectedHA[2].high.isNaN)
+        #expect(Array(stagedAfterInvalid[3...4]) == Array(expectedHA[3...4]))
+
+        let partialAfterInvalid = Self.makeCandle(index: 3, open: 15.0, high: 17.0, low: 14.0, close: 16.0)
+        let partialSlice = cache.visibleSlice(
+            for: .upper, period: .daily, candles: raw,
+            currentIdx: 3, visibleRange: 0..<4, lastCandleOverride: partialAfterInvalid
+        )
+        #expect(abs(partialSlice[3].open - 15.5) < 1e-12)
+        #expect(abs(partialSlice[3].close - 15.5) < 1e-12)
+
+        // 同长度/同首根时间/同首根收盘，但第 4 根变化：缓存不得命中旧序列化结果
+        var replacement = raw
+        replacement[4] = Self.makeCandle(index: 4, open: 30.0, high: 32.0, low: 29.0, close: 31.5)
+        let expectedReplacement = HeikinAshiTransform.candles(from: replacement)
+        let refreshed = cache.visibleSlice(for: .upper, period: .daily, candles: replacement, currentIdx: 5, visibleRange: 3..<6)
+        #expect(Array(refreshed) == Array(expectedReplacement[3..<6]))
+    }
+
+    @Test("HeikinAshiCache 推进与局部 partial 重绘零历史前缀拷贝")
+    @MainActor
+    func heikinAshiCacheNoPrefixCopyOnTickAndPartialRedraw() {
+        let raw = (0..<2_000).map { idx in
+            Self.makeCandle(
+                index: idx,
+                open: 10.0 + Double(idx) * 0.01,
+                high: 10.5 + Double(idx) * 0.01,
+                low: 9.8 + Double(idx) * 0.01,
+                close: 10.2 + Double(idx) * 0.01
+            )
+        }
+        let cache = HeikinAshiCache()
+        let priorSlice = cache.visibleSlice(for: .upper, period: .daily, candles: raw, currentIdx: 1998, visibleRange: 1948..<1999)
+        let nextSlice = cache.visibleSlice(for: .upper, period: .daily, candles: raw, currentIdx: 1999, visibleRange: 1949..<2000)
+
+        let priorAddr = priorSlice.withUnsafeBufferPointer(\.baseAddress)
+        let nextAddr = nextSlice.withUnsafeBufferPointer(\.baseAddress)
+        #expect(priorAddr != nil)
+        #expect(nextAddr == priorAddr?.advanced(by: 1))
+
+        let liveTail = Self.makeCandle(index: 1999, open: 30.0, high: 31.0, low: 29.5, close: 30.8)
+        let liveSlice = cache.visibleSlice(
+            for: .upper, period: .daily, candles: raw,
+            currentIdx: 1999, visibleRange: 1950..<2000, lastCandleOverride: liveTail
+        )
+        #expect(liveSlice.startIndex == 1950 && liveSlice.endIndex == 2000)
+        #expect(liveSlice.capacity < 200)
+
+        let liveRedraw = cache.visibleSlice(
+            for: .upper, period: .daily, candles: raw,
+            currentIdx: 1999, visibleRange: 1950..<2000, lastCandleOverride: liveTail
+        )
+        #expect(liveRedraw.withUnsafeBufferPointer(\.baseAddress) == liveSlice.withUnsafeBufferPointer(\.baseAddress))
+    }
 }

@@ -257,21 +257,24 @@ struct CandleGlyphStyleTests {
         let height = 240
         var pixels = [UInt8](repeating: 0, count: width * height * 4)
         let colorSpace = CGColorSpaceCreateDeviceRGB()
-        guard let ctx = CGContext(
-            data: &pixels,
-            width: width,
-            height: height,
-            bitsPerComponent: 8,
-            bytesPerRow: width * 4,
-            space: colorSpace,
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ) else {
-            return pixels
-        }
-        ctx.setFillColor(palette.background.cgColor)
-        ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
-        if let style {
-            KLineView.drawCandles(ctx: ctx, mapper: mapper, candles: slice, palette: palette, style: style)
+        pixels.withUnsafeMutableBytes { rawBuffer in
+            guard let baseAddress = rawBuffer.baseAddress,
+                  let ctx = CGContext(
+                      data: baseAddress,
+                      width: width,
+                      height: height,
+                      bitsPerComponent: 8,
+                      bytesPerRow: width * 4,
+                      space: colorSpace,
+                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                  ) else {
+                return
+            }
+            ctx.setFillColor(palette.background.cgColor)
+            ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
+            if let style {
+                KLineView.drawCandles(ctx: ctx, mapper: mapper, candles: slice, palette: palette, style: style)
+            }
         }
         return pixels
     }
