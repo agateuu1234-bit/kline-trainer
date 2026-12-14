@@ -144,25 +144,59 @@ class _FakeConn:
 
 
 def test_contract_constants_and_lock_keys_match_repo() -> None:
-    assert CONTRACT_VERSION == "1.21"
-    for tbl in ("user_training_sets", "users", "refresh_tokens"):
+    assert CONTRACT_VERSION == "1.22"
+    expected_required = (
+        "stocks",
+        "klines",
+        "stock_coverage",
+        "training_sets",
+        "user_training_sets",
+        "users",
+        "refresh_tokens",
+        "user_identities",
+        "apple_auth_challenges",
+        "apple_revocation_outbox",
+        "pilot_meta",
+        "pilot_stock_source",
+    )
+    assert len(qmt_pilot_db.PILOT_REQUIRED_TABLES) == 12
+    for tbl in expected_required:
         assert tbl in qmt_pilot_db.PILOT_REQUIRED_TABLES
-    for tbl in ("public.user_training_sets", "public.refresh_tokens", "public.users"):
+    for tbl in (
+        "public.users",
+        "public.refresh_tokens",
+        "public.user_identities",
+        "public.apple_auth_challenges",
+        "public.apple_revocation_outbox",
+        "public.user_training_sets",
+    ):
         assert tbl in qmt_pilot_db.PILOT_RESET_TABLES
     assert (
         qmt_pilot_db.PILOT_RESET_TABLES.index("public.users")
         < qmt_pilot_db.PILOT_RESET_TABLES.index("public.refresh_tokens")
-    )
-    assert (
-        qmt_pilot_db.PILOT_RESET_TABLES.index("public.users")
+        < qmt_pilot_db.PILOT_RESET_TABLES.index("public.user_identities")
+        < qmt_pilot_db.PILOT_RESET_TABLES.index("public.apple_auth_challenges")
+        < qmt_pilot_db.PILOT_RESET_TABLES.index("public.apple_revocation_outbox")
         < qmt_pilot_db.PILOT_RESET_TABLES.index("public.user_training_sets")
-    )
-    assert (
-        qmt_pilot_db.PILOT_RESET_TABLES.index("public.user_training_sets")
         < qmt_pilot_db.PILOT_RESET_TABLES.index("public.training_sets")
     )
-    for tbl in ("public.user_training_sets", "public.users", "public.refresh_tokens"):
+    for tbl in (
+        "public.user_training_sets",
+        "public.users",
+        "public.refresh_tokens",
+        "public.user_identities",
+        "public.apple_auth_challenges",
+        "public.apple_revocation_outbox",
+    ):
         assert f"to_regclass('{tbl}')" in qmt_pilot_db._BUSINESS_CATALOG_FINGERPRINT_SQL
+    pilot_init_sql = (REPO_ROOT / "backend/sql/pilot_init.sh").read_text(encoding="utf-8")
+    for grant_tok in (
+        "public.user_identities",
+        "public.apple_auth_challenges",
+        "public.apple_revocation_outbox",
+        "public.user_identities_id_seq",
+    ):
+        assert grant_tok in pilot_init_sql
     fixture_path = REPO_ROOT / "backend/tests/fixtures/business_catalog_fingerprint.txt"
     fixture_sha = hashlib.sha256(fixture_path.read_bytes()).hexdigest()
     assert fixture_sha == CANONICAL_BUSINESS_CATALOG_SHA256
@@ -521,14 +555,15 @@ def test_schema_smoke_wires_linux_bind_mount_integration() -> None:
         assert token in run_script
 
 
-def test_schema_smoke_wires_0008_and_auth_core_pg_integration() -> None:
-    """schema-smoke.yml 须衔接 7 表部署、9c6069c9 历史 0007 锚定、0008 演练与 auth-core-pg-integration。"""
+def test_schema_smoke_wires_0008_0009_and_auth_core_pg_integration() -> None:
+    """schema-smoke.yml 须衔接 10 表部署、a145a51e 锚定 0008、0009 演练与 PG 集成作业。"""
     doc = _load_schema_smoke_doc()
     jobs = _assert_schema_smoke_triggers(
         doc,
         (
             "backend/sql/schema.sql",
             "backend/sql/migrations/0008_auth_core/forward.sql",
+            "backend/sql/migrations/0009_apple_auth_and_outbox/forward.sql",
             "backend/tests/auth_core_pg_integration.py",
             "backend/app/auth_routes.py",
             ".github/workflows/schema-smoke.yml",
@@ -543,13 +578,15 @@ def test_schema_smoke_wires_0008_and_auth_core_pg_integration() -> None:
     assert len(checkout_steps) == 1
     assert (checkout_steps[0].get("with") or {}).get("fetch-depth") == 0
 
-    fresh_7 = [
+    fresh_10 = [
         s for s in smoke_steps
-        if s.get("name") == "Verify fresh schema against P6b shape check (116 items)"
-        and "P6b GATE PASS: 62 列 + 35 约束" in (s.get("run") or "")
+        if "Verify fresh schema against P6b shape check" in (s.get("name") or "")
+        and "P6b GATE PASS:" in (s.get("run") or "")
     ]
-    assert len(fresh_7) == 1
-    assert "'users','refresh_tokens'" in "".join(s.get("run", "") for s in smoke_steps)
+    assert len(fresh_10) == 1
+    smoke_all_runs = "".join(s.get("run", "") for s in smoke_steps)
+    for tbl in ("'users'", "'refresh_tokens'", "'user_identities'", "'apple_auth_challenges'", "'apple_revocation_outbox'"):
+        assert tbl in smoke_all_runs
 
     mig07_steps = [
         s for s in smoke_steps
@@ -569,9 +606,26 @@ def test_schema_smoke_wires_0008_and_auth_core_pg_integration() -> None:
         "0008_auth_core/rollback.sql",
         "ALLOW_DROP_POPULATED_AUTH_CORE",
         "9c6069c9:docs/runbooks/2026-08-24-qmt-nas-p6b-schema-shape-check.sql",
+        "a145a51e:docs/runbooks/2026-08-24-qmt-nas-p6b-schema-shape-check.sql",
         "P6b GATE PASS: 62 列 + 35 约束",
     ):
         assert token in mig08_run
+
+    mig09_steps = [
+        s for s in smoke_steps
+        if "0009_apple_auth_and_outbox/forward.sql" in (s.get("run") or "")
+    ]
+    assert len(mig09_steps) == 1
+    mig09_run = mig09_steps[0]["run"]
+    for token in (
+        "a145a51e:backend/sql/schema.sql",
+        "0009_apple_auth_and_outbox/rollback.sql",
+        "ALLOW_DROP_POPULATED_APPLE_AUTH",
+        "CONFIRM_DISCARD_UNRESOLVED_APPLE_REVOCATIONS",
+        "a145a51e:docs/runbooks/2026-08-24-qmt-nas-p6b-schema-shape-check.sql",
+        "P6b GATE PASS:",
+    ):
+        assert token in mig09_run
 
     assert "auth-core-pg-integration" in jobs
     auth_steps = jobs["auth-core-pg-integration"].get("steps") or []

@@ -56,8 +56,15 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
     public.user_training_sets,
     public.users,
     public.refresh_tokens,
+    public.user_identities,
+    public.apple_auth_challenges,
+    public.apple_revocation_outbox,
     public.pilot_stock_source
     TO :"app_user";
-GRANT USAGE, SELECT ON SEQUENCE public.klines_id_seq, public.training_sets_id_seq TO :"app_user";
+GRANT USAGE, SELECT ON SEQUENCE
+    public.klines_id_seq,
+    public.training_sets_id_seq,
+    public.user_identities_id_seq
+    TO :"app_user";
 GRANT SELECT ON TABLE public.pilot_meta TO :"app_user";
 SQL

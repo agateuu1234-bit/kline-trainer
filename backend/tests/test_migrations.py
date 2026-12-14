@@ -20,6 +20,7 @@ MIG_0005 = MIGRATIONS_DIR / "0005_schema_version_fail_closed"
 MIG_0006 = MIGRATIONS_DIR / "0006_training_sets_relative_file_path"
 MIG_0007 = MIGRATIONS_DIR / "0007_multi_tenant_user_training_sets"
 MIG_0008 = MIGRATIONS_DIR / "0008_auth_core"
+MIG_0009 = MIGRATIONS_DIR / "0009_apple_auth_and_outbox"
 
 
 def _sql_normalized(path: Path) -> str:
@@ -150,13 +151,14 @@ def test_rehearse_script_braces_vars_before_cjk():
     """
     import re
     scripts = sorted(MIGRATIONS_DIR.glob("*/rehearse.sh"))
-    assert len(scripts) >= 5, (
-        f"只找到 {len(scripts)} 个 rehearse.sh —— 本仓至少有 0004、0005、0006、0007 与 0008 五个，"
+    assert len(scripts) >= 6, (
+        f"只找到 {len(scripts)} 个 rehearse.sh —— 本仓至少有 0004、0005、0006、0007、0008 与 0009 六个，"
         "glob 坏了（防空转）")
     names = {p.parent.name for p in scripts}
     assert "0006_training_sets_relative_file_path" in names
     assert "0007_multi_tenant_user_training_sets" in names
     assert "0008_auth_core" in names
+    assert "0009_apple_auth_and_outbox" in names
     bad = [
         (path.parent.name, i, line)
         for path in scripts
@@ -721,31 +723,45 @@ def test_migration_0008_forward_preflight_creates_tables_and_indexes():
     ):
         assert token in pre_do_body, f"0008 preflight DO 缺少 {token!r}"
 
-    # CHECK AST 与 schema.sql 一致
+    # CHECK AST：refresh_tokens 与 HEAD schema.sql 一致；users 保留 0008 历史 NOT NULL 契约（0009 起在 forward.sql 放宽）
     schema_stmts = [
         s.stmt
         for s in pglast.parse_sql((MIGRATIONS_DIR.parent / "schema.sql").read_text(encoding="utf-8"))
     ]
-    for tbl_name in ("users", "refresh_tokens"):
-        schema_create = next(
-            st
-            for st in schema_stmts
-            if isinstance(st, CreateStmt) and st.relation and st.relation.relname == tbl_name
-        )
-        _idx, fwd_create = create_map[tbl_name]
-        fwd_checks = {
-            e.conname: pglast.stream.RawStream()(e.raw_expr)
-            for e in fwd_create.tableElts
-            if isinstance(e, Constraint) and e.contype == ConstrType.CONSTR_CHECK
-        }
-        schema_checks = {
-            e.conname: pglast.stream.RawStream()(e.raw_expr)
-            for e in schema_create.tableElts
-            if isinstance(e, Constraint) and e.contype == ConstrType.CONSTR_CHECK
-        }
-        assert fwd_checks and fwd_checks == schema_checks, (
-            f"0008/forward.sql {tbl_name} CHECK 约束与 schema.sql 不一致"
-        )
+    rt_schema_create = next(
+        st
+        for st in schema_stmts
+        if isinstance(st, CreateStmt) and st.relation and st.relation.relname == "refresh_tokens"
+    )
+    _rt_idx, rt_fwd_create = create_map["refresh_tokens"]
+    rt_fwd_checks = {
+        e.conname: pglast.stream.RawStream()(e.raw_expr)
+        for e in rt_fwd_create.tableElts
+        if isinstance(e, Constraint) and e.contype == ConstrType.CONSTR_CHECK
+    }
+    rt_schema_checks = {
+        e.conname: pglast.stream.RawStream()(e.raw_expr)
+        for e in rt_schema_create.tableElts
+        if isinstance(e, Constraint) and e.contype == ConstrType.CONSTR_CHECK
+    }
+    assert rt_fwd_checks and rt_fwd_checks == rt_schema_checks, (
+        "0008/forward.sql refresh_tokens CHECK 约束与 schema.sql 不一致"
+    )
+    _u_idx, u_fwd_create = create_map["users"]
+    u_fwd_checks = {
+        e.conname: pglast.stream.RawStream()(e.raw_expr)
+        for e in u_fwd_create.tableElts
+        if isinstance(e, Constraint) and e.contype == ConstrType.CONSTR_CHECK
+    }
+    assert set(u_fwd_checks) == {
+        "ck_users_user_id",
+        "ck_users_email_normalized",
+        "ck_users_password_hash_nonempty",
+        "ck_users_display_name_len",
+        "ck_users_status",
+    }
+    assert "email IS NULL" not in u_fwd_checks["ck_users_email_normalized"]
+    assert "password_hash IS NULL" not in u_fwd_checks["ck_users_password_hash_nonempty"]
 
     fwd_indexes = {
         st.idxname: (st.relation.schemaname, st.relation.relname, st.unique, st.if_not_exists)
@@ -833,3 +849,198 @@ def test_migration_0007_rehearse_pins_post_0007_sha_cohesively():
     assert 'POST_0007_SHA="9c6069c9"' in text
     assert text.count("${POST_0007_SHA}:") >= 4
     assert "load_catalog_fp_sql" in text and "load_canonical_catalog_sha" in text
+
+
+def test_migration_0008_rehearse_pins_post_0008_sha_cohesively():
+    """0008/rehearse.sh 须将 post-0008 所有基线、P6b、qmt_pilot_db 与指纹夹具同源锚定到 a145a51e。"""
+    text = (MIG_0008 / "rehearse.sh").read_text(encoding="utf-8")
+    assert 'POST_0008_SHA="a145a51e"' in text
+    assert text.count("${POST_0008_SHA}:") >= 4
+    assert "load_catalog_fp_sql" in text and "load_canonical_catalog_sha" in text
+
+
+# ---- Migration 0009：Sign in with Apple + 持久化加密吊销 Outbox ----
+
+
+def test_migration_0009_has_four_piece_set():
+    """0009 四件套（forward/rollback/README/可执行 rehearse.sh）必须齐全。"""
+    for name in ("forward.sql", "rollback.sql", "README.md", "rehearse.sh"):
+        assert (MIG_0009 / name).is_file(), f"0009 缺少 {name}"
+    assert os.access(MIG_0009 / "rehearse.sh", os.X_OK), "0009/rehearse.sh 必须具备可执行权限"
+
+
+def test_migration_0009_forward_and_rollback_are_valid_postgres():
+    """0009/forward.sql 与 rollback.sql 均为合法 PG15 SQL 且包在单事务 BEGIN..COMMIT 内。"""
+    for name in ("forward.sql", "rollback.sql"):
+        sql = (MIG_0009 / name).read_text(encoding="utf-8")
+        stmts = [s.stmt for s in pglast.parse_sql(sql)]
+        assert len(stmts) >= 6, f"0009/{name} 语句数异常"
+        assert stmts[0].__class__.__name__ == "TransactionStmt"
+        assert stmts[0].kind == TransactionStmtKind.TRANS_STMT_BEGIN
+        assert stmts[-1].__class__.__name__ == "TransactionStmt"
+        assert stmts[-1].kind == TransactionStmtKind.TRANS_STMT_COMMIT
+
+
+def test_migration_0009_forward_preflight_creates_tables_function_and_relaxes_users():
+    """0009/forward.sql 须先核验 a145a51e 基线与空白目标，放宽 users，并创建严格 3 表 + 1 校验函数。"""
+    import pglast.stream
+
+    fwd_text = (MIG_0009 / "forward.sql").read_text(encoding="utf-8")
+    stmts = [s.stmt for s in pglast.parse_sql(fwd_text)]
+
+    creates = [
+        (i, st)
+        for i, st in enumerate(stmts)
+        if isinstance(st, CreateStmt) and st.relation and st.relation.schemaname == "public"
+    ]
+    create_map = {st.relation.relname: (i, st) for i, st in creates}
+    assert set(create_map) == {
+        "user_identities",
+        "apple_auth_challenges",
+        "apple_revocation_outbox",
+    }, f"0009 仅允许建 3 张新表，实得 {set(create_map)}"
+    for relname, (_idx, cst) in create_map.items():
+        assert not cst.if_not_exists, f"0009/forward.sql {relname} 禁止使用 CREATE TABLE IF NOT EXISTS"
+
+    first_create_idx = min(idx for idx, _st in create_map.values())
+    do_indices = [i for i, st in enumerate(stmts) if st.__class__.__name__ == "DoStmt" and i < first_create_idx]
+    assert do_indices, "0009/forward.sql 必须在 CREATE TABLE 之前执行前置 DO 校验"
+    pre_do_body = "\n".join(
+        a.arg.sval
+        for i in do_indices
+        for a in (stmts[i].args or ())
+        if a.defname == "as" and hasattr(a.arg, "sval")
+    )
+    for token in (
+        "public.users",
+        "public.refresh_tokens",
+        "public.user_training_sets",
+        "public.user_identities",
+        "public.apple_auth_challenges",
+        "public.apple_revocation_outbox",
+        "public.is_valid_apple_revocation_credentials(jsonb)",
+        "uq_users_email_lower",
+        "RAISE EXCEPTION",
+    ):
+        assert token in pre_do_body, f"0009 preflight DO 缺少 {token!r}"
+
+    schema_stmts = [
+        s.stmt
+        for s in pglast.parse_sql((MIGRATIONS_DIR.parent / "schema.sql").read_text(encoding="utf-8"))
+    ]
+    for tbl_name in ("user_identities", "apple_auth_challenges", "apple_revocation_outbox"):
+        schema_create = next(
+            st
+            for st in schema_stmts
+            if isinstance(st, CreateStmt) and st.relation and st.relation.relname == tbl_name
+        )
+        _idx, fwd_create = create_map[tbl_name]
+        fwd_checks = {
+            e.conname: pglast.stream.RawStream()(e.raw_expr)
+            for e in fwd_create.tableElts
+            if isinstance(e, Constraint) and e.contype == ConstrType.CONSTR_CHECK
+        }
+        schema_checks = {
+            e.conname: pglast.stream.RawStream()(e.raw_expr)
+            for e in schema_create.tableElts
+            if isinstance(e, Constraint) and e.contype == ConstrType.CONSTR_CHECK
+        }
+        assert fwd_checks and fwd_checks == schema_checks, (
+            f"0009/forward.sql {tbl_name} CHECK 约束与 schema.sql 不一致"
+        )
+
+    fwd_indexes = {
+        st.idxname: (st.relation.schemaname, st.relation.relname, st.unique, st.if_not_exists)
+        for st in stmts
+        if isinstance(st, IndexStmt)
+    }
+    assert set(fwd_indexes) == {
+        "uq_users_email_lower",
+        "idx_user_identities_user_id",
+        "idx_apple_auth_challenges_expires_at",
+        "idx_apple_auth_challenges_user_id",
+        "idx_apple_revocation_outbox_due",
+    }
+    for idx_name, (sch, _rel, _uniq, if_ne) in fwd_indexes.items():
+        assert sch == "public", f"{idx_name} 须显式限定 public."
+        assert not if_ne, f"0009/forward.sql 索引 {idx_name} 禁止使用 IF NOT EXISTS"
+    assert fwd_indexes["uq_users_email_lower"][2] is True
+    assert "is_valid_apple_revocation_credentials" in fwd_text
+    assert "CREATE FUNCTION public.is_valid_apple_revocation_credentials" in fwd_text
+
+
+def test_migration_0009_rollback_locks_users_first_guards_unresolved_and_drops_strictly():
+    """0009/rollback.sql 须按 users -> refresh_tokens -> user_identities -> challenges -> outbox -> uts 加锁并分级确认。"""
+    rb_text = (MIG_0009 / "rollback.sql").read_text(encoding="utf-8")
+    stmts = [s.stmt for s in pglast.parse_sql(rb_text)]
+
+    locks = [
+        (i, [(r.schemaname, r.relname) for r in (st.relations or ())], st.mode)
+        for i, st in enumerate(stmts)
+        if isinstance(st, LockStmt)
+    ]
+    assert [(rels, mode) for _i, rels, mode in locks[:6]] == [
+        ([("public", "users")], 8),
+        ([("public", "refresh_tokens")], 8),
+        ([("public", "user_identities")], 8),
+        ([("public", "apple_auth_challenges")], 8),
+        ([("public", "apple_revocation_outbox")], 8),
+        ([("public", "user_training_sets")], 6),
+    ], f"0009/rollback.sql 锁顺序或锁模式不符合 Spec §2.3: {locks!r}"
+
+    do_idx = next((i for i, st in enumerate(stmts) if st.__class__.__name__ == "DoStmt"), None)
+    drop_indices = [
+        i
+        for i, st in enumerate(stmts)
+        if isinstance(st, DropStmt) and st.removeType == ObjectType.OBJECT_TABLE
+    ]
+    assert do_idx is not None and locks[5][0] < do_idx < min(drop_indices)
+    do_body = "\n".join(
+        a.arg.sval
+        for a in (stmts[do_idx].args or ())
+        if a.defname == "as" and hasattr(a.arg, "sval")
+    )
+    for token in (
+        "kline.rollback_confirm",
+        "ALLOW_DROP_POPULATED_APPLE_AUTH",
+        "kline.rollback_discard_unresolved_revocations",
+        "CONFIRM_DISCARD_UNRESOLVED_APPLE_REVOCATIONS",
+        "pending_retry",
+        "dead_letter",
+        "DELETE FROM public.user_training_sets",
+        "DELETE FROM public.users",
+        "RAISE EXCEPTION",
+    ):
+        assert token in do_body, f"0009/rollback.sql DO 守卫缺少 {token!r}"
+
+    dropped_tables = []
+    for idx in drop_indices:
+        dst = stmts[idx]
+        assert not dst.missing_ok, "0009/rollback.sql DROP TABLE 禁止使用 IF EXISTS"
+        for obj in (dst.objects or ()):
+            dropped_tables.append([n.sval for n in obj if hasattr(n, "sval")])
+    assert dropped_tables == [
+        ["public", "apple_revocation_outbox"],
+        ["public", "apple_auth_challenges"],
+        ["public", "user_identities"],
+    ]
+    fn_drops = [
+        st for st in stmts if isinstance(st, DropStmt) and st.removeType == ObjectType.OBJECT_FUNCTION
+    ]
+    assert len(fn_drops) == 1 and not fn_drops[0].missing_ok
+
+
+def test_migration_0009_readme_documents_staged_forward_and_rollback_cutover():
+    """0009/README.md 须写清两阶段前向切流（含停止 WP-B1 scheduler / 释放 SCHEDULER_LOCK_KEY）与离线回滚。"""
+    text = (MIG_0009 / "README.md").read_text(encoding="utf-8")
+    for token in (
+        "APPLE_AUTH_ENABLED=false",
+        "SCHEDULER_LOCK_KEY",
+        "scheduler_main",
+        "ACCESS EXCLUSIVE",
+        "SHARE ROW EXCLUSIVE",
+        "ALLOW_DROP_POPULATED_APPLE_AUTH",
+        "CONFIRM_DISCARD_UNRESOLVED_APPLE_REVOCATIONS",
+        "user_identities",
+    ):
+        assert token in text, f"0009/README.md 缺少关键运维契约 {token!r}"

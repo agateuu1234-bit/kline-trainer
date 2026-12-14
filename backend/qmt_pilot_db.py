@@ -22,7 +22,7 @@ import sys
 
 # 与 ios/Contracts/Sources/KlineTrainerContracts/Models/Models.swift 的 CONTRACT_VERSION
 # 及 docs/governance/m01-schema-versioning-contract.md 保持三方单源一致。
-CONTRACT_VERSION = "1.21"
+CONTRACT_VERSION = "1.22"
 
 # 独立会话互斥锁 key（与 SCHEDULER_LOCK_KEY=0x42345CED、
 # B2_GENERATION_LOCK_KEY=0x42345CEE、IMPORT_GEN_LOCK_KEY=0x42345CF0 互不冲突）。
@@ -41,6 +41,9 @@ PILOT_REQUIRED_TABLES: tuple[str, ...] = (
     "user_training_sets",
     "users",
     "refresh_tokens",
+    "user_identities",
+    "apple_auth_challenges",
+    "apple_revocation_outbox",
     "pilot_meta",
     "pilot_stock_source",
 )
@@ -48,6 +51,9 @@ PILOT_REQUIRED_TABLES: tuple[str, ...] = (
 PILOT_RESET_TABLES: tuple[str, ...] = (
     "public.users",
     "public.refresh_tokens",
+    "public.user_identities",
+    "public.apple_auth_challenges",
+    "public.apple_revocation_outbox",
     "public.user_training_sets",
     "public.training_sets",
     "public.stocks",
@@ -58,7 +64,7 @@ PILOT_RESET_TABLES: tuple[str, ...] = (
 
 _PIN_SEARCH_PATH_SQL = "SET search_path = public, pg_temp"
 
-# 供 migration 0007（9c6069c9 锚定）/ 0008（HEAD）演练与本模块共用。
+# 供 migration 0007（9c6069c9 锚定）/ 0008（a145a51e 锚定）/ 0009（HEAD）演练与本模块共用。
 _BUSINESS_CATALOG_FINGERPRINT_SQL = """
 WITH t(oid) AS (
   SELECT o FROM unnest(ARRAY[to_regclass('public.stocks'),
@@ -67,7 +73,10 @@ WITH t(oid) AS (
                              to_regclass('public.training_sets'),
                              to_regclass('public.user_training_sets'),
                              to_regclass('public.users'),
-                             to_regclass('public.refresh_tokens')]) o
+                             to_regclass('public.refresh_tokens'),
+                             to_regclass('public.user_identities'),
+                             to_regclass('public.apple_auth_challenges'),
+                             to_regclass('public.apple_revocation_outbox')]) o
    WHERE o IS NOT NULL
 )
 SELECT
@@ -124,7 +133,7 @@ SELECT
 """
 
 CANONICAL_BUSINESS_CATALOG_SHA256 = (
-    "e8ebb6f3e3758c041fa6b224bf854d78bcb85e4f4b8b666cafac16917faf4d50"
+    "e63e128f24267327a901edc6b8c90cb9fc80f034474f66d9091d4b7a8708e953"
 )
 
 _CHECK_PILOT_META_TRUST_SQL = """
@@ -347,7 +356,7 @@ async def assert_pilot_role_restricted(conn) -> None:
 
 
 async def verify_business_catalog_fingerprint(conn) -> str:
-    """核验活库 7 张业务表的目录指纹是否与 `CANONICAL_BUSINESS_CATALOG_SHA256` 一致。"""
+    """核验活库 10 张业务表的目录指纹是否与 `CANONICAL_BUSINESS_CATALOG_SHA256` 一致。"""
     await pin_search_path(conn)
     live = await conn.fetchval(_BUSINESS_CATALOG_FINGERPRINT_SQL)
     if not isinstance(live, str) or not live:
