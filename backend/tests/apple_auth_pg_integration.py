@@ -590,7 +590,7 @@ def test_pg_10_empty_credentials_and_worker_first_429_backoff(tmp_path: Path) ->
                 apple_client_id="com.kline.app",
                 email=None,
                 display_name=None,
-                known_user_id=None,
+                known_user_id=created.user.user_id,
                 candidate_new_user_id=None,
                 encrypted_refresh_token=None,
                 refresh_ttl_seconds=3600,
