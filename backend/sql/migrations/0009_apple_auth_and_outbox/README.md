@@ -15,10 +15,11 @@
 1. **停留在关闭状态执行迁移**：保持所有运行中进程 `APPLE_AUTH_ENABLED=false`，执行 `forward.sql`（对 `WP-B1` 邮箱+密码接口 100% 向后兼容）。
 2. **全量滚动升级 API 并排空旧删号处理器**：将全部 API 实例升级为 `WP-B2`（此时仍保持 `APPLE_AUTH_ENABLED=false`），并等待全部在途旧 `WP-B1` `DELETE /auth/account` 请求完全排空至零。
 3. **停止 `WP-B1` `scheduler_main` 并确认释放 `SCHEDULER_LOCK_KEY`**：停止旧版独立调度器，核验 PostgreSQL 上 `SCHEDULER_LOCK_KEY` 对应的 `pg_try_advisory_lock` 已释放。
-4. **启动 `WP-B2` `scheduler_main` 并核验就绪**：以一致的 `DATABASE_URL`、加密密钥与 `APPLE_AUTH_ENABLED=true` 启动 `WP-B2` `scheduler_main`：
+4. **启动 `WP-B2` `scheduler_main` 并核验就绪**：以一致的 `DATABASE_URL`、加密密钥与 `APPLE_AUTH_ENABLED=true` 启动 `WP-B2` `scheduler_main`（按 `STORAGE_BACKEND` / `SCHEDULER_MODE` 环境变量配置模式：`SCHEDULER_MODE=full` 时必须提供绝对路径 `TRAINING_SETS_DIR`；`STORAGE_BACKEND=s3` 时使用 `SCHEDULER_MODE=reclaim_only` 且跳过 `TRAINING_SETS_DIR`）：
    ```bash
-   PYTHONPATH=backend DATABASE_URL=... APPLE_AUTH_ENABLED=true ... \
-     python -m app.scheduler_main --mode full
+   PYTHONPATH=backend DATABASE_URL=... STORAGE_BACKEND=local SCHEDULER_MODE=full \
+     TRAINING_SETS_DIR=/abs/path/to/training_sets APPLE_AUTH_ENABLED=true ... \
+     python -m app.scheduler_main
    ```
    确认其已成功取得 `SCHEDULER_LOCK_KEY` 且完成 `apple_auth_challenges` / `apple_revocation_outbox` 就绪检查。
 5. **开启 API Apple 认证开关**：仅在步骤 2–4 全部核验完成后，将全部 `WP-B2` API 实例切换为 `APPLE_AUTH_ENABLED=true`。

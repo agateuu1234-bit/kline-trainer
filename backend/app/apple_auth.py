@@ -258,7 +258,10 @@ def _parse_https_url(url: str) -> tuple[str, int, str, str]:
     stripped = url.strip()
     if any(ch.isspace() for ch in stripped):
         raise AppleTransportError("URL must not contain whitespace")
-    parsed = urlsplit(stripped)
+    try:
+        parsed = urlsplit(stripped)
+    except ValueError as exc:
+        raise AppleTransportError(f"Malformed URL {url!r}") from exc
     if parsed.scheme.lower() != "https":
         raise AppleTransportError(f"Plaintext or unsupported scheme in URL: {url!r}")
     if "@" in parsed.netloc or parsed.username is not None or parsed.password is not None:
@@ -362,6 +365,7 @@ class _PinnedIpHTTPSConnection(http.client.HTTPSConnection):
                         raw_sock,
                         server_hostname=self.host,
                         do_handshake_on_connect=False,
+                        suppress_ragged_eofs=False,
                     )
                     raw_sock = None
                     self._active_sock_ref[0] = tls_sock
@@ -418,7 +422,10 @@ class SingleOriginHttpsClient:
         return self._http_slots.available()
 
     def _validate_same_origin(self, url: str) -> tuple[str, int, str, str]:
-        host, port, path_and_query, host_header = _parse_https_url(url)
+        try:
+            host, port, path_and_query, host_header = _parse_https_url(url)
+        except AppleTransportError as exc:
+            raise AppleTransportRedirectError(str(exc)) from exc
         if ("https", host.lower(), port) != self._allowed_origin:
             raise AppleTransportRedirectError(
                 f"Target {host}:{port} violates pinned origin {self._allowed_origin!r}"
@@ -526,17 +533,31 @@ class SingleOriginHttpsClient:
                     return HttpResponse(status=resp.status, headers=headers, body=b"")
 
                 expected_content_length: Optional[int] = None
-                transfer_encoding = headers.get("transfer-encoding", "").lower()
-                if "chunked" not in transfer_encoding and "content-length" in headers:
-                    try:
-                        content_len = int(headers["content-length"], 10)
-                    except ValueError as exc:
-                        raise AppleTransportError("Invalid Content-Length header") from exc
-                    if content_len < 0 or content_len > max_bytes:
+                if "transfer-encoding" in headers:
+                    if "content-length" in headers:
                         raise AppleTransportError(
-                            f"Content-Length {content_len} exceeds {max_bytes} byte cap"
+                            "Ambiguous Transfer-Encoding and Content-Length headers"
                         )
-                    expected_content_length = content_len
+                    transfer_encoding = headers["transfer-encoding"].lower()
+                    if not resp.chunked or transfer_encoding != "chunked":
+                        raise AppleTransportError(
+                            f"Unsupported Transfer-Encoding header: {transfer_encoding}"
+                        )
+                else:
+                    if resp.chunked:
+                        raise AppleTransportError("Inconsistent chunked response framing")
+                    if "content-length" in headers:
+                        try:
+                            content_len = int(headers["content-length"], 10)
+                        except ValueError as exc:
+                            raise AppleTransportError("Invalid Content-Length header") from exc
+                        if content_len < 0 or content_len > max_bytes:
+                            raise AppleTransportError(
+                                f"Content-Length {content_len} exceeds {max_bytes} byte cap"
+                            )
+                        if resp.length != content_len:
+                            raise AppleTransportError("Inconsistent Content-Length framing")
+                        expected_content_length = content_len
 
                 body_buf = bytearray()
                 while True:
@@ -556,6 +577,8 @@ class SingleOriginHttpsClient:
                         raise AppleTransportError(
                             f"Response body exceeded {max_bytes} byte cap"
                         )
+                if resp.chunked and not resp.isclosed():
+                    raise AppleTransportError("Incomplete chunked Apple HTTP response")
                 if expected_content_length is not None and len(body_buf) != expected_content_length:
                     raise AppleTransportError(
                         f"Truncated Apple HTTP response: expected {expected_content_length} bytes, got {len(body_buf)}"
@@ -663,7 +686,12 @@ class SingleOriginHttpsClient:
                         location = resp.headers.get("location")
                         if not location:
                             raise AppleTransportRedirectError("Redirect response missing Location")
-                        next_url = urljoin(current_url, location)
+                        try:
+                            next_url = urljoin(current_url, location)
+                        except ValueError as exc:
+                            raise AppleTransportRedirectError(
+                                f"Malformed redirect Location: {location!r}"
+                            ) from exc
                         self._validate_same_origin(next_url)
                         current_url = next_url
             except TimeoutError as exc:
@@ -1151,6 +1179,11 @@ class AppleAuthService:
                 error_code=_extract_apple_error_code(
                     resp.body, fallback=f"http_{resp.status}"
                 ),
+                http_status=resp.status,
+            )
+        if 300 <= resp.status < 400:
+            return RevokeTerminalFailure(
+                error_code=f"http_{resp.status}",
                 http_status=resp.status,
             )
         return RevokeRetryableFailure(

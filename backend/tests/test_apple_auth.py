@@ -1058,3 +1058,267 @@ def test_truncated_revoke_response_is_retryable_and_retains_outbox_ciphertext(
             srv_thread.join(timeout=2.0)
 
     asyncio.run(_run())
+
+
+def _run_raw_tls_outbox_sequence(
+    tmp_path: Path,
+    *,
+    responses: Sequence[Callable[[int], tuple[bytes, bool]]],
+    tokens: Sequence[str],
+) -> tuple[list[Any], dict[Any, Any], Any]:
+    """Serve scripted raw TLS responses to deliver_outbox_items and return results + DB rows."""
+    from uuid import uuid4
+    from app.apple_auth import AppleAuthService, AppleTokenCipher
+    from app.apple_outbox import deliver_outbox_items
+    from app.auth_repo import InMemoryAuthRepository
+
+    async def _run() -> tuple[list[Any], dict[Any, Any], Any]:
+        tls_mat = _build_local_tls(tmp_path)
+        srv_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        srv_sock.bind(("127.0.0.1", 0))
+        srv_sock.listen(len(responses) + 2)
+        port = srv_sock.getsockname()[1]
+        scripted = [fn(port) for fn in responses]
+
+        def _serve() -> None:
+            for payload, clean_tls_close in scripted:
+                try:
+                    raw_conn, _addr = srv_sock.accept()
+                except OSError:
+                    return
+                tls_conn = None
+                try:
+                    tls_conn = tls_mat.server_ssl_context.wrap_socket(raw_conn, server_side=True)
+                    tls_conn.settimeout(3.0)
+                    buf = b""
+                    while b"\r\n\r\n" not in buf:
+                        chunk = tls_conn.recv(4096)
+                        if not chunk:
+                            break
+                        buf += chunk
+                    if b"\r\n\r\n" in buf:
+                        headers_part = buf.split(b"\r\n\r\n", 1)[0].decode("ascii", errors="ignore")
+                        content_len = 0
+                        for line in headers_part.split("\r\n")[1:]:
+                            if line.lower().startswith("content-length:"):
+                                content_len = int(line.split(":", 1)[1].strip())
+                        already = len(buf.split(b"\r\n\r\n", 1)[1])
+                        while already < content_len:
+                            chunk = tls_conn.recv(4096)
+                            if not chunk:
+                                break
+                            already += len(chunk)
+                    tls_conn.sendall(payload)
+                    if clean_tls_close:
+                        try:
+                            tls_conn.unwrap()
+                        except OSError:
+                            pass
+                finally:
+                    # Abrupt close skips tls_conn.unwrap() so suppress_ragged_eofs=False fires SSLEOFError
+                    for s in ((tls_conn, raw_conn) if clean_tls_close else (raw_conn, tls_conn)):
+                        if s is not None:
+                            try:
+                                s.close()
+                            except OSError:
+                                pass
+
+        srv_thread = threading.Thread(target=_serve, daemon=True)
+        srv_thread.start()
+        try:
+            now = datetime(2026, 12, 14, 16, 5, 0, tzinfo=timezone.utc)
+            p256_priv = ec.generate_private_key(ec.SECP256R1())
+            p256_pem = p256_priv.private_bytes(
+                serialization.Encoding.PEM,
+                serialization.PrivateFormat.PKCS8,
+                serialization.NoEncryption(),
+            ).decode("ascii")
+            cipher = AppleTokenCipher(keyring={"k1": b"\x22" * 32}, active_key_id="k1")
+            svc = AppleAuthService(
+                issuer="https://appleid.apple.com",
+                allowed_audiences=tuple(f"com.kline.app.{i}" for i in range(len(tokens))),
+                team_id="TEAM123456",
+                key_id="KEY1234567",
+                private_key_pem=p256_pem,
+                cipher=cipher,
+                allowed_origin=f"https://127.0.0.1:{port}",
+                jwks_url=f"https://127.0.0.1:{port}/auth/keys",
+                token_url=f"https://127.0.0.1:{port}/auth/token",
+                revoke_url=f"https://127.0.0.1:{port}/auth/revoke",
+                jwks_cache_ttl_seconds=300,
+                http_timeout_seconds=3,
+                http_max_inflight=8,
+                ssl_context=tls_mat.client_ssl_context,
+            )
+            repo = InMemoryAuthRepository()
+            cand_uid = f"usr_{uuid4().hex}"
+            for i, tok in enumerate(tokens):
+                client_id = f"com.kline.app.{i}"
+                ct = cipher.encrypt(tok, user_id=cand_uid, apple_client_id=client_id)
+                if i == 0:
+                    auth_res = await repo.authenticate_or_create_apple_user(
+                        provider_subject="sub-raw-tls-seq",
+                        apple_client_id=client_id,
+                        email=None,
+                        display_name="RawTlsSeq",
+                        known_user_id=None,
+                        candidate_new_user_id=cand_uid,
+                        encrypted_refresh_token=ct,
+                        refresh_ttl_seconds=3600,
+                        now=now,
+                    )
+                    cand_uid = auth_res.user.user_id
+                else:
+                    await repo.authenticate_or_create_apple_user(
+                        provider_subject="sub-raw-tls-seq",
+                        apple_client_id=client_id,
+                        email=None,
+                        display_name="RawTlsSeq",
+                        known_user_id=cand_uid,
+                        candidate_new_user_id=None,
+                        encrypted_refresh_token=ct,
+                        refresh_ttl_seconds=3600,
+                        now=now,
+                    )
+            oids = await repo.delete_user_account_and_enqueue_apple_revocations(cand_uid, now=now)
+            assert len(oids) == len(tokens)
+            # Deliver sequentially in deterministic enqueue order so each outbox item maps 1-to-1
+            # to the scripted TLS response while proving subsequent worker ticks continue normally.
+            results: list[Any] = []
+            for oid in oids:
+                batch = await deliver_outbox_items(
+                    repo, svc, outbox_ids=[oid], enabled=True, max_attempts=8, now_fn=lambda: now
+                )
+                results.extend(batch)
+            rows = await repo.get_apple_revocation_outbox_statuses(oids)
+            return results, rows, cipher
+        finally:
+            try:
+                srv_sock.close()
+            except OSError:
+                pass
+            srv_thread.join(timeout=2.0)
+
+    return asyncio.run(_run())
+
+
+@pytest.mark.parametrize(
+    "payload,clean_tls_close",
+    [
+        pytest.param(
+            b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"partial\":",
+            False,
+            id="close_delimited_200_abrupt_eof",
+        ),
+        pytest.param(
+            b"HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"error\":\"",
+            False,
+            id="close_delimited_400_abrupt_eof",
+        ),
+        pytest.param(
+            b"HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: 64\r\nConnection: close\r\n\r\n{\"error\":",
+            True,
+            id="content_length_400_truncated",
+        ),
+        pytest.param(
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: xchunked\r\nConnection: close\r\n\r\n4\r\ntest\r\n0\r\n\r\n",
+            True,
+            id="unsupported_transfer_encoding",
+        ),
+        pytest.param(
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Length: 4\r\nConnection: close\r\n\r\n4\r\ntest\r\n0\r\n\r\n",
+            True,
+            id="ambiguous_te_and_cl",
+        ),
+        pytest.param(
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n4\r\nab",
+            True,
+            id="incomplete_chunked_200",
+        ),
+    ],
+)
+def test_truncated_and_invalid_framing_responses_stay_pending_retry_with_ciphertext(
+    tmp_path: Path,
+    payload: bytes,
+    clean_tls_close: bool,
+) -> None:
+    results, rows, cipher = _run_raw_tls_outbox_sequence(
+        tmp_path,
+        responses=[lambda _port: (payload, clean_tls_close)],
+        tokens=["rt-framing-check"],
+    )
+    assert len(results) == 1
+    assert results[0].final_status == "pending_retry"
+    row = next(iter(rows.values()))
+    assert row.status == "pending_retry"
+    assert row.last_error_code == "upstream_transport_error"
+    assert row.token_ciphertext is not None
+    assert (
+        cipher.decrypt(
+            row.token_ciphertext,
+            user_id=row.user_id,
+            apple_client_id=row.apple_client_id,
+        )
+        == "rt-framing-check"
+    )
+
+
+def test_redirect_boundary_and_unhandled_3xx_dead_letter_without_stopping_worker(
+    tmp_path: Path,
+) -> None:
+    results, rows, cipher = _run_raw_tls_outbox_sequence(
+        tmp_path,
+        responses=[
+            lambda _p: (
+                b"HTTP/1.1 307 Temporary Redirect\r\nLocation: https://[::1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                True,
+            ),
+            lambda p: (
+                f"HTTP/1.1 307 Temporary Redirect\r\nLocation: http://127.0.0.1:{p}/auth/revoke\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".encode("ascii"),
+                True,
+            ),
+            lambda p: (
+                f"HTTP/1.1 300 Multiple Choices\r\nLocation: https://127.0.0.1:{p}/auth/revoke\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".encode("ascii"),
+                True,
+            ),
+            lambda _p: (
+                b"HTTP/1.1 304 Not Modified\r\nConnection: close\r\n\r\n",
+                True,
+            ),
+            lambda _p: (
+                b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                True,
+            ),
+        ],
+        tokens=["rt-malformed", "rt-http-downgrade", "rt-300", "rt-304", "rt-ok-after"],
+    )
+    assert [r.final_status for r in results] == [
+        "dead_letter",
+        "dead_letter",
+        "dead_letter",
+        "dead_letter",
+        "succeeded",
+    ]
+    assert [r.error_code for r in results] == [
+        "unsafe_redirect",
+        "unsafe_redirect",
+        "http_300",
+        "http_304",
+        None,
+    ]
+    row_list = [rows[r.outbox_id] for r in results]
+    for row, expected_tok in zip(row_list[:4], ["rt-malformed", "rt-http-downgrade", "rt-300", "rt-304"]):
+        assert row.status == "dead_letter"
+        assert row.token_ciphertext is not None
+        assert (
+            cipher.decrypt(
+                row.token_ciphertext,
+                user_id=row.user_id,
+                apple_client_id=row.apple_client_id,
+            )
+            == expected_tok
+        )
+    assert row_list[4].status == "succeeded"
+    assert results[4].http_status == 200
+    assert row_list[4].last_http_status == 200
+    assert row_list[4].token_ciphertext is None

@@ -316,6 +316,15 @@ SQL
 assert_file_rejects "public.users 约束漂移时 forward.sql fail-closed 阻断" \
   "${DB_DRIFT_CON}" "${FORWARD_SQL}" "0009 preflight failed: drifted public.users constraints"
 
+DB_DRIFT_NOT_VALID="rehearse_0009_drift_not_valid"
+pg_query postgres "CREATE DATABASE ${DB_DRIFT_NOT_VALID} TEMPLATE template0;" >/dev/null
+pg_run_file "${DB_DRIFT_NOT_VALID}" "${PRE_0009_SCHEMA}" >/dev/null
+pg_exec "${DB_DRIFT_NOT_VALID}" >/dev/null <<'SQL'
+ALTER TABLE public.users ADD CONSTRAINT ck_users_not_valid_email CHECK (email IS NOT NULL) NOT VALID;
+SQL
+assert_file_rejects "public.users 存在额外 NOT VALID 约束时 forward.sql fail-closed 阻断" \
+  "${DB_DRIFT_NOT_VALID}" "${FORWARD_SQL}" "0009 preflight failed: drifted public.users constraints"
+
 DB_DRIFT_IDX="rehearse_0009_drift_idx"
 pg_query postgres "CREATE DATABASE ${DB_DRIFT_IDX} TEMPLATE template0;" >/dev/null
 pg_run_file "${DB_DRIFT_IDX}" "${PRE_0009_SCHEMA}" >/dev/null

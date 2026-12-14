@@ -68,26 +68,26 @@ BEGIN
         RAISE EXCEPTION '0009 preflight failed: drifted public.users columns vs a145a51e baseline (diff=%)', v_col_drift;
     END IF;
 
-    -- Exact a145a51e public.users constraints (6 constraints)
+    -- Exact a145a51e public.users constraints (6 validated constraints; fail-closed on NOT VALID drift)
     WITH actual_cons AS (
         SELECT con.conname::text AS con_name,
-               pg_catalog.pg_get_constraintdef(con.oid) AS con_def
+               pg_catalog.pg_get_constraintdef(con.oid) AS con_def,
+               con.convalidated AS con_validated
           FROM pg_catalog.pg_constraint con
           JOIN pg_catalog.pg_class c ON c.oid = con.conrelid
           JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
          WHERE n.nspname = 'public'
            AND c.relname = 'users'
            AND con.contype IN ('p', 'f', 'u', 'c')
-           AND con.convalidated
     ),
-    expected_cons(con_name, con_def) AS (
+    expected_cons(con_name, con_def, con_validated) AS (
         VALUES
-            ('ck_users_display_name_len',       $exp$CHECK (((display_name IS NULL) OR ((length(display_name) >= 1) AND (length(display_name) <= 64))))$exp$),
-            ('ck_users_email_normalized',       $exp$CHECK (((email = lower(btrim(email))) AND ((length(email) >= 3) AND (length(email) <= 254)) AND (POSITION(('@'::text) IN (email)) > 1)))$exp$),
-            ('ck_users_password_hash_nonempty', $exp$CHECK ((length(password_hash) > 0))$exp$),
-            ('ck_users_status',                 $exp$CHECK (((status)::text = ANY ((ARRAY['active'::character varying, 'disabled'::character varying])::text[])))$exp$),
-            ('ck_users_user_id',                $exp$CHECK ((user_id ~ '^usr_[0-9a-f]{32}$'::text))$exp$),
-            ('users_pkey',                      $exp$PRIMARY KEY (user_id)$exp$)
+            ('ck_users_display_name_len',       $exp$CHECK (((display_name IS NULL) OR ((length(display_name) >= 1) AND (length(display_name) <= 64))))$exp$, true),
+            ('ck_users_email_normalized',       $exp$CHECK (((email = lower(btrim(email))) AND ((length(email) >= 3) AND (length(email) <= 254)) AND (POSITION(('@'::text) IN (email)) > 1)))$exp$, true),
+            ('ck_users_password_hash_nonempty', $exp$CHECK ((length(password_hash) > 0))$exp$, true),
+            ('ck_users_status',                 $exp$CHECK (((status)::text = ANY ((ARRAY['active'::character varying, 'disabled'::character varying])::text[])))$exp$, true),
+            ('ck_users_user_id',                $exp$CHECK ((user_id ~ '^usr_[0-9a-f]{32}$'::text))$exp$, true),
+            ('users_pkey',                      $exp$PRIMARY KEY (user_id)$exp$, true)
     )
     SELECT count(*) INTO v_con_drift FROM (
         (SELECT * FROM actual_cons EXCEPT SELECT * FROM expected_cons)
