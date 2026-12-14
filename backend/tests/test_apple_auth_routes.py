@@ -943,3 +943,34 @@ def test_apple_auth_route_maps_upstream_json_limit_errors_to_503(
         assert r2.json() == {"error": "service_unavailable"}
     finally:
         mock_srv.close()
+
+
+@pytest.mark.parametrize(
+    "header_bytes",
+    [
+        pytest.param((b"[" * 2000) + (b"]" * 2000), id="deep_jwt_header_recursion"),
+        pytest.param(b'{"alg":"RS256","n":' + (b"9" * 4500) + b"}", id="oversized_jwt_header_int"),
+    ],
+)
+def test_apple_auth_route_rejects_malformed_jwt_header_json_limits_with_401_no_jwks(
+    tmp_path: Path,
+    header_bytes: bytes,
+) -> None:
+    import base64
+
+    mock_srv = _MockAppleHttpsServer(tmp_path)
+    try:
+        settings = _settings_for(mock_srv)
+        client, _ar, _ = _wire_route_app(mock_srv, settings)
+        hdr_b64 = base64.urlsafe_b64encode(header_bytes).rstrip(b"=").decode("ascii")
+        crafted_jwt = f"{hdr_b64}.e30.c2ln"
+        assert len(crafted_jwt) <= 16384
+        r = client.post(
+            "/auth/apple",
+            json={"identity_token": crafted_jwt},
+        )
+        assert r.status_code == 401
+        assert r.json() == {"error": "unauthorized"}
+        assert mock_srv.jwks_calls == 0
+    finally:
+        mock_srv.close()

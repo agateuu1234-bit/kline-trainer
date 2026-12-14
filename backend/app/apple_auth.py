@@ -897,6 +897,8 @@ def _read_http_response_strict(
         if not terminated:
             raise AppleTransportError("Too many HTTP response headers")
         if 100 <= status < 200:
+            if "transfer-encoding" in headers or "content-length" in headers:
+                raise AppleTransportError(f"Prohibited framing header on HTTP {status}")
             continue
         final_received = True
         break
@@ -995,6 +997,8 @@ def _parse_chunk_size_line(raw_line: bytes) -> int:
     body = raw_line[:-2]
     if b"\r" in body or b"\n" in body:
         raise AppleTransportError("Bare CR/LF inside chunk size line")
+    if body.endswith((b" ", b"\t")):
+        raise AppleTransportError("Invalid trailing whitespace in chunk size line")
     n = len(body)
     i = 0
     while i < n and body[i] in _HTTP_HEXDIG_BYTES:
@@ -1017,8 +1021,11 @@ def _parse_chunk_size_line(raw_line: bytes) -> int:
             i += 1
         if i == name_start:
             raise AppleTransportError("Invalid chunk extension name")
+        name_end = i
         while i < n and body[i] in (0x20, 0x09):
             i += 1
+        if i >= n and i != name_end:
+            raise AppleTransportError("Invalid trailing whitespace in chunk extension")
         if i < n and body[i] == 0x3D:  # '='
             i += 1
             while i < n and body[i] in (0x20, 0x09):
@@ -1299,8 +1306,10 @@ class AppleAuthService:
     ) -> dict[str, Any]:
         try:
             header = jwt.get_unverified_header(token)
-        except jwt.PyJWTError as exc:
+        except (jwt.PyJWTError, ValueError, RecursionError, TypeError) as exc:
             raise AppleTokenInvalidError("Malformed Apple JWT header") from exc
+        if not isinstance(header, dict):
+            raise AppleTokenInvalidError("Malformed Apple JWT header")
 
         if header.get("alg") != "RS256":
             raise AppleTokenInvalidError("Apple token alg must be RS256")
@@ -1326,8 +1335,10 @@ class AppleAuthService:
                 leeway=_DEFAULT_LEEWAY_SECONDS,
                 options={"require": required_claims},
             )
-        except jwt.PyJWTError as exc:
+        except (jwt.PyJWTError, ValueError, RecursionError, TypeError) as exc:
             raise AppleTokenInvalidError(f"Apple identity token rejected: {exc}") from exc
+        if not isinstance(claims, dict):
+            raise AppleTokenInvalidError("Malformed Apple JWT claims")
 
         # Explicitly reject list/array aud even when PyJWT matches one of its elements
         raw_aud = claims.get("aud")

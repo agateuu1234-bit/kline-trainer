@@ -1334,6 +1334,30 @@ def _run_raw_tls_outbox_sequence(
             True,
             id="malformed_chunk_size_trailing_garbage",
         ),
+        pytest.param(
+            b"HTTP/1.1 100 Continue\r\nContent-Length: 0\r\n\r\n"
+            b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n",
+            True,
+            id="invalid_100_with_content_length",
+        ),
+        pytest.param(
+            b"HTTP/1.1 103 Early Hints\r\nTransfer-Encoding: chunked\r\n\r\n"
+            b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            True,
+            id="invalid_103_with_transfer_encoding",
+        ),
+        pytest.param(
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+            b"4;fin \r\ntest\r\n0\r\n\r\n",
+            True,
+            id="malformed_data_chunk_ext_trailing_space",
+        ),
+        pytest.param(
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+            b"4\r\ntest\r\n0;fin\t\r\n\r\n",
+            True,
+            id="malformed_final_chunk_ext_trailing_tab",
+        ),
     ],
 )
 def test_truncated_and_invalid_framing_responses_stay_pending_retry_with_ciphertext(
