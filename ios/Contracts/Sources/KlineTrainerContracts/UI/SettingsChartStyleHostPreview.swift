@@ -334,7 +334,16 @@ private extension HostCandleGlyphPreviewCanvas {
         in context: inout GraphicsContext, candles: ArraySlice<KLineCandle>, mapper: CoordinateMapper, palette: AppPalette
     ) {
         let up = swiftUIColor(palette.candleUp), down = swiftUIColor(palette.candleDown)
-        for run in CandleGlyphLayout.extremeEnvelopeRuns(for: candles, mapper: mapper) where run.samples.count >= 2 {
+        let stroke = swiftUIColor(palette.candleEnvelopeStroke)
+        for run in CandleGlyphLayout.extremeEnvelopeRuns(for: candles, mapper: mapper) {
+            if let single = run.samples.first, run.samples.count == 1 {
+                let top = CGPoint(x: single.centerX, y: single.yHigh)
+                let bot = CGPoint(x: single.centerX, y: single.yLow)
+                context.stroke(linePath(from: top, to: bot), with: .color(stroke), lineWidth: 1.5)
+                let closeDot = Path(ellipseIn: circleRect(center: CGPoint(x: single.centerX, y: single.yClose), radius: 2.0))
+                context.fill(closeDot, with: .color(up))
+                continue
+            }
             let upper = run.samples.map { CGPoint(x: $0.centerX, y: $0.yHigh) }
             let lower = run.samples.reversed().map { CGPoint(x: $0.centerX, y: $0.yLow) }
             fillPoly(upper + lower, in: &context, color: swiftUIColor(palette.candleEnvelopeFill))
@@ -350,17 +359,23 @@ private extension HostCandleGlyphPreviewCanvas {
         in context: inout GraphicsContext, candles: ArraySlice<KLineCandle>, mapper: CoordinateMapper, palette: AppPalette
     ) {
         let up = swiftUIColor(palette.candleUp), down = swiftUIColor(palette.candleDown)
-        for run in CandleGlyphLayout.openCloseRibbonRuns(for: candles, mapper: mapper) where run.samples.count >= 2 {
+        let openColor = swiftUIColor(palette.candleOpenReference), dotColor = swiftUIColor(palette.candleSubtleDot)
+        for run in CandleGlyphLayout.openCloseRibbonRuns(for: candles, mapper: mapper) {
+            for sample in run.samples {
+                let hDot = Path(ellipseIn: circleRect(center: CGPoint(x: sample.centerX, y: sample.yHigh), radius: sample.extremeDotRadius))
+                let lDot = Path(ellipseIn: circleRect(center: CGPoint(x: sample.centerX, y: sample.yLow), radius: sample.extremeDotRadius))
+                context.fill(hDot, with: .color(dotColor))
+                context.fill(lDot, with: .color(dotColor))
+            }
             for idx in 1..<run.samples.count {
-                let s0 = run.samples[idx - 1], s1 = run.samples[idx]
+                let s0 = run.samples[idx - 1], s1 = run.samples[idx], fg = s1.isUp ? up : down
                 let poly = [
-                    CGPoint(x: s0.centerX, y: s0.yOpen),
-                    CGPoint(x: s1.centerX, y: s1.yOpen),
-                    CGPoint(x: s1.centerX, y: s1.yClose),
-                    CGPoint(x: s0.centerX, y: s0.yClose)
+                    CGPoint(x: s0.centerX, y: s0.yOpen), CGPoint(x: s1.centerX, y: s1.yOpen),
+                    CGPoint(x: s1.centerX, y: s1.yClose), CGPoint(x: s0.centerX, y: s0.yClose)
                 ]
-                let fg = s1.isUp ? up : down
                 fillPoly(poly, in: &context, color: fg.opacity(CandleGlyphAlpha.ribbonFill))
+                let openLine = linePath(from: CGPoint(x: s0.centerX, y: s0.yOpen), to: CGPoint(x: s1.centerX, y: s1.yOpen))
+                context.stroke(openLine, with: .color(openColor), style: StrokeStyle(lineWidth: 1.1, dash: [3, 3]))
                 let closeLine = linePath(from: CGPoint(x: s0.centerX, y: s0.yClose), to: CGPoint(x: s1.centerX, y: s1.yClose))
                 context.stroke(closeLine, with: .color(fg), lineWidth: 1.8)
             }
@@ -410,12 +425,21 @@ private extension HostCandleGlyphPreviewCanvas {
         in context: inout GraphicsContext, candles: ArraySlice<KLineCandle>, mapper: CoordinateMapper, palette: AppPalette
     ) {
         let up = swiftUIColor(palette.candleUp), down = swiftUIColor(palette.candleDown)
+        let bg = swiftUIColor(palette.background)
         CandleGlyphLayout.forEachStatisticalErrorBarGlyph(for: candles, mapper: mapper) { glyph in
             let col = glyph.isUp ? up : down
-            let spine = linePath(from: glyph.spine.start, to: glyph.spine.end)
-            context.stroke(spine, with: .color(col.opacity(CandleGlyphAlpha.errorBarSpine)), lineWidth: 1.0)
-            let closeDot = Path(ellipseIn: circleRect(center: glyph.closeCenter, radius: glyph.diamondRadius))
-            context.fill(closeDot, with: .color(col))
+            for seg in [glyph.spine, glyph.topCap, glyph.bottomCap] {
+                let path = linePath(from: seg.start, to: seg.end)
+                context.stroke(path, with: .color(col.opacity(CandleGlyphAlpha.errorBarSpine)), lineWidth: 1.0)
+            }
+            let openCircle = Path(ellipseIn: circleRect(center: glyph.openCenter, radius: glyph.openRadius))
+            context.fill(openCircle, with: .color(bg))
+            context.stroke(openCircle, with: .color(col.opacity(CandleGlyphAlpha.errorBarOpen)), lineWidth: 1.1)
+            let d = glyph.diamondRadius, c = glyph.closeCenter
+            fillPoly(
+                [CGPoint(x: c.x, y: c.y - d), CGPoint(x: c.x + d, y: c.y), CGPoint(x: c.x, y: c.y + d), CGPoint(x: c.x - d, y: c.y)],
+                in: &context, color: col
+            )
         }
     }
 

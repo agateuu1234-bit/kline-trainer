@@ -83,11 +83,17 @@ enum SubChartBarUIKitRenderer {
         palette: UIChartPalette,
         scheme: AppColorScheme
     ) {
+        var cachedBase: [IndicatorColorRole: UIColor] = [:]
         for item in rects {
-            let color = resolveUIColor(for: item.colorRole, palette: palette, scheme: scheme)
-                .withAlphaComponent(CGFloat(item.alpha))
-                .cgColor
-            ctx.setFillColor(color)
+            let base: UIColor
+            if let hit = cachedBase[item.colorRole] {
+                base = hit
+            } else {
+                let resolved = resolveUIColor(for: item.colorRole, palette: palette, scheme: scheme)
+                cachedBase[item.colorRole] = resolved
+                base = resolved
+            }
+            ctx.setFillColor(base.withAlphaComponent(CGFloat(item.alpha)).cgColor)
             ctx.fill(item.rect)
         }
     }
@@ -339,10 +345,18 @@ private extension SubChartBarUIKitRenderer {
         ctx.setLineWidth(lineWidth)
         ctx.setLineCap(.round)
         ctx.setLineJoin(.round)
+        var cachedColors: [IndicatorColorRole: CGColor] = [:]
         for seg in segments {
-            let fg = resolveUIColor(for: seg.colorRole, palette: palette, scheme: scheme)
-                .withAlphaComponent(alpha)
-                .cgColor
+            let fg: CGColor
+            if let hit = cachedColors[seg.colorRole] {
+                fg = hit
+            } else {
+                let resolved = resolveUIColor(for: seg.colorRole, palette: palette, scheme: scheme)
+                    .withAlphaComponent(alpha)
+                    .cgColor
+                cachedColors[seg.colorRole] = resolved
+                fg = resolved
+            }
             ctx.setStrokeColor(fg)
             ctx.move(to: seg.start)
             ctx.addLine(to: seg.end)

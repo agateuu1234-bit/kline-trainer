@@ -192,7 +192,7 @@ public enum SubChartBarAlpha {
     public static let bipolarSoftFill: Double = 0.22
     public static let mountainStroke: Double = 0.85
     public static let symWaveBipolarFill: Double = 0.16
-    public static let lollipopStem: Double = 0.62
+    public static let lollipopStem: Double = 0.65
     public static let lollipopHead: Double = 0.95
 }
 

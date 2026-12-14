@@ -33,10 +33,6 @@ public enum SettingsChartStyleContent {
         group.styles
     }
 
-    public static func summarySubtitle(for style: CandleGlyphStyle) -> String {
-        style.displayName
-    }
-
     public static func summarySubtitle(
         candleStyle: CandleGlyphStyle,
         subChartStyle: SubChartBarStyle
