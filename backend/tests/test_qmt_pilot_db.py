@@ -144,14 +144,25 @@ class _FakeConn:
 
 
 def test_contract_constants_and_lock_keys_match_repo() -> None:
-    assert CONTRACT_VERSION == "1.20"
-    assert "user_training_sets" in qmt_pilot_db.PILOT_REQUIRED_TABLES
-    assert "public.user_training_sets" in qmt_pilot_db.PILOT_RESET_TABLES
+    assert CONTRACT_VERSION == "1.21"
+    for tbl in ("user_training_sets", "users", "refresh_tokens"):
+        assert tbl in qmt_pilot_db.PILOT_REQUIRED_TABLES
+    for tbl in ("public.user_training_sets", "public.refresh_tokens", "public.users"):
+        assert tbl in qmt_pilot_db.PILOT_RESET_TABLES
+    assert (
+        qmt_pilot_db.PILOT_RESET_TABLES.index("public.users")
+        < qmt_pilot_db.PILOT_RESET_TABLES.index("public.refresh_tokens")
+    )
+    assert (
+        qmt_pilot_db.PILOT_RESET_TABLES.index("public.users")
+        < qmt_pilot_db.PILOT_RESET_TABLES.index("public.user_training_sets")
+    )
     assert (
         qmt_pilot_db.PILOT_RESET_TABLES.index("public.user_training_sets")
         < qmt_pilot_db.PILOT_RESET_TABLES.index("public.training_sets")
     )
-    assert "to_regclass('public.user_training_sets')" in qmt_pilot_db._BUSINESS_CATALOG_FINGERPRINT_SQL
+    for tbl in ("public.user_training_sets", "public.users", "public.refresh_tokens"):
+        assert f"to_regclass('{tbl}')" in qmt_pilot_db._BUSINESS_CATALOG_FINGERPRINT_SQL
     fixture_path = REPO_ROOT / "backend/tests/fixtures/business_catalog_fingerprint.txt"
     fixture_sha = hashlib.sha256(fixture_path.read_bytes()).hexdigest()
     assert fixture_sha == CANONICAL_BUSINESS_CATALOG_SHA256
@@ -508,3 +519,62 @@ def test_schema_smoke_wires_linux_bind_mount_integration() -> None:
         "-p no:cacheprovider",
     ):
         assert token in run_script
+
+
+def test_schema_smoke_wires_0008_and_auth_core_pg_integration() -> None:
+    """schema-smoke.yml 须衔接 7 表部署、9c6069c9 历史 0007 锚定、0008 演练与 auth-core-pg-integration。"""
+    doc = _load_schema_smoke_doc()
+    jobs = _assert_schema_smoke_triggers(
+        doc,
+        (
+            "backend/sql/schema.sql",
+            "backend/sql/migrations/0008_auth_core/forward.sql",
+            "backend/tests/auth_core_pg_integration.py",
+            "backend/app/auth_routes.py",
+            ".github/workflows/schema-smoke.yml",
+        ),
+    )
+    smoke_job = jobs["postgres-runtime-smoke"]
+    smoke_steps = smoke_job.get("steps") or []
+    checkout_steps = [
+        s for s in smoke_steps
+        if s.get("uses") == "actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683"
+    ]
+    assert len(checkout_steps) == 1
+    assert (checkout_steps[0].get("with") or {}).get("fetch-depth") == 0
+
+    fresh_7 = [
+        s for s in smoke_steps
+        if s.get("name") == "Verify fresh schema against P6b shape check (116 items)"
+        and "P6b GATE PASS: 62 列 + 35 约束" in (s.get("run") or "")
+    ]
+    assert len(fresh_7) == 1
+    assert "'users','refresh_tokens'" in "".join(s.get("run", "") for s in smoke_steps)
+
+    mig07_steps = [
+        s for s in smoke_steps
+        if "0007_multi_tenant_user_training_sets/forward.sql" in (s.get("run") or "")
+    ]
+    assert len(mig07_steps) == 1
+    assert mig07_steps[0]["run"].count("9c6069c9:docs/runbooks/2026-08-24-qmt-nas-p6b-schema-shape-check.sql") >= 2
+
+    mig08_steps = [
+        s for s in smoke_steps
+        if "0008_auth_core/forward.sql" in (s.get("run") or "")
+    ]
+    assert len(mig08_steps) == 1
+    mig08_run = mig08_steps[0]["run"]
+    for token in (
+        "9c6069c9:backend/sql/schema.sql",
+        "0008_auth_core/rollback.sql",
+        "ALLOW_DROP_POPULATED_AUTH_CORE",
+        "9c6069c9:docs/runbooks/2026-08-24-qmt-nas-p6b-schema-shape-check.sql",
+        "P6b GATE PASS: 62 列 + 35 约束",
+    ):
+        assert token in mig08_run
+
+    assert "auth-core-pg-integration" in jobs
+    auth_steps = jobs["auth-core-pg-integration"].get("steps") or []
+    _assert_standard_python_job_setup(auth_steps)
+    _assert_deps_installed(auth_steps, ("pytest==", "uvicorn==", "asyncpg=="))
+    _assert_junit_zero_skip_step(auth_steps, "backend/tests/auth_core_pg_integration.py")

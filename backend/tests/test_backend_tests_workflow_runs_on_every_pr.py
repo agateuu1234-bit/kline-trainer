@@ -124,7 +124,7 @@ def _approved_doc(mod) -> dict:
                     {
                         "name": "Install test deps",
                         "working-directory": "backend",
-                        "run": "python -m pip install -r requirements-test.txt",
+                        "run": "python -m pip install -r requirements-test.txt uvicorn==0.34.2",
                     },
                     {
                         "name": "Run full backend suite (fail on any skip)",

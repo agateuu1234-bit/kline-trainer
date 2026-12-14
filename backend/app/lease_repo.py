@@ -11,9 +11,10 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Optional
+from typing import Any, Optional
 from uuid import UUID
 
+from app.auth import is_managed_user_id
 from app.lease_logic import (
     DEFAULT_TENANT_ID,
     ConfirmOutcome,
@@ -57,6 +58,10 @@ class UserLeaseState:
     lease_expires_at: datetime
     completed_at: Optional[datetime] = None
     updated_at: Optional[datetime] = None
+
+
+class ManagedUserInactiveError(Exception):
+    """Raised when a managed user account does not exist or is not active."""
 
 
 class LeaseRepository(ABC):
@@ -110,9 +115,12 @@ class InMemoryLeaseRepository(LeaseRepository):
         self,
         rows: Optional[list[MetaRow]] = None,
         leases: Optional[list[UserLeaseState]] = None,
+        *,
+        auth_repo: Optional[Any] = None,
     ) -> None:
         self._rows: list[MetaRow] = []
         self._leases: dict[tuple[str, int], UserLeaseState] = {}
+        self._auth_repo = auth_repo
         for r in rows or []:
             if r.status in ("reserved", "sent", "completed") and r.lease_id is not None:
                 leased_at = r.reserved_at or r.lease_expires_at or datetime.now(timezone.utc)
@@ -154,6 +162,17 @@ class InMemoryLeaseRepository(LeaseRepository):
                 completed_at=lease.completed_at,
                 updated_at=lease.updated_at or lease.leased_at,
             )
+
+    def set_auth_repo(self, auth_repo: Optional[Any]) -> None:
+        self._auth_repo = auth_repo
+
+    def _ensure_managed_user_active(self, user_id: str) -> None:
+        if (
+            self._auth_repo is not None
+            and is_managed_user_id(user_id)
+            and not self._auth_repo.is_user_active_sync(user_id)
+        ):
+            raise ManagedUserInactiveError(user_id)
 
     def _catalog_by_id(self, training_set_id: int) -> Optional[MetaRow]:
         return next((r for r in self._rows if r.id == training_set_id), None)
@@ -208,6 +227,7 @@ class InMemoryLeaseRepository(LeaseRepository):
         *,
         user_id: str = DEFAULT_TENANT_ID,
     ) -> list[dict]:
+        self._ensure_managed_user_active(user_id)
         picked: list[dict] = []
         if count <= 0:
             return picked
@@ -239,6 +259,7 @@ class InMemoryLeaseRepository(LeaseRepository):
         *,
         user_id: str = DEFAULT_TENANT_ID,
     ) -> ConfirmOutcome:
+        self._ensure_managed_user_active(user_id)
         if self._catalog_by_id(training_set_id) is None:
             return ConfirmOutcome.NOT_FOUND
         lease = self._leases.get((user_id, training_set_id))
@@ -263,6 +284,7 @@ class InMemoryLeaseRepository(LeaseRepository):
         now: Optional[datetime] = None,
         default_tenant_id: str = DEFAULT_TENANT_ID,
     ) -> DownloadAuthorization:
+        self._ensure_managed_user_active(user_id)
         effective_now = datetime.now(timezone.utc) if now is None else now
         cat = self._catalog_by_id(training_set_id)
         if cat is None:
@@ -343,6 +365,17 @@ class AsyncpgLeaseRepository(LeaseRepository):
     def __init__(self, pool) -> None:              # asyncpg.Pool（局部类型，不顶层 import asyncpg）
         self._pool = pool
 
+    @staticmethod
+    async def _require_managed_user_active(conn: Any, user_id: str) -> None:
+        if not is_managed_user_id(user_id):
+            return
+        row = await conn.fetchrow(
+            "SELECT 1 FROM public.users WHERE user_id = $1 AND status = 'active' FOR KEY SHARE",
+            user_id,
+        )
+        if row is None:
+            raise ManagedUserInactiveError(user_id)
+
     async def reserve_meta(
         self,
         count: int,
@@ -352,10 +385,12 @@ class AsyncpgLeaseRepository(LeaseRepository):
         *,
         user_id: str = DEFAULT_TENANT_ID,
     ) -> list[dict]:
-        if count <= 0:
-            return []
         async with self._pool.acquire() as conn:
             async with conn.transaction():
+                # Lock users BEFORE uts advisory lock to match delete_account_atomic global lock order.
+                await self._require_managed_user_active(conn, user_id)
+                if count <= 0:
+                    return []
                 await conn.execute(
                     "SELECT pg_advisory_xact_lock(hashtextextended('uts:' || $1::text, 0))",
                     user_id,
@@ -449,6 +484,7 @@ class AsyncpgLeaseRepository(LeaseRepository):
     ) -> ConfirmOutcome:
         async with self._pool.acquire() as conn:
             async with conn.transaction():
+                await self._require_managed_user_active(conn, user_id)
                 cat_exists = await conn.fetchval(
                     "SELECT EXISTS(SELECT 1 FROM public.training_sets WHERE id = $1)",
                     training_set_id,
@@ -498,6 +534,7 @@ class AsyncpgLeaseRepository(LeaseRepository):
         effective_now = datetime.now(timezone.utc) if now is None else now
         async with self._pool.acquire() as conn:
             async with conn.transaction():
+                await self._require_managed_user_active(conn, user_id)
                 row = await conn.fetchrow(
                     """
                     SELECT ts.file_path,
@@ -602,9 +639,18 @@ class AsyncpgLeaseRepository(LeaseRepository):
             async with conn.transaction():
                 rows = await conn.fetch(
                     """
-                    DELETE FROM public.user_training_sets
-                     WHERE status = 'reserved' AND lease_expires_at < $1
-                    RETURNING training_set_id
+                    WITH victims AS (
+                        SELECT user_id, training_set_id
+                        FROM public.user_training_sets
+                        WHERE status = 'reserved' AND lease_expires_at < $1
+                        ORDER BY user_id, training_set_id
+                        FOR UPDATE SKIP LOCKED
+                    )
+                    DELETE FROM public.user_training_sets uts
+                    USING victims v
+                    WHERE uts.user_id = v.user_id
+                      AND uts.training_set_id = v.training_set_id
+                    RETURNING uts.training_set_id
                     """,
                     effective_now,
                 )

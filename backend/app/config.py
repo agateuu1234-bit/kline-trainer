@@ -27,6 +27,7 @@ VALID_STORAGE_BACKENDS = frozenset({"local", "s3"})
 VALID_SCHEDULER_MODES = frozenset({"full", "reclaim_only"})
 
 TENANT_ID_RE = re.compile(r"\A[A-Za-z0-9._:@-]{1,128}\Z")
+MANAGED_USER_ID_RE = re.compile(r"\Ausr_[0-9a-f]{32}\Z")
 
 MIN_JWT_SECRET_BYTES = 32
 MIN_JWT_LEEWAY_SECONDS = 0
@@ -58,6 +59,13 @@ DEFAULT_RATE_LIMIT_WINDOW_SECONDS = 60
 DEFAULT_RATE_LIMIT_IP_MAX_REQUESTS = 120
 DEFAULT_RATE_LIMIT_USER_MAX_REQUESTS = 60
 DEFAULT_MAX_RATE_LIMIT_BUCKETS = 10000
+DEFAULT_AUTH_ACCESS_TOKEN_TTL_SECONDS = 900
+DEFAULT_AUTH_REFRESH_TOKEN_TTL_SECONDS = 2592000
+DEFAULT_AUTH_DELETE_REAUTH_MAX_AGE_SECONDS = 300
+DEFAULT_AUTH_SCRYPT_MAX_WORKERS = 2
+DEFAULT_AUTH_SCRYPT_MAX_INFLIGHT = 8
+DEFAULT_AUTH_RATE_LIMIT_IP_MAX_REQUESTS = 20
+DEFAULT_AUTH_RATE_LIMIT_EMAIL_MAX_REQUESTS = 10
 
 _TRUE_STRINGS = frozenset({"true", "1", "yes", "on"})
 _FALSE_STRINGS = frozenset({"false", "0", "no", "off"})
@@ -130,6 +138,10 @@ def validate_tenant_id(tenant_id: str, *, field_name: str = "DEFAULT_TENANT_ID")
         raise ConfigError(
             f"{field_name} must match ^[A-Za-z0-9._:@-]{{1,128}}$"
         )
+    if MANAGED_USER_ID_RE.fullmatch(tenant_id):
+        raise ConfigError(
+            f"{field_name} cannot match managed user namespace ^usr_[0-9a-f]{{32}}$"
+        )
     return tenant_id
 
 
@@ -183,6 +195,13 @@ class AppSettings:
     rate_limit_user_max_requests: int = DEFAULT_RATE_LIMIT_USER_MAX_REQUESTS
     max_rate_limit_buckets: int = DEFAULT_MAX_RATE_LIMIT_BUCKETS
     rate_limit_trusted_proxies: tuple[str, ...] = ()
+    auth_access_token_ttl_seconds: int = DEFAULT_AUTH_ACCESS_TOKEN_TTL_SECONDS
+    auth_refresh_token_ttl_seconds: int = DEFAULT_AUTH_REFRESH_TOKEN_TTL_SECONDS
+    auth_delete_reauth_max_age_seconds: int = DEFAULT_AUTH_DELETE_REAUTH_MAX_AGE_SECONDS
+    auth_scrypt_max_workers: int = DEFAULT_AUTH_SCRYPT_MAX_WORKERS
+    auth_scrypt_max_inflight: int = DEFAULT_AUTH_SCRYPT_MAX_INFLIGHT
+    auth_rate_limit_ip_max_requests: int = DEFAULT_AUTH_RATE_LIMIT_IP_MAX_REQUESTS
+    auth_rate_limit_email_max_requests: int = DEFAULT_AUTH_RATE_LIMIT_EMAIL_MAX_REQUESTS
 
     database_url: Optional[str] = None
 
@@ -290,10 +309,27 @@ class AppSettings:
             "rate_limit_ip_max_requests",
             "rate_limit_user_max_requests",
             "max_rate_limit_buckets",
+            "auth_rate_limit_ip_max_requests",
+            "auth_rate_limit_email_max_requests",
         ):
             val = getattr(self, int_name)
             if isinstance(val, bool) or not isinstance(val, int) or val < 1:
                 raise ConfigError(f"{int_name} must be an integer >= 1")
+
+        for bounded_name, low, high in (
+            ("auth_access_token_ttl_seconds", 60, 3600),
+            ("auth_refresh_token_ttl_seconds", 300, 7776000),
+            ("auth_delete_reauth_max_age_seconds", 30, 900),
+            ("auth_scrypt_max_workers", 1, 8),
+            ("auth_scrypt_max_inflight", 1, 64),
+        ):
+            val = getattr(self, bounded_name)
+            if isinstance(val, bool) or not isinstance(val, int) or val < low or val > high:
+                raise ConfigError(f"{bounded_name} must be an integer in [{low}, {high}]")
+        if self.auth_scrypt_max_inflight < self.auth_scrypt_max_workers:
+            raise ConfigError(
+                "auth_scrypt_max_inflight must be >= auth_scrypt_max_workers"
+            )
 
         for proxy in self.rate_limit_trusted_proxies:
             try:
@@ -345,6 +381,13 @@ class AppSettings:
             f"rate_limit_user_max_requests={self.rate_limit_user_max_requests!r}, "
             f"max_rate_limit_buckets={self.max_rate_limit_buckets!r}, "
             f"rate_limit_trusted_proxies={self.rate_limit_trusted_proxies!r}, "
+            f"auth_access_token_ttl_seconds={self.auth_access_token_ttl_seconds!r}, "
+            f"auth_refresh_token_ttl_seconds={self.auth_refresh_token_ttl_seconds!r}, "
+            f"auth_delete_reauth_max_age_seconds={self.auth_delete_reauth_max_age_seconds!r}, "
+            f"auth_scrypt_max_workers={self.auth_scrypt_max_workers!r}, "
+            f"auth_scrypt_max_inflight={self.auth_scrypt_max_inflight!r}, "
+            f"auth_rate_limit_ip_max_requests={self.auth_rate_limit_ip_max_requests!r}, "
+            f"auth_rate_limit_email_max_requests={self.auth_rate_limit_email_max_requests!r}, "
             f"database_url={masked_dsn!r}"
             ")"
         )
@@ -498,6 +541,48 @@ def load_settings_from_env(environ: Optional[Mapping[str, str]] = None) -> AppSe
         min_value=1,
     )
     rate_limit_trusted_proxies = _parse_trusted_proxies(env.get("RATE_LIMIT_TRUSTED_PROXIES"))
+    auth_access_token_ttl_seconds = _parse_int(
+        env.get("AUTH_ACCESS_TOKEN_TTL_SECONDS"),
+        default=DEFAULT_AUTH_ACCESS_TOKEN_TTL_SECONDS,
+        name="AUTH_ACCESS_TOKEN_TTL_SECONDS",
+        min_value=60,
+    )
+    auth_refresh_token_ttl_seconds = _parse_int(
+        env.get("AUTH_REFRESH_TOKEN_TTL_SECONDS"),
+        default=DEFAULT_AUTH_REFRESH_TOKEN_TTL_SECONDS,
+        name="AUTH_REFRESH_TOKEN_TTL_SECONDS",
+        min_value=300,
+    )
+    auth_delete_reauth_max_age_seconds = _parse_int(
+        env.get("AUTH_DELETE_REAUTH_MAX_AGE_SECONDS"),
+        default=DEFAULT_AUTH_DELETE_REAUTH_MAX_AGE_SECONDS,
+        name="AUTH_DELETE_REAUTH_MAX_AGE_SECONDS",
+        min_value=30,
+    )
+    auth_scrypt_max_workers = _parse_int(
+        env.get("AUTH_SCRYPT_MAX_WORKERS"),
+        default=DEFAULT_AUTH_SCRYPT_MAX_WORKERS,
+        name="AUTH_SCRYPT_MAX_WORKERS",
+        min_value=1,
+    )
+    auth_scrypt_max_inflight = _parse_int(
+        env.get("AUTH_SCRYPT_MAX_INFLIGHT"),
+        default=DEFAULT_AUTH_SCRYPT_MAX_INFLIGHT,
+        name="AUTH_SCRYPT_MAX_INFLIGHT",
+        min_value=1,
+    )
+    auth_rate_limit_ip_max_requests = _parse_int(
+        env.get("AUTH_RATE_LIMIT_IP_MAX_REQUESTS"),
+        default=DEFAULT_AUTH_RATE_LIMIT_IP_MAX_REQUESTS,
+        name="AUTH_RATE_LIMIT_IP_MAX_REQUESTS",
+        min_value=1,
+    )
+    auth_rate_limit_email_max_requests = _parse_int(
+        env.get("AUTH_RATE_LIMIT_EMAIL_MAX_REQUESTS"),
+        default=DEFAULT_AUTH_RATE_LIMIT_EMAIL_MAX_REQUESTS,
+        name="AUTH_RATE_LIMIT_EMAIL_MAX_REQUESTS",
+        min_value=1,
+    )
 
     raw_database_url = env.get("DATABASE_URL")
     if raw_database_url is not None and not raw_database_url.strip():
@@ -537,5 +622,12 @@ def load_settings_from_env(environ: Optional[Mapping[str, str]] = None) -> AppSe
         rate_limit_user_max_requests=rate_limit_user_max_requests,
         max_rate_limit_buckets=max_rate_limit_buckets,
         rate_limit_trusted_proxies=rate_limit_trusted_proxies,
+        auth_access_token_ttl_seconds=auth_access_token_ttl_seconds,
+        auth_refresh_token_ttl_seconds=auth_refresh_token_ttl_seconds,
+        auth_delete_reauth_max_age_seconds=auth_delete_reauth_max_age_seconds,
+        auth_scrypt_max_workers=auth_scrypt_max_workers,
+        auth_scrypt_max_inflight=auth_scrypt_max_inflight,
+        auth_rate_limit_ip_max_requests=auth_rate_limit_ip_max_requests,
+        auth_rate_limit_email_max_requests=auth_rate_limit_email_max_requests,
         database_url=database_url,
     )

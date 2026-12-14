@@ -16,6 +16,8 @@ logger = logging.getLogger(__name__)
 
 OVERFLOW_IP_KEY = "__overflow_ip__"
 OVERFLOW_USER_KEY = "__overflow_user__"
+OVERFLOW_AUTH_IP_KEY = "__overflow_auth_ip__"
+OVERFLOW_AUTH_EMAIL_KEY = "__overflow_auth_email__"
 MAX_XFF_HEADER_BYTES = 2048
 MAX_XFF_HOPS = 32
 EXEMPT_PROBE_PATHS = frozenset({"/health", "/healthz", "/readyz"})
@@ -52,17 +54,28 @@ class BoundedSlidingWindowRateLimiter:
         window_seconds: int = 60,
         ip_max_requests: int = 120,
         user_max_requests: int = 60,
+        auth_ip_max_requests: int = 20,
+        auth_email_max_requests: int = 10,
         max_buckets: int = 10000,
         trusted_proxies: Iterable[str] = (),
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
-        if window_seconds < 1 or ip_max_requests < 1 or user_max_requests < 1 or max_buckets < 1:
+        if (
+            window_seconds < 1
+            or ip_max_requests < 1
+            or user_max_requests < 1
+            or auth_ip_max_requests < 1
+            or auth_email_max_requests < 1
+            or max_buckets < 1
+        ):
             raise ValueError("Rate limiter parameters must all be integers >= 1")
 
         self.enabled = bool(enabled)
         self.window_seconds = int(window_seconds)
         self.ip_max_requests = int(ip_max_requests)
         self.user_max_requests = int(user_max_requests)
+        self.auth_ip_max_requests = int(auth_ip_max_requests)
+        self.auth_email_max_requests = int(auth_email_max_requests)
         self.max_buckets = int(max_buckets)
         self._trusted_networks: tuple[_IPNetwork, ...] = tuple(
             ipaddress.ip_network(entry.strip(), strict=False)
@@ -74,8 +87,12 @@ class BoundedSlidingWindowRateLimiter:
         self._lock = threading.Lock()
         self._ip_buckets: OrderedDict[str, deque[float]] = OrderedDict()
         self._user_buckets: OrderedDict[str, deque[float]] = OrderedDict()
+        self._auth_ip_buckets: OrderedDict[str, deque[float]] = OrderedDict()
+        self._auth_email_buckets: OrderedDict[str, deque[float]] = OrderedDict()
         self._overflow_ip_bucket: deque[float] = deque()
         self._overflow_user_bucket: deque[float] = deque()
+        self._overflow_auth_ip_bucket: deque[float] = deque()
+        self._overflow_auth_email_bucket: deque[float] = deque()
 
     def _is_trusted_ip(self, addr: _IPAddress) -> bool:
         return any(addr in net for net in self._trusted_networks)
@@ -255,4 +272,60 @@ class BoundedSlidingWindowRateLimiter:
             dimension=user_res.dimension,
             ip_key=ip_res.ip_key,
             user_key=user_res.user_key,
+        )
+
+    def check_auth_ip(
+        self,
+        *,
+        peer_ip: Optional[str],
+        x_forwarded_for: Optional[str] = None,
+        now: Optional[float] = None,
+    ) -> RateLimitDecision:
+        if not self.enabled:
+            return RateLimitDecision(allowed=True, retry_after=0)
+        ts = self._clock() if now is None else now
+        ip_key = self.resolve_client_ip(peer_ip, x_forwarded_for)
+        allowed, retry_after, effective_key = self._consume_bucket(
+            self._auth_ip_buckets,
+            self._overflow_auth_ip_bucket,
+            OVERFLOW_AUTH_IP_KEY,
+            ip_key,
+            self.auth_ip_max_requests,
+            ts,
+        )
+        return RateLimitDecision(
+            allowed=allowed,
+            retry_after=retry_after,
+            dimension=None if allowed else "auth_ip",
+            ip_key=effective_key,
+        )
+
+    def check_auth_email(
+        self,
+        *,
+        peer_ip: Optional[str],
+        email: str,
+        x_forwarded_for: Optional[str] = None,
+        now: Optional[float] = None,
+    ) -> RateLimitDecision:
+        if not self.enabled:
+            return RateLimitDecision(allowed=True, retry_after=0)
+        ts = self._clock() if now is None else now
+        ip_key = self.resolve_client_ip(peer_ip, x_forwarded_for)
+        normalized_email = email.strip().lower()
+        composite_key = f"{ip_key}\x00{normalized_email}"
+        allowed, retry_after, effective_key = self._consume_bucket(
+            self._auth_email_buckets,
+            self._overflow_auth_email_bucket,
+            OVERFLOW_AUTH_EMAIL_KEY,
+            composite_key,
+            self.auth_email_max_requests,
+            ts,
+        )
+        return RateLimitDecision(
+            allowed=allowed,
+            retry_after=retry_after,
+            dimension=None if allowed else "auth_email",
+            ip_key=ip_key,
+            user_key=effective_key,
         )

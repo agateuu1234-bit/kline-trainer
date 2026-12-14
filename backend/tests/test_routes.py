@@ -500,3 +500,32 @@ def test_health_still_ok():
     # "repository": "inmemory" 断的是那个没被动过的模块全局，不是这里注入的那个 repo。
     # （不是恒真断言：把 current_repository_kind() 变异成返回 "asyncpg" 这条会红。）
     assert client.get("/health").json() == {"status": "ok", "repository": "inmemory"}
+
+
+def test_confirm_db_unavailable_maps_to_503_without_500() -> None:
+    from app.lease_repo import LeaseRepository
+
+    class _FailingRepo(LeaseRepository):
+        async def reserve_meta(self, *args, **kwargs):
+            raise ConnectionError("db unavailable")
+
+        async def confirm(self, *args, **kwargs):
+            raise ConnectionError("db unavailable")
+
+        async def authorize_download(self, *args, **kwargs):
+            raise ConnectionError("db unavailable")
+
+        async def get_file_path(self, id: int):
+            raise ConnectionError("db unavailable")
+
+    client, _ = _client([])
+    app.dependency_overrides[routes.get_repository] = lambda: _FailingRepo()
+    try:
+        r = client.post(
+            "/training-set/101/confirm",
+            params={"lease_id": "11111111-1111-4111-8111-111111111111"},
+        )
+        assert r.status_code == 503
+        assert r.json() == {"error": "service_unavailable"}
+    finally:
+        app.dependency_overrides.clear()

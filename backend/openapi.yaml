@@ -1,12 +1,14 @@
 openapi: 3.0.3
 info:
   title: Kline Trainer API
-  version: "1.5"
+  version: "1.6"
   description: >
-    Kline Trainer 后端 REST API（OpenAPI v1.5 多租户云就绪契约）。
-    详见 docs/superpowers/specs/2026-12-12-p0-2-backend-cloud-ready-infra-design.md。
+    Kline Trainer 后端 REST API（OpenAPI v1.6 纯后端账号核心与多租户云就绪契约）。
+    详见 docs/superpowers/specs/2026-12-14-wp-b1-auth-core-design.md。
 
-    主流程采用 Bearer JWT 认证、`POST /training-sets/meta` 批量预占、
+    账号认证流程支持 `/auth/{register,login,refresh,logout,me,account}`（HS256 Bearer Access Token、
+    Refresh Token 家族轮换与复用吊销、bodyless 原子删号）。
+    主业务流程采用 Bearer JWT 认证、`POST /training-sets/meta` 批量预占、
     `GET /training-set/{id}/download` 强制 `lease_id` 归属校验（支持 Local 流式/JSON 与 S3 307/JSON）、
     以及 `POST /training-set/{id}/confirm` 幂等确认。
     过渡期兼容开关仅限于显式确认的 `AUTH_MODE=legacy_compat` 内网 NAS 部署。
@@ -23,6 +25,366 @@ servers:
         default: "8000"
 
 paths:
+  /auth/register:
+    post:
+      summary: 注册邮箱密码账号并签发初始会话（{user, tokens}）
+      operationId: authRegister
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RegisterRequest'
+      responses:
+        '201':
+          description: 注册成功
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+            Pragma:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthSessionResponse'
+        '409':
+          description: 邮箱已被注册
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '413':
+          description: 请求体超过 64 KiB 上限
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: 请求体校验失败
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: 触发限流
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: scrypt 准入池饱和、未配置签名密钥或数据库不可用
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /auth/login:
+    post:
+      summary: 邮箱密码登录并签发会话（{user, tokens}）
+      operationId: authLogin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+      responses:
+        '200':
+          description: 登录成功
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+            Pragma:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthSessionResponse'
+        '401':
+          description: 邮箱或密码错误、账号已禁用
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '413':
+          description: 请求体超过 64 KiB 上限
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: 请求体校验失败
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: 触发限流
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: scrypt 准入池饱和、未配置签名密钥或数据库不可用
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /auth/refresh:
+    post:
+      summary: 单次使用 Refresh Token 轮换（复用即吊销整族）
+      operationId: authRefresh
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RefreshRequest'
+      responses:
+        '200':
+          description: 轮换成功
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+            Pragma:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthSessionResponse'
+        '401':
+          description: Refresh Token 无效、已过期、已复用或用户不可用
+          headers:
+            WWW-Authenticate:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '413':
+          description: 请求体超过 64 KiB 上限
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: 请求体校验失败
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: 触发限流
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: 未配置签名密钥或数据库不可用
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /auth/logout:
+    post:
+      summary: 幂等吊销 Refresh Token 所属会话家族
+      operationId: authLogout
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LogoutRequest'
+      responses:
+        '204':
+          description: 注销成功（幂等）
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+            Pragma:
+              schema:
+                type: string
+        '413':
+          description: 请求体超过 64 KiB 上限
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: 请求体校验失败
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: 触发限流
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: 数据库不可用
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /auth/me:
+    get:
+      summary: 获取当前受管登录用户信息
+      operationId: authMe
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: 返回当前激活账号信息
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+            Pragma:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserMeResponse'
+        '401':
+          description: 未认证、非受管用户或账号已删/禁用
+          headers:
+            WWW-Authenticate:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '413':
+          description: 请求体超过 64 KiB 上限
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: 触发限流
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: 数据库不可用
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /auth/account:
+    delete:
+      summary: 本地原子删除账号（bodyless + 最近登录时效校验）
+      operationId: authDeleteAccount
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: header
+          name: X-Confirm-Account-Deletion
+          required: true
+          schema:
+            type: string
+            enum: [DELETE]
+          description: 必须显式传值 DELETE 完成二次确认
+      responses:
+        '204':
+          description: 账号、refresh 家族及该用户租约已原子删除
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+            Pragma:
+              schema:
+                type: string
+        '401':
+          description: 未认证、JWT 无效或账号已不存在/禁用
+          headers:
+            WWW-Authenticate:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: auth_time 超出最近再认证窗口（须重新登录）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '413':
+          description: 请求体超过 64 KiB 上限
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: 缺少或非法的 X-Confirm-Account-Deletion 头
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: 触发限流
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: 数据库不可用
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
   /training-sets/meta:
     post:
       summary: 批量预占 N 个 training set（主抽题接口）
@@ -74,6 +436,12 @@ paths:
             Retry-After:
               schema:
                 type: integer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: 数据库暂不可用
           content:
             application/json:
               schema:
@@ -142,6 +510,12 @@ paths:
             Retry-After:
               schema:
                 type: integer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: 数据库暂不可用
           content:
             application/json:
               schema:
@@ -275,7 +649,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          description: S3 预签名生成异常
+          description: S3 预签名生成异常或数据库暂不可用
           content:
             application/json:
               schema:
@@ -349,6 +723,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: 数据库暂不可用
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
 
   /health:
     get:
@@ -390,7 +770,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ReadinessResponse'
         '503':
-          description: 数据库探针超时/失败、未完成 0007 迁移或本地存储目录不可用
+          description: 数据库探针超时/失败、未完成 0007/0008 迁移或本地存储目录不可用
           content:
             application/json:
               schema:
@@ -404,6 +784,123 @@ components:
       bearerFormat: JWT
 
   schemas:
+    RegisterRequest:
+      type: object
+      additionalProperties: false
+      required: [email, password]
+      properties:
+        email:
+          type: string
+          format: email
+          minLength: 3
+          maxLength: 254
+        password:
+          type: string
+          minLength: 8
+          maxLength: 128
+        display_name:
+          type: string
+          nullable: true
+          maxLength: 64
+        device_info:
+          type: string
+          nullable: true
+          maxLength: 256
+
+    LoginRequest:
+      type: object
+      additionalProperties: false
+      required: [email, password]
+      properties:
+        email:
+          type: string
+          format: email
+          minLength: 3
+          maxLength: 254
+        password:
+          type: string
+          minLength: 1
+          maxLength: 128
+        device_info:
+          type: string
+          nullable: true
+          maxLength: 256
+
+    RefreshRequest:
+      type: object
+      additionalProperties: false
+      required: [refresh_token]
+      properties:
+        refresh_token:
+          type: string
+          minLength: 1
+          maxLength: 512
+        device_info:
+          type: string
+          nullable: true
+          maxLength: 256
+
+    LogoutRequest:
+      type: object
+      additionalProperties: false
+      required: [refresh_token]
+      properties:
+        refresh_token:
+          type: string
+          minLength: 1
+          maxLength: 512
+
+    UserProfile:
+      type: object
+      required: [user_id, email, display_name, status, created_at]
+      properties:
+        user_id:
+          type: string
+          pattern: '^usr_[0-9a-f]{32}$'
+        email:
+          type: string
+          format: email
+        display_name:
+          type: string
+          nullable: true
+        status:
+          type: string
+          enum: [active, disabled]
+        created_at:
+          type: string
+          format: date-time
+
+    TokenPair:
+      type: object
+      required: [access_token, refresh_token, token_type, expires_in]
+      properties:
+        access_token:
+          type: string
+        refresh_token:
+          type: string
+        token_type:
+          type: string
+          enum: [bearer]
+        expires_in:
+          type: integer
+          minimum: 1
+
+    AuthSessionResponse:
+      type: object
+      required: [user, tokens]
+      properties:
+        user:
+          $ref: '#/components/schemas/UserProfile'
+        tokens:
+          $ref: '#/components/schemas/TokenPair'
+
+    UserMeResponse:
+      type: object
+      required: [user]
+      properties:
+        user:
+          $ref: '#/components/schemas/UserProfile'
+
     LeaseResponse:
       type: object
       required: [lease_id, expires_at, sets]
@@ -498,3 +995,8 @@ components:
             - rate_limited
             - method_not_allowed
             - internal_error
+            - email_already_registered
+            - invalid_credentials
+            - reauth_required
+            - payload_too_large
+            - service_unavailable

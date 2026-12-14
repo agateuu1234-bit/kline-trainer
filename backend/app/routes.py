@@ -13,10 +13,10 @@ from uuid import UUID, uuid4
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse
 
-from app.auth import AuthError, TenantIdentity, resolve_tenant_identity
+from app.auth import AuthError, TenantIdentity, is_managed_user_id, resolve_tenant_identity
 from app.config import AppSettings, ConfigError, load_settings_from_env
 from app.lease_logic import LEASE_TTL, ConfirmOutcome, DownloadOutcome, format_expires_at
-from app.lease_repo import AsyncpgLeaseRepository, LeaseRepository
+from app.lease_repo import AsyncpgLeaseRepository, LeaseRepository, ManagedUserInactiveError
 from app.storage import (
     LocalStorageProvider, PresignedUrlTarget, S3CompatibleStorageProvider,
     StorageError, StorageLeaseExpiredError, StorageProvider,
@@ -178,12 +178,37 @@ def _authorize_tenant(
     return tenant
 
 
-def require_tenant(
+async def _ensure_managed_tenant_live(
+    request: Request,
+    tenant: TenantIdentity,
+    repo: LeaseRepository,
+) -> None:
+    if tenant.is_anonymous_compat or not is_managed_user_id(tenant.user_id):
+        return
+    from app.auth_routes import is_db_unavailable_error, resolve_auth_repo_for_request
+
+    auth_repo = resolve_auth_repo_for_request(request, repo)
+    if auth_repo is None:
+        raise AuthError("auth_user_inactive")
+    try:
+        user = await auth_repo.get_user_by_id(tenant.user_id)
+    except Exception as exc:
+        if is_db_unavailable_error(exc):
+            raise HTTPException(status_code=503, detail="service_unavailable") from None
+        raise
+    if user is None or user.status != "active":
+        raise AuthError("auth_user_inactive")
+
+
+async def require_tenant(
     request: Request,
     settings: AppSettings = Depends(get_settings),
     limiter: Optional[Any] = Depends(get_rate_limiter),
+    repo: LeaseRepository = Depends(get_repository),
 ) -> TenantIdentity:
-    return _authorize_tenant(request, settings, limiter)
+    tenant = _authorize_tenant(request, settings, limiter)
+    await _ensure_managed_tenant_live(request, tenant, repo)
+    return tenant
 
 
 def require_tenant_ctx(
@@ -209,12 +234,21 @@ def _parse_bounded_count(raw: Optional[str]) -> Optional[int]:
 
 
 async def _reserve_meta_impl(count: int, repo: LeaseRepository, tenant: TenantIdentity) -> dict:
+    from app.auth_routes import is_db_unavailable_error
+
     now = datetime.now(timezone.utc)
     lease_id = uuid4()
     expires_at = now + LEASE_TTL
-    sets = await repo.reserve_meta(
-        count=count, lease_id=lease_id, expires_at=expires_at, now=now, user_id=tenant.user_id
-    )
+    try:
+        sets = await repo.reserve_meta(
+            count=count, lease_id=lease_id, expires_at=expires_at, now=now, user_id=tenant.user_id
+        )
+    except ManagedUserInactiveError:
+        raise AuthError("auth_user_inactive") from None
+    except Exception as exc:
+        if is_db_unavailable_error(exc):
+            raise HTTPException(status_code=503, detail="service_unavailable") from None
+        raise
     return {"lease_id": str(lease_id), "expires_at": format_expires_at(expires_at), "sets": sets}
 
 
@@ -247,6 +281,7 @@ async def reserve_training_sets_legacy_get(
         )
 
     tenant = _authorize_tenant(request, settings, limiter)
+    await _ensure_managed_tenant_live(request, tenant, repo)
     parsed_count = _parse_bounded_count(count)
     if parsed_count is None:
         return JSONResponse(status_code=422, content={"error": "validation_error"})
@@ -360,11 +395,20 @@ async def download_training_set(
     if lease_id is None and not allow_leaseless:
         return JSONResponse(status_code=422, content={"error": "validation_error"})
 
+    from app.auth_routes import is_db_unavailable_error
+
     now = _utc_now()
-    authz = await repo.authorize_download(
-        id, lease_id=lease_id, user_id=tenant.user_id, allow_leaseless=allow_leaseless,
-        default_tenant_id=settings.default_tenant_id, now=now,
-    )
+    try:
+        authz = await repo.authorize_download(
+            id, lease_id=lease_id, user_id=tenant.user_id, allow_leaseless=allow_leaseless,
+            default_tenant_id=settings.default_tenant_id, now=now,
+        )
+    except ManagedUserInactiveError:
+        raise AuthError("auth_user_inactive") from None
+    except Exception as exc:
+        if is_db_unavailable_error(exc):
+            return JSONResponse(status_code=503, content={"error": "service_unavailable"})
+        raise
     if authz.outcome is DownloadOutcome.NOT_FOUND:
         return JSONResponse(status_code=404, content={"error": "not_found"})
     if authz.outcome is DownloadOutcome.LEASE_INVALID or authz.file_path is None:
@@ -398,8 +442,17 @@ async def confirm_training_set(
     """按 tenant.user_id 确认下载完成 → sent；幂等返回 200；越权/过期 409；未知 id 404。"""
     if lease_id is None:
         return JSONResponse(status_code=422, content={"error": "validation_error"})
+    from app.auth_routes import is_db_unavailable_error
+
     now = datetime.now(timezone.utc)
-    outcome = await repo.confirm(id, lease_id, now, user_id=tenant.user_id)
+    try:
+        outcome = await repo.confirm(id, lease_id, now, user_id=tenant.user_id)
+    except ManagedUserInactiveError:
+        raise AuthError("auth_user_inactive") from None
+    except Exception as exc:
+        if is_db_unavailable_error(exc):
+            return JSONResponse(status_code=503, content={"error": "service_unavailable"})
+        raise
     if outcome in (ConfirmOutcome.COMMIT_SENT, ConfirmOutcome.IDEMPOTENT_OK):
         return {"ok": True}
     if outcome is ConfirmOutcome.NOT_FOUND:
@@ -412,7 +465,11 @@ async def _probe_conn(conn) -> tuple[bool, str]:
     if one != 1:
         return False, "db_select_failed"
     schema_ok = await conn.fetchval(
-        "SELECT to_regclass('public.user_training_sets') IS NOT NULL"
+        """
+        SELECT to_regclass('public.user_training_sets') IS NOT NULL
+           AND to_regclass('public.users') IS NOT NULL
+           AND to_regclass('public.refresh_tokens') IS NOT NULL
+        """
     )
     if not schema_ok:
         return False, "schema_not_ready"

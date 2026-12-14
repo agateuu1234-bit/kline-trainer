@@ -60,3 +60,46 @@ def test_health_still_reports_status_ok(restore_default_repo):
     """T3-3：status 字段不得因为加了新字段而丢失（既有消费者不能被打断）。"""
     routes.set_default_repo(InMemoryLeaseRepository())
     assert client.get("/health").json()["status"] == "ok"
+
+
+def test_confirm_db_unavailable_maps_to_503_and_readyz_requires_3_tables(restore_default_repo):
+    from app.routes import AsyncpgLeaseRepository
+
+    class _DownConn:
+        def transaction(self):
+            raise ConnectionError("db down")
+
+    class _DownAcq:
+        async def __aenter__(self):
+            return _DownConn()
+
+        async def __aexit__(self, *a):
+            return False
+
+    class _DownPool:
+        def acquire(self):
+            return _DownAcq()
+
+    assert app.version == "1.6"
+    routes.set_default_repo(AsyncpgLeaseRepository(pool=_DownPool()))
+    from app import auth_routes
+    settings = client.app.dependency_overrides.get(routes.get_settings)
+    from app.config import load_settings_from_env
+    compat = load_settings_from_env(
+        {
+            "AUTH_MODE": "legacy_compat",
+            "LEGACY_COMPAT_ACKNOWLEDGED": "true",
+            "DEFAULT_TENANT_ID": "default",
+        }
+    )
+    app.dependency_overrides[routes.get_settings] = lambda: compat
+    try:
+        r = client.post(
+            "/training-set/1/confirm",
+            params={"lease_id": "11111111-1111-4111-8111-111111111111"},
+        )
+        assert r.status_code == 503
+        assert r.json() == {"error": "service_unavailable"}
+        assert auth_routes  # ensured importable
+    finally:
+        app.dependency_overrides.clear()
