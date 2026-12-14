@@ -1288,6 +1288,52 @@ def _run_raw_tls_outbox_sequence(
             True,
             id="obs_fold_response_header",
         ),
+        pytest.param(
+            b"HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\n\r\n",
+            True,
+            id="reject_101_switching_protocols",
+        ),
+        pytest.param(
+            b"HTTP/1.1 100 Continue\r\n",
+            True,
+            id="truncated_100_continue_headers_eof",
+        ),
+        pytest.param(
+            (b"HTTP/1.1 100 Continue\r\n\r\n" * 5)
+            + b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            True,
+            id="too_many_1xx_informational_responses",
+        ),
+        pytest.param(
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+            b"4;bad ext\r\ntest\r\n0\r\n\r\n",
+            True,
+            id="malformed_chunk_ext_space_in_name",
+        ),
+        pytest.param(
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+            b"4;\r\ntest\r\n0\r\n\r\n",
+            True,
+            id="malformed_chunk_ext_empty_after_semicolon",
+        ),
+        pytest.param(
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+            b'4;k="unterminated\r\ntest\r\n0\r\n\r\n',
+            True,
+            id="malformed_chunk_ext_unterminated_quote",
+        ),
+        pytest.param(
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+            b"4;k=\r\ntest\r\n0\r\n\r\n",
+            True,
+            id="malformed_chunk_ext_missing_value",
+        ),
+        pytest.param(
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+            b"4 trailing\r\ntest\r\n0\r\n\r\n",
+            True,
+            id="malformed_chunk_size_trailing_garbage",
+        ),
     ],
 )
 def test_truncated_and_invalid_framing_responses_stay_pending_retry_with_ciphertext(
@@ -1329,8 +1375,24 @@ def test_valid_204_and_complete_chunked_200_with_trailer_confirm_succeeded(
                 b"4\r\ntest\r\n0\r\nX-Trailer: ok\r\n\r\n",
                 True,
             ),
+            lambda _p: (
+                b"HTTP/1.1 100 Continue\r\n\r\n"
+                b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n",
+                True,
+            ),
+            lambda _p: (
+                b"HTTP/1.1 103 Early Hints\r\nLink: </x>; rel=preload\r\n\r\n"
+                b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+                b'4;foo=bar;baz="a\\"b"\r\ntest\r\n0;fin\r\n\r\n',
+                True,
+            ),
         ],
-        tokens=["rt-valid-204", "rt-valid-chunked-200"],
+        tokens=[
+            "rt-valid-204",
+            "rt-valid-chunked-200",
+            "rt-100-then-204",
+            "rt-103-then-chunk-ext-200",
+        ],
     )
     by_client = {rows[r.outbox_id].apple_client_id: (r, rows[r.outbox_id]) for r in results}
     assert by_client["com.kline.app.0"][0].final_status == "succeeded"
@@ -1339,6 +1401,12 @@ def test_valid_204_and_complete_chunked_200_with_trailer_confirm_succeeded(
     assert by_client["com.kline.app.1"][0].final_status == "succeeded"
     assert by_client["com.kline.app.1"][1].last_http_status == 200
     assert by_client["com.kline.app.1"][1].token_ciphertext is None
+    assert by_client["com.kline.app.2"][0].final_status == "succeeded"
+    assert by_client["com.kline.app.2"][1].last_http_status == 204
+    assert by_client["com.kline.app.2"][1].token_ciphertext is None
+    assert by_client["com.kline.app.3"][0].final_status == "succeeded"
+    assert by_client["com.kline.app.3"][1].last_http_status == 200
+    assert by_client["com.kline.app.3"][1].token_ciphertext is None
 
 
 def test_redirect_boundary_and_unhandled_3xx_dead_letter_without_stopping_worker(
@@ -1513,3 +1581,32 @@ def test_oversized_retry_after_and_whitespace_location_preserve_batch_siblings(
     assert by_client["com.kline.app.1"][1].next_retry_at == (
         datetime(2026, 12, 14, 16, 5, 0, tzinfo=timezone.utc) + timedelta(seconds=45)
     )
+
+
+def test_jwks_oversized_int_and_deep_nesting_raise_upstream_unavailable(
+    tmp_path: Path,
+) -> None:
+    from app.apple_auth import (
+        AppleJwksCache,
+        AppleUpstreamUnavailableError,
+        SingleOriginHttpsClient,
+    )
+
+    tls = _build_local_tls(tmp_path)
+    client = SingleOriginHttpsClient(
+        allowed_origin="https://apple.local:8443",
+        timeout_seconds=1.0,
+        max_inflight=1,
+        ssl_context=tls.client_ssl_context,
+    )
+    cache = AppleJwksCache(
+        client=client,
+        jwks_url="https://apple.local:8443/auth/keys",
+        cache_ttl_seconds=60,
+    )
+    oversized_int_json = b'{"keys":[],"extra":' + (b"9" * 4500) + b"}"
+    deep_nest_json = (b"[" * 2000) + (b"]" * 2000)
+    with pytest.raises(AppleUpstreamUnavailableError):
+        cache._parse_jwks_payload(oversized_int_json)
+    with pytest.raises(AppleUpstreamUnavailableError):
+        cache._parse_jwks_payload(deep_nest_json)

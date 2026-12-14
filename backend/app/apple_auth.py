@@ -48,8 +48,13 @@ _MAX_TRAILER_LINES = 64
 _MAX_HEADER_LINE_BYTES = 8192
 _MAX_HEADER_COUNT = 100
 _MAX_HEADER_TOTAL_BYTES = 64 * 1024
+_MAX_INTERIM_RESPONSES = 4
 _HTTP_HEADER_NAME_RE = re.compile(rb"\A[!#$%&'*+\-.^_`|~0-9A-Za-z]+\Z")
 _HTTP_STATUS_LINE_RE = re.compile(r"\AHTTP/1\.[01] ([0-9]{3})(?: [^\r\n]*)?\Z")
+_HTTP_HEXDIG_BYTES = frozenset(b"0123456789abcdefABCDEF")
+_HTTP_TCHAR_BYTES = frozenset(
+    b"!#$%&'*+-.^_`|~0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+)
 
 
 class AppleAuthError(Exception):
@@ -719,7 +724,7 @@ class AppleJwksCache:
     def _parse_jwks_payload(self, body: bytes) -> dict[str, Any]:
         try:
             doc = json.loads(body.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        except (UnicodeDecodeError, ValueError, RecursionError) as exc:
             raise AppleUpstreamUnavailableError("Invalid Apple JWKS JSON payload") from exc
         raw_keys = doc.get("keys") if isinstance(doc, dict) else None
         if not isinstance(raw_keys, list):
@@ -836,54 +841,68 @@ def _read_http_response_strict(
     abort_event: threading.Event,
     max_bytes: int,
 ) -> HttpResponse:
-    """Strictly parse HTTP/1.x status line, CRLF-terminated headers, and bounded body framing."""
-    _apply_http_deadline(
-        sock=sock,
-        deadline=deadline,
-        abort_event=abort_event,
-        phase="waiting for Apple HTTP status line",
-    )
-    status_line = fp.readline(_MAX_HEADER_LINE_BYTES + 1)
-    if (
-        not status_line
-        or len(status_line) > _MAX_HEADER_LINE_BYTES
-        or not status_line.endswith(b"\r\n")
-    ):
-        raise AppleTransportError("Incomplete or malformed HTTP status line")
-    status_text = status_line[:-2].decode("latin-1")
-    match = _HTTP_STATUS_LINE_RE.match(status_text)
-    if match is None:
-        raise AppleTransportError(f"Malformed HTTP status line: {status_text!r}")
-    status = int(match.group(1), 10)
-    if not (200 <= status <= 599):
-        raise AppleTransportError(f"Unsupported HTTP status code: {status}")
-
-    headers: dict[str, str] = {}
+    """Strictly parse HTTP/1.x informational blocks, status line, CRLF headers, and body framing."""
     total_header_bytes = 0
-    terminated = False
-    for _ in range(_MAX_HEADER_COUNT + 1):
+    status = 0
+    headers: dict[str, str] = {}
+    final_received = False
+
+    for _ in range(_MAX_INTERIM_RESPONSES + 1):
         _apply_http_deadline(
             sock=sock,
             deadline=deadline,
             abort_event=abort_event,
-            phase="waiting for Apple HTTP headers",
+            phase="waiting for Apple HTTP status line",
         )
-        line = fp.readline(_MAX_HEADER_LINE_BYTES + 1)
-        if not line or len(line) > _MAX_HEADER_LINE_BYTES or not line.endswith(b"\r\n"):
-            raise AppleTransportError("Incomplete or malformed HTTP response headers")
-        total_header_bytes += len(line)
-        if total_header_bytes > _MAX_HEADER_TOTAL_BYTES:
-            raise AppleTransportError("HTTP response headers exceeded size cap")
-        if line == b"\r\n":
-            terminated = True
-            break
-        key, val = _parse_http_header_line(line)
-        if key in headers:
-            headers[key] = f"{headers[key]}, {val}"
-        else:
-            headers[key] = val
-    if not terminated:
-        raise AppleTransportError("Too many HTTP response headers")
+        status_line = fp.readline(_MAX_HEADER_LINE_BYTES + 1)
+        if (
+            not status_line
+            or len(status_line) > _MAX_HEADER_LINE_BYTES
+            or not status_line.endswith(b"\r\n")
+        ):
+            raise AppleTransportError("Incomplete or malformed HTTP status line")
+        status_text = status_line[:-2].decode("latin-1")
+        match = _HTTP_STATUS_LINE_RE.match(status_text)
+        if match is None:
+            raise AppleTransportError(f"Malformed HTTP status line: {status_text!r}")
+        status = int(match.group(1), 10)
+        if not (100 <= status <= 599):
+            raise AppleTransportError(f"Unsupported HTTP status code: {status}")
+        if status == 101:
+            raise AppleTransportError("Unsupported HTTP 101 Switching Protocols")
+
+        headers = {}
+        terminated = False
+        for _ in range(_MAX_HEADER_COUNT + 1):
+            _apply_http_deadline(
+                sock=sock,
+                deadline=deadline,
+                abort_event=abort_event,
+                phase="waiting for Apple HTTP headers",
+            )
+            line = fp.readline(_MAX_HEADER_LINE_BYTES + 1)
+            if not line or len(line) > _MAX_HEADER_LINE_BYTES or not line.endswith(b"\r\n"):
+                raise AppleTransportError("Incomplete or malformed HTTP response headers")
+            total_header_bytes += len(line)
+            if total_header_bytes > _MAX_HEADER_TOTAL_BYTES:
+                raise AppleTransportError("HTTP response headers exceeded size cap")
+            if line == b"\r\n":
+                terminated = True
+                break
+            key, val = _parse_http_header_line(line)
+            if key in headers:
+                headers[key] = f"{headers[key]}, {val}"
+            else:
+                headers[key] = val
+        if not terminated:
+            raise AppleTransportError("Too many HTTP response headers")
+        if 100 <= status < 200:
+            continue
+        final_received = True
+        break
+
+    if not final_received:
+        raise AppleTransportError("Too many 1xx informational HTTP responses")
 
     if status in (204, 304):
         if "transfer-encoding" in headers:
@@ -971,6 +990,84 @@ def _sanitize_error_code(raw: str, *, fallback: str) -> str:
     return _valid_ascii_code(raw) or _valid_ascii_code(fallback) or "unknown_error"
 
 
+def _parse_chunk_size_line(raw_line: bytes) -> int:
+    """Strictly parse RFC 9112 §7.1.1 chunk-size and chunk-ext syntax."""
+    body = raw_line[:-2]
+    if b"\r" in body or b"\n" in body:
+        raise AppleTransportError("Bare CR/LF inside chunk size line")
+    n = len(body)
+    i = 0
+    while i < n and body[i] in _HTTP_HEXDIG_BYTES:
+        i += 1
+    if i == 0:
+        raise AppleTransportError("Invalid chunk size syntax")
+    size_bytes = body[:i]
+    while i < n:
+        while i < n and body[i] in (0x20, 0x09):
+            i += 1
+        if i >= n:
+            raise AppleTransportError("Invalid trailing whitespace in chunk size line")
+        if body[i] != 0x3B:  # ';'
+            raise AppleTransportError("Invalid chunk extension syntax")
+        i += 1
+        while i < n and body[i] in (0x20, 0x09):
+            i += 1
+        name_start = i
+        while i < n and body[i] in _HTTP_TCHAR_BYTES:
+            i += 1
+        if i == name_start:
+            raise AppleTransportError("Invalid chunk extension name")
+        while i < n and body[i] in (0x20, 0x09):
+            i += 1
+        if i < n and body[i] == 0x3D:  # '='
+            i += 1
+            while i < n and body[i] in (0x20, 0x09):
+                i += 1
+            if i >= n:
+                raise AppleTransportError("Missing chunk extension value")
+            if body[i] == 0x22:  # '"'
+                i += 1
+                closed = False
+                while i < n:
+                    b = body[i]
+                    if b == 0x22:
+                        i += 1
+                        closed = True
+                        break
+                    if b == 0x5C:  # '\\'
+                        i += 1
+                        if i >= n:
+                            raise AppleTransportError("Unterminated escape in chunk extension")
+                        esc = body[i]
+                        if not (esc in (0x09, 0x20) or 0x21 <= esc <= 0x7E or esc >= 0x80):
+                            raise AppleTransportError("Invalid quoted-pair in chunk extension")
+                        i += 1
+                        continue
+                    if (
+                        b == 0x09
+                        or b == 0x20
+                        or b == 0x21
+                        or (0x23 <= b <= 0x5B)
+                        or (0x5D <= b <= 0x7E)
+                        or b >= 0x80
+                    ):
+                        i += 1
+                        continue
+                    raise AppleTransportError("Invalid character in quoted chunk extension value")
+                if not closed:
+                    raise AppleTransportError("Unterminated quoted chunk extension value")
+            else:
+                val_start = i
+                while i < n and body[i] in _HTTP_TCHAR_BYTES:
+                    i += 1
+                if i == val_start:
+                    raise AppleTransportError("Invalid chunk extension value")
+    norm_hex = size_bytes.lstrip(b"0") or b"0"
+    if len(norm_hex) > 16:
+        raise AppleTransportError("Oversized chunk size")
+    return int(norm_hex, 16)
+
+
 def _read_chunked_body_strict(
     fp: Any,
     *,
@@ -991,13 +1088,7 @@ def _read_chunked_body_strict(
         line = fp.readline(_MAX_CHUNK_LINE_BYTES + 1)
         if not line or len(line) > _MAX_CHUNK_LINE_BYTES or not line.endswith(b"\r\n"):
             raise AppleTransportError("Incomplete or oversized chunk size line")
-        size_token = line[:-2].split(b";", 1)[0].strip(b" \t")
-        if not size_token or not all(b in b"0123456789abcdefABCDEF" for b in size_token):
-            raise AppleTransportError("Invalid chunk size syntax")
-        norm_hex = size_token.lstrip(b"0") or b"0"
-        if len(norm_hex) > 16:
-            raise AppleTransportError("Oversized chunk size")
-        chunk_size = int(norm_hex, 16)
+        chunk_size = _parse_chunk_size_line(line)
         if chunk_size == 0:
             for _ in range(_MAX_TRAILER_LINES + 1):
                 _apply_http_deadline(
@@ -1312,7 +1403,7 @@ class AppleAuthService:
 
         try:
             doc = json.loads(resp.body.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        except (UnicodeDecodeError, ValueError, RecursionError) as exc:
             raise AppleUpstreamUnavailableError("Invalid JSON from Apple /auth/token") from exc
         if not isinstance(doc, dict):
             raise AppleUpstreamUnavailableError("Unexpected /auth/token response shape")

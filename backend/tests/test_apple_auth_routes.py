@@ -101,6 +101,8 @@ class _MockAppleHttpsServer:
         self.token_handler: Optional[Callable[[dict[str, str]], tuple[int, dict[str, Any]]]] = None
         self.revoke_handler: Optional[Callable[[dict[str, str]], tuple[int, dict[str, Any]]]] = None
         self.jwks_status: int = 200
+        self.jwks_raw_bytes: Optional[bytes] = None
+        self.token_raw_bytes: Optional[bytes] = None
         self.token_calls: list[dict[str, str]] = []
         self.revoke_calls: list[dict[str, str]] = []
         self.jwks_calls: int = 0
@@ -119,17 +121,22 @@ class _MockAppleHttpsServer:
                 parsed = parse_qs(raw, keep_blank_values=True)
                 return {k: v[0] for k, v in parsed.items()}
 
-            def _send_json(self, status: int, body: dict[str, Any]) -> None:
-                raw = json.dumps(body).encode("utf-8")
+            def _send_raw(self, status: int, raw: bytes) -> None:
                 self.send_response(status)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(raw)))
                 self.end_headers()
                 self.wfile.write(raw)
 
+            def _send_json(self, status: int, body: dict[str, Any]) -> None:
+                self._send_raw(status, json.dumps(body).encode("utf-8"))
+
             def do_GET(self) -> None:
                 if self.path == "/auth/keys":
                     outer.jwks_calls += 1
+                    if outer.jwks_raw_bytes is not None:
+                        self._send_raw(outer.jwks_status, outer.jwks_raw_bytes)
+                        return
                     if outer.jwks_status != 200:
                         self._send_json(outer.jwks_status, {"error": "jwks_down"})
                         return
@@ -141,6 +148,9 @@ class _MockAppleHttpsServer:
                 form = self._read_form()
                 if self.path == "/auth/token":
                     outer.token_calls.append(form)
+                    if outer.token_raw_bytes is not None:
+                        self._send_raw(200, outer.token_raw_bytes)
+                        return
                     if outer.token_handler is not None:
                         status, body = outer.token_handler(form)
                         self._send_json(status, body)
@@ -889,5 +899,47 @@ def test_delete_account_status_mapping_worker_fence_win_and_disabled_pause(tmp_p
         dis_body = d_dis.json()
         assert dis_body["revocation_status"] == "pending_retry"
         assert all(row.attempt_count == 0 and row.status == "pending_retry" for row in ar._outbox.values())
+    finally:
+        mock_srv.close()
+
+
+@pytest.mark.parametrize(
+    "raw_payload",
+    [
+        pytest.param(b'{"v":' + (b"9" * 4500) + b"}", id="oversized_json_integer"),
+        pytest.param((b"[" * 2000) + (b"]" * 2000), id="deep_json_recursion"),
+    ],
+)
+def test_apple_auth_route_maps_upstream_json_limit_errors_to_503(
+    tmp_path: Path,
+    raw_payload: bytes,
+) -> None:
+    mock_srv = _MockAppleHttpsServer(tmp_path)
+    try:
+        settings = _settings_for(mock_srv)
+        client, _ar, _ = _wire_route_app(mock_srv, settings)
+
+        # 1. /auth/keys returns HTTP 200 with Python JSON limit payload -> 503 (never 500)
+        mock_srv.jwks_raw_bytes = raw_payload
+        n1 = _issue_challenge(client, "login")
+        it1 = mock_srv.sign_id_token(sub="sub-json-jwks", nonce=n1)
+        r1 = client.post(
+            "/auth/apple",
+            json={"identity_token": it1, "authorization_code": "code-1"},
+        )
+        assert r1.status_code == 503
+        assert r1.json() == {"error": "service_unavailable"}
+
+        # 2. /auth/keys succeeds, /auth/token returns HTTP 200 with Python JSON limit payload -> 503
+        mock_srv.jwks_raw_bytes = None
+        mock_srv.token_raw_bytes = raw_payload
+        n2 = _issue_challenge(client, "login")
+        it2 = mock_srv.sign_id_token(sub="sub-json-tok", nonce=n2)
+        r2 = client.post(
+            "/auth/apple",
+            json={"identity_token": it2, "authorization_code": "code-2"},
+        )
+        assert r2.status_code == 503
+        assert r2.json() == {"error": "service_unavailable"}
     finally:
         mock_srv.close()
