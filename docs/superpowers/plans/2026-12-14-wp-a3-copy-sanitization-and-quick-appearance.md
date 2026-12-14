@@ -74,10 +74,11 @@
 
 *Note on numerical precision & unsigned Settlement P&L:* All numeric formatters keep their exact rounding and decimal digits (`%.2f`, integer commas, etc.), and when `skin == .normal`, `SettlementContent` continues omitting `+/-` signs on P&L.
 
-### 3. Accepted Residuals (Guard-Frozen Alerts & Out-of-Session Surfaces)
-By design, the following two boundaries remain unchanged in `WP-A3` and are explicitly verified/documented:
+### 3. Accepted Residuals (Guard-Frozen Alerts, Indicator Registry & Out-of-Session Surfaces)
+By design, the following boundaries remain unchanged in `WP-A3` and are explicitly verified/documented:
 1. **Guard-Frozen In-Session Alerts (`TrainingView.swift`):** `FinalizeFailureAlertSourceGuardTests` pins verbatim finalize-failure alert copy (`"结算入账失败"`, `"退出本局"`, `"放弃本局"`, `"这一局会丢失"`, `"保存进度失败"`), and the non-`.alert(...)` rule keeps `.alert(...)` confirmation dialogs (`"结束本局训练"`, `"确定要提前结束本局训练并进入结算吗？"`, `"结束复盘"`) untouched so frozen alert source guards and `docs/superpowers/acceptance/2026-09-01-finalize-alert-truthful-exit.md` stay intact. `DisplayTextSanitizerTests` asserts this explicit residual boundary testably remains covered without accidentally altering alert strings.
-2. **Out-of-Session Home / History / Analytics Chrome:** `WP-A3` targets in-session training, review, crosshair, and settlement screens. Non-session Home (`HistoryActionSheet.swift` `"本局盈亏"`) and Analytics pages retain standard copy and are explicitly noted in the PR's Chinese physical-device acceptance checklist.
+2. **In-Session Indicator Quick Sheet & Registry Metadata (`TrainingIndicatorQuickSheet` / `IndicatorRegistry`):** `ChartIndicatorsOverviewContent`, `IndicatorRegistry`, and `IndicatorRegistry+SubCharts` (including `"VOL 成交量"`, `"VR 成交量比率"`, and indicator summaries containing `"资金"` / `"吸筹"` / `"持仓"`) remain outside `WP-A3` wired scope per the strict indicator/chrome boundary and are explicitly disclosed in the PR's Chinese physical-device acceptance checklist.
+3. **Out-of-Session Home / History / Analytics Chrome:** `WP-A3` targets in-session training, review, crosshair, and settlement screens. Non-session Home (`HistoryActionSheet.swift` `"本局盈亏"`) and Analytics pages retain standard copy and are explicitly noted in the PR's Chinese physical-device acceptance checklist.
 
 ### 4. Persistence, Selection Controller & Settings UI (`<= 500` File Lines)
 - **`AppSettings.swift`:** Append `public var copySanitizationMode: CopySanitizationMode` at the end with default `.default` (`.colorsOnly`).
@@ -198,4 +199,18 @@ Unresolved blockers: none
   - Verified all Round 2 closures against source. 0 Critical, 0 Major, 0 Minor remaining. Ready for implementation.
 
 ## L2 Pre-PR Review Ledger
-*(To be recorded before creating PR.)*
+
+```text
+Review: Pre-PR / feat/wp-a3-copy-sanitization-and-quick-appearance (commit 541d7a46 vs origin/main)
+Tier: L2
+Reviewer requested: omp_review / opencode-go / glm-5.3 / high (read-only: read,grep,glob)
+Runtime observed: opencode-go / glm-5.3, exit=0, stderr=0B, tools=['glob','grep','read']
+Outcome: PASS (with Major scope-documentation closure + Minor hardening note)
+Rounds: 1 / 1 / 6
+Failed invocations: 0
+Unresolved blockers: none
+```
+
+- **Major #1 (Closed by plan §3 amendment + PR disclosure):** Reviewer noted in-session `TrainingIndicatorQuickSheet` (`IndicatorRegistry+SubCharts.swift` `"VOL 成交量"` / `"VR 成交量比率"`, `IndicatorRegistry.swift` summaries) was not yet listed alongside Home/Analytics in plan §3 `Accepted Residuals`. Amended §3 item 2 and added explicit disclosure to the PR Chinese physical-device checklist without touching indicator files outside `WP-A3` scope.
+- **Minor #2 (Documented intentional hardening):** `DisplayTextSanitizer.targetDisplay` adds `!name.isEmpty && !code.isEmpty` guards so pathological empty strings fall back to blind-test label instead of `"（600519）"` on `.normal`; normal non-empty and nil records are 100% verbatim.
+- **Checklist Verification:** Reviewer independently confirmed `.normal` 100% verbatim zero-regression, neutral-terms completeness on all 12 wired surfaces, SQLite/`InMemorySettingsDAO` persistence & rollback, `TrainingAppearanceQuickSheet` drawing-mode auto-hide + modal blocking + zero-disruption guarantees, and zero touches to forbidden files (`backend/**`, `Models.swift`, `CONTRACT_VERSION`, `RenderStateBuilder.swift`, existing tests).
