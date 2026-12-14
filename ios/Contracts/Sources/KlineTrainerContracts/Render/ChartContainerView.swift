@@ -222,6 +222,7 @@ public struct ChartContainerView: UIViewRepresentable {
             view.showsLegacyPeriodBadge = (topBarStyle == .legacyTrailingPeriod)
             view.paneDisplayMode = engine.paneMode
             view.isPanelActive = (engine.activePanel == panel)
+            view.copySanitizationMode = engine.copySanitizationMode
             // RFC-C 跨面板互斥 + RFC-E tap-anywhere 对称退出（纯函数决策，含 standalone 黏滞持久性门控）。
             switch CrosshairTapResolver.resolveSyncExit(incomingOwner: crosshairOwner,
                                                         previousOwner: lastSyncedOwner,
@@ -401,6 +402,7 @@ public struct ChartContainerView: UIViewRepresentable {
             _ = engine.candleGlyphStyle
             _ = engine.subChartBarStyle
             _ = engine.chartSkin
+            _ = engine.copySanitizationMode
             _ = engine.paneMode
             _ = engine.activePanel
             _ = engine.drawingSession.selectedPanel

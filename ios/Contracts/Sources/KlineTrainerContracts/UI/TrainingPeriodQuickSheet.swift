@@ -102,6 +102,10 @@ public struct TrainingPeriodQuickSheet: View {
             .skinTokens.chrome.destructiveActionTint.swiftUIColor.opacity(0.85)
     }
 
+    private var sanitizer: DisplayTextSanitizer {
+        DisplayTextSanitizer(skin: chartSkin, mode: engine.copySanitizationMode)
+    }
+
     public var body: some View {
         NavigationStack {
             Form {
@@ -114,7 +118,7 @@ public struct TrainingPeriodQuickSheet: View {
                 }
                 PeriodSwipeLabSection()
             }
-            .navigationTitle("本局周期设置")
+            .navigationTitle(sanitizer.periodSheetTitle)
             #if canImport(UIKit)
             .environment(\.editMode, .constant(.active))
             .navigationBarTitleDisplayMode(.inline)
@@ -165,7 +169,7 @@ public struct TrainingPeriodQuickSheet: View {
                 applyOrder(moved)
             }
         } header: {
-            Text("已启用周期 · 仅本局生效")
+            Text(sanitizer.periodSheetEnabledHeader)
         }
     }
 

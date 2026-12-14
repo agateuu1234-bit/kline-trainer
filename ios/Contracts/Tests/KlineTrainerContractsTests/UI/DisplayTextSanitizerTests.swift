@@ -1,0 +1,232 @@
+import Foundation
+import Testing
+@testable import KlineTrainerContracts
+
+@Suite("WP-A3 两档文案脱敏词典与边界校验")
+struct DisplayTextSanitizerTests {
+
+    private static let stealthSkins: [AppChartSkin] = [.biReport, .grafana, .inkPaper]
+
+    /// 在非 `.normal` 皮肤 + `.neutralTerms` 下不允许漏出的高频金融/K线词汇。
+    private static let leakedTradingTerms: [String] = [
+        "买入", "卖出", "持仓", "总资金", "收益率", "盈亏", "成交量", "成交额",
+        "涨跌", "全仓", "清仓", "下单价", "现价", "预估", "佣金", "本局", "股", "¥"
+    ]
+
+    private static func allSanitizedOutputs(using s: DisplayTextSanitizer) -> [String] {
+        coreTradingOutputs(using: s) + settlementOutputs(using: s)
+    }
+
+    private static func coreTradingOutputs(using s: DisplayTextSanitizer) -> [String] {
+        [
+            s.targetDisplay(stockName: nil, stockCode: nil),
+            s.topBarTotalCapitalLabel,
+            s.topBarAverageCostLabel,
+            s.topBarCompactCostLabel,
+            s.topBarSharesLabel,
+            s.topBarPositionLabel,
+            s.topBarSessionPnLLabel,
+            s.topBarCompactPnLLabel,
+            s.topBarPeriodAccessibilityLabel,
+            s.topBarEndTrainingAccessibilityLabel,
+            s.topBarEndReviewAccessibilityLabel,
+            s.appearanceButtonAccessibilityLabel,
+            s.topBarPositionText(tier: 3),
+            s.formatCurrencyInt("100,000"),
+            s.formatSignedCurrencyInt(sign: "+", groupedAbsBody: "12,345"),
+            s.buyTitle,
+            s.sellTitle,
+            s.holdTitle,
+            s.observeTitle,
+            s.primaryAdvanceTitle(hasPosition: true),
+            s.primaryAdvanceTitle(hasPosition: false),
+            s.orderPriceLabel("1,683.50"),
+            s.tradeSheetTitle(isBuy: true),
+            s.tradeSheetTitle(isBuy: false),
+            s.portraitCurrentPrice("12.34"),
+            s.compactCurrentPrice("12.34"),
+            s.availableLimitLabel(isBuy: true, groupedShares: "1,200"),
+            s.availableLimitLabel(isBuy: false, groupedShares: "500"),
+            s.estimateLabel("12,340"),
+            s.estimateLabel(nil),
+            s.confirmTradeLabel(isBuy: true, groupedShares: "300"),
+            s.confirmTradeLabel(isBuy: false, groupedShares: "200"),
+            s.stepMinus100AccessibilityLabel,
+            s.stepPlus100AccessibilityLabel,
+            s.tier5Label(isBuy: true),
+            s.tier5Label(isBuy: false),
+            s.sanitizedTradeToast(for: .trade(.insufficientCash)),
+            s.sanitizedTradeToast(for: .trade(.insufficientHolding)),
+            s.sanitizedTradeToast(for: .trade(.invalidShareCount)),
+            s.periodSheetTitle,
+            s.periodSheetEnabledHeader,
+            s.currentSessionOnlyBadge,
+            s.crosshairOpenLabel,
+            s.crosshairHighLabel,
+            s.crosshairLowLabel,
+            s.crosshairCloseLabel,
+            s.crosshairChangeLabel,
+            s.crosshairChangePctLabel,
+            s.crosshairAvgPriceLabel,
+            s.crosshairVolumeLabel,
+            s.crosshairAmountLabel,
+            s.crosshairVolumeValue("12,500"),
+            s.crosshairAmountYuan("8,500"),
+            s.reviewStepButtonTitle,
+            s.reviewJumpToEndButtonTitle,
+            s.settingsPreviewBadgeSummary
+        ]
+    }
+
+    private static func settlementOutputs(using s: DisplayTextSanitizer) -> [String] {
+        [
+            s.settlementHeaderTitle,
+            s.settlementReplayBadgeText,
+            s.settlementBlindRevealBadgeText,
+            s.settlementReplayNoticeText,
+            s.settlementHeroRevealCaption,
+            s.settlementProfitAmountLabel,
+            s.settlementCapitalLabel(isReplay: true),
+            s.settlementCapitalLabel(isReplay: false),
+            s.settlementUnsignedCurrency("142,850.00"),
+            s.settlementReturnRateCardTitle,
+            s.settlementDrawdownCardTitle,
+            s.settlementBuyCountCardTitle,
+            s.settlementSellCountCardTitle,
+            s.settlementBuyCountSubtitle,
+            s.settlementSellCountSubtitle,
+            s.settlementExecutionBasisTitle,
+            s.settlementProgressRowLabel,
+            s.settlementCommissionRowLabel,
+            s.settlementMinCommissionExemptBadge,
+            s.settlementMinCommissionFloorBadge,
+            s.settlementProgressText(finalTick: 120),
+            s.settlementProgressText(finalTick: 0),
+            s.settlementOutcomeLabel(isProfit: true, isFlat: false),
+            s.settlementOutcomeLabel(isProfit: false, isFlat: false),
+            s.settlementOutcomeLabel(isProfit: nil, isFlat: true),
+            s.settlementReturnRateSubtitle(isProfit: true, isFlat: false),
+            s.settlementReturnRateSubtitle(isProfit: false, isFlat: false),
+            s.settlementReturnRateSubtitle(isProfit: nil, isFlat: true)
+        ]
+    }
+
+    @Test("正常皮肤即使选择 neutralTerms 也 100% 返回基线标准文案；非正常皮肤选择 colorsOnly 保持原词")
+    func normalSkinAndColorsOnlyReturnExactBaseline() {
+        let baseline = DisplayTextSanitizer(skin: .normal, mode: .colorsOnly)
+        let normalWithNeutral = DisplayTextSanitizer(skin: .normal, mode: .neutralTerms)
+        #expect(!baseline.usesNeutralTerms)
+        #expect(!normalWithNeutral.usesNeutralTerms)
+        #expect(Self.allSanitizedOutputs(using: normalWithNeutral) == Self.allSanitizedOutputs(using: baseline))
+
+        for skin in Self.stealthSkins {
+            let colorsOnly = DisplayTextSanitizer(skin: skin, mode: .colorsOnly)
+            #expect(!colorsOnly.usesNeutralTerms)
+            #expect(Self.allSanitizedOutputs(using: colorsOnly) == Self.allSanitizedOutputs(using: baseline))
+        }
+
+        // 显式核对关键基线文案逐字一致
+        #expect(baseline.buyTitle == "买入")
+        #expect(baseline.sellTitle == "卖出")
+        #expect(baseline.holdTitle == "持有")
+        #expect(baseline.observeTitle == "观察")
+        #expect(baseline.topBarTotalCapitalLabel == "总资金")
+        #expect(baseline.topBarSessionPnLLabel == "本局盈亏")
+        #expect(baseline.orderPriceLabel("1,683.50") == "下单价 ¥ 1,683.50")
+        #expect(baseline.settlementReplayNoticeText == "再次训练练习不修改首页总资金，也不计入历史战绩统计")
+        #expect(baseline.settlementReturnRateSubtitle(isProfit: true, isFlat: false) == "跑赢本局起始资金")
+        #expect(baseline.settlementUnsignedCurrency("142,850.00") == "¥ 142,850.00")
+    }
+
+    @Test("非正常皮肤开启 neutralTerms 后所有映射字段无漏网股票词且盲测不泄露股名")
+    func neutralTermsEliminatesStockTermsAndPreservesBlindAndNumericPrecision() {
+        for skin in Self.stealthSkins {
+            let sanitizer = DisplayTextSanitizer(skin: skin, mode: .neutralTerms)
+            #expect(sanitizer.usesNeutralTerms)
+
+            let outputs = Self.allSanitizedOutputs(using: sanitizer)
+            for text in outputs {
+                for leaked in Self.leakedTradingTerms {
+                    #expect(!text.contains(leaked), "skin=\(skin.rawValue) 文案「\(text)」意外包含金融词「\(leaked)」")
+                }
+            }
+
+            // 盲测分支不得泄露真实股名；复盘分支保留已知标的展示
+            let blind = sanitizer.targetDisplay(stockName: nil, stockCode: nil)
+            #expect(blind == "样本序列 · 盲测")
+            #expect(sanitizer.targetDisplay(stockName: "贵州茅台", stockCode: "600519") == "贵州茅台（600519）")
+
+            // 数值与小数精度零丢失
+            #expect(sanitizer.formatCurrencyInt("1,234,567") == "1,234,567")
+            #expect(sanitizer.formatSignedCurrencyInt(sign: "+", groupedAbsBody: "9,876") == "+9,876")
+            #expect(sanitizer.formatSignedCurrencyInt(sign: "-", groupedAbsBody: "9,876") == "-9,876")
+            #expect(sanitizer.portraitCurrentPrice("1683.50") == "当前 1683.50")
+            #expect(sanitizer.estimateLabel("12,340") == "估算 12,340")
+            #expect(sanitizer.availableLimitLabel(isBuy: true, groupedShares: "1,200") == "可增配 1,200 份")
+            #expect(sanitizer.availableLimitLabel(isBuy: false, groupedShares: "500") == "可释放 500 份")
+            #expect(sanitizer.confirmTradeLabel(isBuy: true, groupedShares: "300") == "增配 300 份")
+            #expect(sanitizer.confirmTradeLabel(isBuy: false, groupedShares: "200") == "减配 200 份")
+            #expect(sanitizer.sanitizedTradeToast(for: .trade(.insufficientCash)) == "可用额度不足")
+            #expect(sanitizer.sanitizedTradeToast(for: .trade(.insufficientHolding)) == "可释放份额不足")
+            #expect(sanitizer.sanitizedTradeToast(for: .trade(.invalidShareCount)) == "份数无效")
+            #expect(sanitizer.sanitizedTradeToast(for: .network(.offline)) == "无网络连接")
+            #expect(sanitizer.settlementUnsignedCurrency("142,850.00") == "142,850.00")
+            #expect(!sanitizer.settlementUnsignedCurrency("142,850.00").contains("+"))
+            #expect(!sanitizer.settlementUnsignedCurrency("142,850.00").contains("-"))
+        }
+    }
+
+    @Test("decodeTolerant 兼容缺失、空白、带引号与未知损坏值并安全回退 .colorsOnly")
+    func tolerantDecodingFallbacks() {
+        #expect(CopySanitizationMode.default == .colorsOnly)
+        #expect(CopySanitizationMode.decodeTolerant(from: nil) == .colorsOnly)
+        #expect(CopySanitizationMode.decodeTolerant(from: "") == .colorsOnly)
+        #expect(CopySanitizationMode.decodeTolerant(from: "   \n") == .colorsOnly)
+        #expect(CopySanitizationMode.decodeTolerant(from: "colorsOnly") == .colorsOnly)
+        #expect(CopySanitizationMode.decodeTolerant(from: "\"colorsOnly\"") == .colorsOnly)
+        #expect(CopySanitizationMode.decodeTolerant(from: "neutralTerms") == .neutralTerms)
+        #expect(CopySanitizationMode.decodeTolerant(from: " \"neutralTerms\" ") == .neutralTerms)
+        #expect(CopySanitizationMode.decodeTolerant(from: "\"future_mode_v9\"") == .colorsOnly)
+        #expect(CopySanitizationMode.decodeTolerant(from: "corrupt") == .colorsOnly)
+    }
+
+    @Test("文案风格选项与映射表本身遵守中性克制命名（零禁用词）")
+    func neutralMetadataAndZeroForbiddenWords() {
+        let forbidden = ["摸鱼", "防偷窥", "老板键", "stealth", "Stealth"]
+        var texts: [String] = [
+            CopySanitizationMode.sectionTitle,
+            CopySanitizationMode.normalSkinInactiveHint
+        ]
+        for mode in CopySanitizationMode.allCases {
+            texts.append(mode.displayName)
+            texts.append(mode.shortName)
+            texts.append(mode.shortDescription)
+        }
+        texts.append(contentsOf: Self.allSanitizedOutputs(using: DisplayTextSanitizer(skin: .biReport, mode: .neutralTerms)))
+        for text in texts {
+            for word in forbidden {
+                #expect(!text.contains(word), "文案「\(text)」违反中性命名原则，包含「\(word)」")
+            }
+        }
+    }
+
+    @Test("可接受残留边界守卫：冻结失败弹窗与局外列表保持原状")
+    func acceptedResidualsBoundaryRemainsIntact() throws {
+        let contractsDir = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let trainingView = try String(
+            contentsOf: contractsDir.appendingPathComponent("Sources/KlineTrainerContracts/UI/TrainingView.swift"),
+            encoding: .utf8
+        )
+        let historySheet = try String(
+            contentsOf: contractsDir.appendingPathComponent("Sources/KlineTrainerContracts/UI/HistoryActionSheet.swift"),
+            encoding: .utf8
+        )
+        #expect(trainingView.contains("\"结算入账失败\""))
+        #expect(trainingView.contains("\"保存进度失败\""))
+        #expect(historySheet.contains("本局盈亏"))
+    }
+}

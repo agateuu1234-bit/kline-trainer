@@ -53,7 +53,9 @@ extension KLineView {
             cursorPrice: mapper.yToPrice(p.y),
             snappedX: resolved.lines.vertical.from.x,
             mainChartMidX: frames.mainChart.midX,
-            cursorReadingOverride: readingOverride)
+            cursorReadingOverride: readingOverride,
+            chartSkin: renderState.chartSkin,
+            copySanitizationMode: self.copySanitizationMode)
         drawSidebar(ctx: ctx, content: content, panelFrame: viewport.mainChartFrame)
     }
 

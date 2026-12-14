@@ -19,14 +19,17 @@ public struct TradeFeedback: Equatable, Sendable {
     /// 需展示的 Toast 文案；nil = 不打 Toast（成功 / disabled 等 shouldShowToast==false 的错误）。
     public let toastMessage: String?
 
-    public init<Success>(result: Result<Success, AppError>) {
+    public init<Success>(result: Result<Success, AppError>,
+                         chartSkin: AppChartSkin = .default,
+                         copySanitizationMode: CopySanitizationMode = .default) {
         switch result {
         case .success:
             self.firesHaptic = true
             self.toastMessage = nil
         case .failure(let error):
             self.firesHaptic = false
-            self.toastMessage = error.shouldShowToast ? error.userMessage : nil
+            let sanitizer = DisplayTextSanitizer(skin: chartSkin, mode: copySanitizationMode)
+            self.toastMessage = error.shouldShowToast ? sanitizer.sanitizedTradeToast(for: error) : nil
         }
     }
 }

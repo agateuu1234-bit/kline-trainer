@@ -27,11 +27,14 @@ public struct TrainingTopBarContent: Equatable, Sendable {
     public init(totalCapital: Double, initialCapital: Double,
                 averageCost: Double, shares: Int,
                 returnRate: Double, positionTier: Int,
-                stockName: String?, stockCode: String?) {
-        self.totalCapital = Self.currencyInt(totalCapital)
+                stockName: String?, stockCode: String?,
+                chartSkin: AppChartSkin = .default,
+                copySanitizationMode: CopySanitizationMode = .default) {
+        let sanitizer = DisplayTextSanitizer(skin: chartSkin, mode: copySanitizationMode)
+        self.totalCapital = Self.currencyInt(totalCapital, sanitizer: sanitizer)
         self.holdingCostPerShare = Self.decimal2(averageCost)
         self.sharesText = Self.grouped(shares)
-        self.position = "仓位 \(positionTier)/5"
+        self.position = sanitizer.topBarPositionText(tier: positionTier)
         self.positionShort = "\(positionTier)/5"
         self.returnRate = Self.percent(returnRate)
         // 本局盈亏 = 实时总资金 − 开局本金（含已实现+未实现）；% 用引擎 returnRate。
@@ -40,18 +43,14 @@ public struct TrainingTopBarContent: Equatable, Sendable {
             self.sessionPnLAmount = "—"; self.sessionPnLPercent = "—"; self.sessionPnLSign = 0
         } else {
             let rounded = profit.rounded()
-            self.sessionPnLAmount = Self.signedCurrencyInt(profit)
+            self.sessionPnLAmount = Self.signedCurrencyInt(profit, sanitizer: sanitizer)
             if rounded == 0 {
                 self.sessionPnLPercent = Self.percent(0); self.sessionPnLSign = 0
             } else {
                 self.sessionPnLPercent = Self.percent(returnRate); self.sessionPnLSign = rounded > 0 ? 1 : -1
             }
         }
-        if let name = stockName, let code = stockCode {
-            self.stockNameDisplay = "\(name)（\(code)）"   // 全角括号，同 formatStock 口径
-        } else {
-            self.stockNameDisplay = "训练标的 · 盲测"
-        }
+        self.stockNameDisplay = sanitizer.targetDisplay(stockName: stockName, stockCode: stockCode)
     }
 
     /// 整数千分位（POSIX，跨 locale 稳定）。
@@ -65,18 +64,18 @@ public struct TrainingTopBarContent: Equatable, Sendable {
     }
 
     /// `¥` + 千分位 + 0 位小数（无空格）。总资金用。
-    private static func currencyInt(_ value: Double) -> String {
+    private static func currencyInt(_ value: Double, sanitizer: DisplayTextSanitizer) -> String {
         let f = NumberFormatter()
         f.locale = Locale(identifier: "en_US_POSIX"); f.numberStyle = .decimal
         f.usesGroupingSeparator = true; f.groupingSeparator = ","
         f.maximumFractionDigits = 0; f.minimumFractionDigits = 0
         let body = f.string(from: NSNumber(value: value)) ?? String(format: "%.0f", value)
-        return "¥\(body)"
+        return sanitizer.formatCurrencyInt(body)
     }
 
     /// 带符号 `+¥12,345,678` / `-¥12,345,678`，0 位小数无空格。符号取自**舍入后整数元**（sub-yuan 归 `+¥0`，无负零）。非有限值兜底不崩。浮动盈亏金额用。
-    private static func signedCurrencyInt(_ value: Double) -> String {
-        guard value.isFinite else { return "¥0" }                  // 非有限兜底，杜绝 Int(NaN/inf) trap
+    private static func signedCurrencyInt(_ value: Double, sanitizer: DisplayTextSanitizer) -> String {
+        guard value.isFinite else { return sanitizer.formatCurrencyInt("0") }                  // 非有限兜底，杜绝 Int(NaN/inf) trap
         let rounded = value.rounded()                              // Double 取整，无 Int 溢出 trap
         let sign = rounded > 0 ? "+" : (rounded < 0 ? "-" : "+")  // 0 / -0.0 → "+"，杜绝 -¥0
         let f = NumberFormatter()
@@ -84,7 +83,7 @@ public struct TrainingTopBarContent: Equatable, Sendable {
         f.usesGroupingSeparator = true; f.groupingSeparator = ","
         f.maximumFractionDigits = 0; f.minimumFractionDigits = 0
         let body = f.string(from: NSNumber(value: abs(rounded))) ?? String(format: "%.0f", abs(rounded))
-        return "\(sign)¥\(body)"
+        return sanitizer.formatSignedCurrencyInt(sign: sign, groupedAbsBody: body)
     }
 
     /// 千分位 + 2 位小数，**无 ¥**（成本/股用，省宽防截断）。
