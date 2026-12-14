@@ -7,7 +7,7 @@
 - **Base Commit (`origin/main`)**: `4ca6040aacaaa7c1f7eecfed39a51b3057db5749` (includes PR #288 `WP-B1` @ `a145a51e`, `CONTRACT_VERSION = "1.21"`, `0008_auth_core`)
 - **Workflow Level**: `W3 — Full` (`workflow-routing` V1.1.1)
 - **Review Tier**: `L3 — Flagship` (`review-routing` V1.8.2; 3 soft / 6 hard rounds per gate)
-- **Current Stage**: `pre_pr_review`
+- **Current Stage**: `blocked_review_budget_exhausted`
 - **Authoritative Spec**: `docs/superpowers/specs/2026-12-14-wp-b2-apple-auth-and-outbox-design.md` (`PASS`, Round 5)
 - **Authoritative Plan**: `docs/superpowers/plans/2026-12-14-wp-b2-apple-auth-and-outbox.md` (`PASS`, Round 4)
 - **AGC Snapshot (local untracked, NEVER commit)**: `.agc/tasks/wp-b2-apple-auth-and-outbox.json`
@@ -117,7 +117,10 @@
     1. `[Major]` `backend/app/apple_auth.py:899` — Rejected prohibited `Content-Length` and `Transfer-Encoding` framing headers on `1xx` informational responses before consuming subsequent final responses (`invalid_100_with_content_length`, `invalid_103_with_transfer_encoding` -> `pending_retry`, decryptable ciphertext preserved).
     2. `[Major]` `backend/app/apple_auth.py:1020` — Rejected trailing SP/HTAB on chunk-size lines and after valueless chunk extensions before CRLF (`malformed_data_chunk_ext_trailing_space`, `malformed_final_chunk_ext_trailing_tab` -> `pending_retry`, decryptable ciphertext preserved).
     3. `[Major]` `backend/app/apple_auth.py:1301` (and `:1320`) — Caught `(jwt.PyJWTError, ValueError, RecursionError, TypeError)` plus dict shape assertions around `jwt.get_unverified_header(token)` and `jwt.decode(...)`, mapping deeply nested / oversized-int JWT header attacks within route length bounds to `AppleTokenInvalidError` (`401 {"error": "unauthorized"}`) without fetching JWKS (`test_apple_auth_route_rejects_malformed_jwt_header_json_limits_with_401_no_jwks`, `jwks_calls == 0`).
-  - Round 8: `PENDING`
+  - Round 8 (at `9fd1e971`): `CHANGES_REQUIRED` — All 3 Round 7 findings verified **Closed** (`1xx` prohibited framing headers, chunk extension trailing whitespace, JWT JSON limits on header + claims); raised 1 remaining `Major` finding:
+    1. `[Major]` `backend/app/apple_auth.py:923` — Status parser accepts `HTTP/1.0`, while `"transfer-encoding" in headers` accepts `chunked` without rejecting `Transfer-Encoding` on `HTTP/1.0` responses (RFC 9112 §6.1 faulty framing can confirm revocation and scrub ciphertext); reject `Transfer-Encoding` on `HTTP/1.0` with `AppleTransportError` and add raw-TLS regression verifying `pending_retry` + decryptable ciphertext.
+- Runtime observed (Round 8): `openai-codex/gpt-6.2-sol` (`TOOLS: ['grep', 'read']`, `STDERR: ''`, `ERRORS: []`, temporary raw JSONL/stderr/prompt/overlay captures deleted).
+- Status: `BLOCKED` (`8 / 8` user-extended Pre-PR round budget exhausted per `review-routing` §4; Round 9 MUST NOT run without explicit user authorization).
 
 ## 5. Verification Evidence Log
 - `cryptography==51.0.1` wheel preflight (`2026-12-14`): installed in `.venv` (`Python 3.11.15`) and verified in `python:3.11.14-slim@sha256:c8271b1f627d0068857dce5b53e14a9558603b527e46f1f901722f935b786a39` (`--no-cache-dir --only-binary=:all:`) with `PyJWT==2.10.1` (`RS256` JWKS + `ES256` signing + `HKDF` + `AESGCM`).
