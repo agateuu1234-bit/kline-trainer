@@ -541,6 +541,7 @@ def test_pg_3_first_signup_race_vs_winner_deleted_persists_loser_outbox_401(tmp_
 
 def test_pg_10_empty_credentials_and_worker_first_429_backoff(tmp_path: Path) -> None:
     from datetime import datetime, timedelta, timezone
+    import pytest
     from app.apple_outbox import deliver_outbox_items
 
     async def scenario() -> None:
