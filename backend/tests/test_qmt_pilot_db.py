@@ -150,8 +150,12 @@ def test_contract_constants_and_lock_keys_match_repo() -> None:
     for tbl in ("public.user_training_sets", "public.refresh_tokens", "public.users"):
         assert tbl in qmt_pilot_db.PILOT_RESET_TABLES
     assert (
-        qmt_pilot_db.PILOT_RESET_TABLES.index("public.refresh_tokens")
-        < qmt_pilot_db.PILOT_RESET_TABLES.index("public.users")
+        qmt_pilot_db.PILOT_RESET_TABLES.index("public.users")
+        < qmt_pilot_db.PILOT_RESET_TABLES.index("public.refresh_tokens")
+    )
+    assert (
+        qmt_pilot_db.PILOT_RESET_TABLES.index("public.users")
+        < qmt_pilot_db.PILOT_RESET_TABLES.index("public.user_training_sets")
     )
     assert (
         qmt_pilot_db.PILOT_RESET_TABLES.index("public.user_training_sets")

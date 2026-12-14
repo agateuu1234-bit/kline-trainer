@@ -15,7 +15,7 @@ import hashlib
 import hmac
 import secrets
 import threading
-from typing import Any, Optional
+from typing import Any, Optional, Union
 
 SCRYPT_N = 16384
 SCRYPT_R = 8
@@ -39,13 +39,27 @@ class ScryptPoolSaturatedError(Exception):
     """Raised immediately when bounded scrypt capacity is saturated or shutting down."""
 
 
-def hash_password_sync(password: str) -> str:
+def _wipe_bytearray(buf: Optional[bytearray]) -> None:
+    if buf is None:
+        return
+    for i in range(len(buf)):
+        buf[i] = 0
+    buf.clear()
+
+
+def _password_bytes(password: Union[str, bytes, bytearray]) -> Union[bytes, bytearray]:
+    if isinstance(password, str):
+        return password.encode("utf-8")
+    return password
+
+
+def hash_password_sync(password: Union[str, bytes, bytearray]) -> str:
     """Hash a plaintext password using stdlib scrypt (N=16384, r=8, p=1)."""
-    if not isinstance(password, str) or not password:
-        raise ValueError("password must be a non-empty string")
+    if not isinstance(password, (str, bytes, bytearray)) or not password:
+        raise ValueError("password must be a non-empty string or buffer")
     salt = secrets.token_bytes(SCRYPT_SALT_BYTES)
     derived = hashlib.scrypt(
-        password.encode("utf-8"),
+        _password_bytes(password),
         salt=salt,
         n=SCRYPT_N,
         r=SCRYPT_R,
@@ -68,9 +82,11 @@ def _parse_param(part: str, prefix: str) -> Optional[int]:
     return val if val > 0 else None
 
 
-def verify_password_sync(password: str, stored_hash: str) -> bool:
+def verify_password_sync(
+    password: Union[str, bytes, bytearray], stored_hash: str
+) -> bool:
     """Constant-time verification of a password against an encoded scrypt hash."""
-    if not isinstance(password, str) or not isinstance(stored_hash, str):
+    if not isinstance(password, (str, bytes, bytearray)) or not isinstance(stored_hash, str):
         return False
     parts = stored_hash.split("$")
     if len(parts) != 6 or parts[0] != "scrypt":
@@ -95,7 +111,7 @@ def verify_password_sync(password: str, stored_hash: str) -> bool:
 
     try:
         derived = hashlib.scrypt(
-            password.encode("utf-8"),
+            _password_bytes(password),
             salt=salt,
             n=n,
             r=r,
@@ -114,7 +130,7 @@ class _ScryptJob:
     loop: asyncio.AbstractEventLoop
     future: asyncio.Future[Any]
     op: str
-    password: Optional[str]
+    password_buf: Optional[bytearray]
     stored_hash: Optional[str]
     state: str = "queued"  # queued | running | cancelled | done
 
@@ -179,13 +195,14 @@ class BoundedScryptPool:
             loop=loop,
             future=future,
             op=op,
-            password=password,
+            password_buf=bytearray(password.encode("utf-8")),
             stored_hash=stored_hash,
         )
 
         with self._cond:
             if self._closed or (self._active_workers + len(self._queue)) >= self.max_inflight:
-                job.password = None
+                _wipe_bytearray(job.password_buf)
+                job.password_buf = None
                 job.stored_hash = None
                 raise ScryptPoolSaturatedError("scrypt capacity saturated")
             self._queue.append(job)
@@ -210,7 +227,8 @@ class BoundedScryptPool:
                 except ValueError:
                     pass
                 job.state = "cancelled"
-                job.password = None
+                _wipe_bytearray(job.password_buf)
+                job.password_buf = None
                 job.stored_hash = None
                 self._cond.notify_all()
             elif job.state == "running":
@@ -225,33 +243,40 @@ class BoundedScryptPool:
                 if self._closed and not self._queue:
                     return
                 job = self._queue.popleft()
-                if job.state != "queued":
-                    job.password = None
+                if job.state != "queued" or job.future.cancelled():
+                    job.state = "cancelled"
+                    _wipe_bytearray(job.password_buf)
+                    job.password_buf = None
                     job.stored_hash = None
+                    self._cond.notify_all()
                     continue
                 job.state = "running"
                 self._active_workers += 1
                 op = job.op
-                password = job.password
+                password_buf = job.password_buf
+                job.password_buf = None
                 stored_hash = job.stored_hash
+                job.stored_hash = None
 
             result: Any = None
             err: Optional[BaseException] = None
             try:
                 if op == "hash":
-                    result = hash_password_sync(password or "")
+                    result = hash_password_sync(password_buf if password_buf is not None else b"")
                 else:
-                    result = verify_password_sync(password or "", stored_hash or "")
+                    result = verify_password_sync(
+                        password_buf if password_buf is not None else b"",
+                        stored_hash or "",
+                    )
             except BaseException as exc:
                 err = exc
             finally:
-                password = None
+                _wipe_bytearray(password_buf)
+                password_buf = None
                 stored_hash = None
                 with self._cond:
                     self._active_workers -= 1
                     job.state = "done"
-                    job.password = None
-                    job.stored_hash = None
                     self._cond.notify_all()
 
             try:
@@ -270,7 +295,8 @@ class BoundedScryptPool:
             self._queue.clear()
             for job in drained:
                 job.state = "cancelled"
-                job.password = None
+                _wipe_bytearray(job.password_buf)
+                job.password_buf = None
                 job.stored_hash = None
             self._cond.notify_all()
 

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
-from typing import Optional
+from typing import Mapping, Optional
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
@@ -130,6 +130,19 @@ auth_routes.set_default_auth_repo(_init_auth_repo)
 app.add_middleware(auth_routes.AuthBodyLimitMiddleware)
 
 
+def _with_auth_headers(
+    request: Request,
+    headers: Optional[Mapping[str, str]] = None,
+    *,
+    force_no_store: bool = False,
+) -> Optional[dict[str, str]]:
+    merged = dict(headers) if headers else {}
+    if force_no_store or auth_routes.AuthBodyLimitMiddleware._is_auth_path(request.url.path):
+        merged["Cache-Control"] = "no-store"
+        merged["Pragma"] = "no-cache"
+    return merged or None
+
+
 @app.middleware("http")
 async def rate_limit_middleware(request: Request, call_next):
     if request.url.path in EXEMPT_PROBE_PATHS:
@@ -145,45 +158,72 @@ async def rate_limit_middleware(request: Request, call_next):
             return JSONResponse(
                 status_code=429,
                 content={"error": "rate_limited"},
-                headers={"Retry-After": str(decision.retry_after)},
+                headers=_with_auth_headers(
+                    request, {"Retry-After": str(decision.retry_after)}
+                ),
             )
     return await call_next(request)
 
 
 @app.exception_handler(RequestValidationError)
-async def validation_exception_handler(_request: Request, _exc: RequestValidationError):
-    return JSONResponse(status_code=422, content={"error": "validation_error"})
+async def validation_exception_handler(request: Request, _exc: RequestValidationError):
+    return JSONResponse(
+        status_code=422,
+        content={"error": "validation_error"},
+        headers=_with_auth_headers(request),
+    )
 
 
 @app.exception_handler(AuthError)
-async def auth_exception_handler(_request: Request, exc: AuthError):
-    return JSONResponse(status_code=exc.status_code, content=exc.body, headers=exc.headers)
+async def auth_exception_handler(request: Request, exc: AuthError):
+    return JSONResponse(
+        status_code=exc.status_code,
+        content=exc.body,
+        headers=_with_auth_headers(request, exc.headers, force_no_store=True),
+    )
 
 
 @app.exception_handler(StarletteHTTPException)
-async def http_exception_handler(_request: Request, exc: StarletteHTTPException):
+async def http_exception_handler(request: Request, exc: StarletteHTTPException):
+    headers = _with_auth_headers(request, exc.headers)
     if exc.status_code == 405:
         return JSONResponse(
             status_code=405,
             content={"error": "method_not_allowed"},
-            headers=exc.headers,
+            headers=headers,
         )
     if exc.status_code == 429:
         return JSONResponse(
             status_code=429,
             content={"error": "rate_limited"},
-            headers=exc.headers,
+            headers=headers,
         )
     if exc.status_code == 503 and exc.detail == "service_unavailable":
         return JSONResponse(
             status_code=503,
             content={"error": "service_unavailable"},
-            headers=exc.headers,
+            headers=headers,
+        )
+    if auth_routes.AuthBodyLimitMiddleware._is_auth_path(request.url.path):
+        code_map = {
+            400: "bad_request",
+            401: "unauthorized",
+            403: "forbidden",
+            404: "not_found",
+            409: "conflict",
+            413: "payload_too_large",
+            422: "validation_error",
+            503: "service_unavailable",
+        }
+        return JSONResponse(
+            status_code=exc.status_code,
+            content={"error": code_map.get(exc.status_code, f"http_{exc.status_code}")},
+            headers=headers,
         )
     return JSONResponse(
         status_code=exc.status_code,
         content={"detail": exc.detail},
-        headers=exc.headers,
+        headers=headers,
     )
 
 

@@ -9,8 +9,10 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime, timedelta, timezone
 import os
+import re
 import threading
 import time
+from urllib.parse import urlparse
 from uuid import uuid4
 
 import asyncpg
@@ -27,15 +29,34 @@ from app.rate_limit import BoundedSlidingWindowRateLimiter
 from app.scrypt_pool import BoundedScryptPool, hash_password_sync
 
 
+_SAFE_TEST_DB_RE = re.compile(r"^(?:kt_auth_int(?:_[a-z0-9_]+)?|test_wp_b1_[a-z0-9_]+)$")
+
+
 def _db_url() -> str:
-    url = os.environ.get("DATABASE_URL")
+    url = os.environ.get("AUTH_TEST_DATABASE_URL", "").strip()
     if not url:
-        raise RuntimeError("DATABASE_URL must be set for auth_core_pg_integration.py")
+        raise RuntimeError(
+            "AUTH_TEST_DATABASE_URL must be explicitly set to a dedicated disposable test database "
+            "(DATABASE_URL fallback is prohibited)."
+        )
+    db_name = urlparse(url).path.lstrip("/")
+    if not _SAFE_TEST_DB_RE.match(db_name):
+        raise RuntimeError(
+            f"Refusing to run destructive auth integration suite against non-test database {db_name!r}"
+        )
     return url
 
 
 async def _reset_all(pool: asyncpg.Pool) -> None:
     async with pool.acquire() as conn:
+        info = await conn.fetchrow(
+            "SELECT current_database() AS db_name, to_regclass('public.pilot_meta') AS pilot_meta"
+        )
+        db_name = info["db_name"] if info is not None else ""
+        if not _SAFE_TEST_DB_RE.match(db_name) or (info is not None and info["pilot_meta"] is not None):
+            raise RuntimeError(
+                f"Refusing TRUNCATE CASCADE on unsafe/non-disposable database db={db_name!r}"
+            )
         await conn.execute(
             "TRUNCATE public.refresh_tokens, public.user_training_sets, public.users, public.training_sets RESTART IDENTITY CASCADE"
         )
@@ -327,7 +348,12 @@ def test_pg_concurrent_delete_vs_leases_reclaim_and_intervening_disable() -> Non
                 now=now_dt,
                 refresh_ttl_seconds=3600,
             )
-            # Expired lease for ud & active/expired leases for uc
+            # Active/expired leases for uc & active lease for ud
+            lease_c = uuid4()
+            res_c_active = await lease_repo.reserve_meta(1, lease_c, now_dt + timedelta(minutes=10), now_dt, user_id=uc.user_id)
+            assert len(res_c_active) == 1
+            active_ts_id_c = res_c_active[0]["id"]
+            active_lease_id_c = str(lease_c)
             await lease_repo.reserve_meta(1, uuid4(), now_dt - timedelta(minutes=5), now_dt - timedelta(minutes=15), user_id=uc.user_id)
             await lease_repo.reserve_meta(1, uuid4(), now_dt + timedelta(minutes=10), now_dt, user_id=ud.user_id)
 
@@ -337,16 +363,37 @@ def test_pg_concurrent_delete_vs_leases_reclaim_and_intervening_disable() -> Non
 
             transport = httpx.ASGITransport(app=app)
             async with httpx.AsyncClient(transport=transport, base_url="http://pg-test") as ac:
-                # 1. Intervening disable: disable ud in DB -> DELETE /auth/account returns 401 and keeps ud's user_training_sets
-                async with pool.acquire() as conn:
-                    await conn.execute("UPDATE public.users SET status = 'disabled' WHERE user_id = $1", ud.user_id)
-                r_dis = await ac.delete(
-                    "/auth/account",
-                    headers={
-                        "Authorization": f"Bearer {tok_d}",
-                        "X-Confirm-Account-Deletion": "DELETE",
-                    },
-                )
+                # 1. Intervening disable via deterministic barrier: route liveness succeeds, THEN ud is disabled BEFORE FOR UPDATE
+                entered_delete = asyncio.Event()
+                allow_delete = asyncio.Event()
+                orig_delete = auth_repo.delete_account_atomic
+
+                async def gated_delete(uid: str) -> None:
+                    if uid == ud.user_id:
+                        entered_delete.set()
+                        await allow_delete.wait()
+                    await orig_delete(uid)
+
+                auth_repo.delete_account_atomic = gated_delete  # type: ignore[method-assign]
+                try:
+                    del_task = asyncio.create_task(
+                        ac.delete(
+                            "/auth/account",
+                            headers={
+                                "Authorization": f"Bearer {tok_d}",
+                                "X-Confirm-Account-Deletion": "DELETE",
+                            },
+                        )
+                    )
+                    await asyncio.wait_for(entered_delete.wait(), timeout=5.0)
+                    async with pool.acquire() as conn:
+                        await conn.execute("UPDATE public.users SET status = 'disabled' WHERE user_id = $1", ud.user_id)
+                    allow_delete.set()
+                    r_dis = await del_task
+                finally:
+                    auth_repo.delete_account_atomic = orig_delete  # type: ignore[method-assign]
+
+                assert entered_delete.is_set()
                 assert r_dis.status_code == 401
                 async with pool.acquire() as conn:
                     cnt_d = await conn.fetchval(
@@ -355,7 +402,7 @@ def test_pg_concurrent_delete_vs_leases_reclaim_and_intervening_disable() -> Non
                     )
                     assert cnt_d == 1
 
-                # 2. Concurrent double DELETE + reserve_meta + rollback_expired: zero 40P01 deadlocks, 204 + 401 losers
+                # 2. Concurrent double DELETE + reserve_meta + confirm + rollback_expired: zero 40P01 deadlocks, 204 + 401 losers
                 results = await asyncio.gather(
                     ac.delete(
                         "/auth/account",
@@ -376,12 +423,22 @@ def test_pg_concurrent_delete_vs_leases_reclaim_and_intervening_disable() -> Non
                         params={"count": 1},
                         headers={"Authorization": f"Bearer {tok_c}"},
                     ),
+                    ac.post(
+                        f"/training-set/{active_ts_id_c}/confirm",
+                        params={"lease_id": active_lease_id_c},
+                        headers={"Authorization": f"Bearer {tok_c}"},
+                    ),
                     lease_repo.rollback_expired(now_dt),
                     return_exceptions=False,
                 )
                 del_statuses = sorted([results[0].status_code, results[1].status_code])
                 assert del_statuses == [204, 401]
                 assert results[2].status_code in (200, 401)
+                assert results[3].status_code in (200, 401, 409)
+                async with pool.acquire() as conn:
+                    assert await conn.fetchval("SELECT COUNT(*) FROM public.users WHERE user_id = $1", uc.user_id) == 0
+                    assert await conn.fetchval("SELECT COUNT(*) FROM public.refresh_tokens WHERE user_id = $1", uc.user_id) == 0
+                    assert await conn.fetchval("SELECT COUNT(*) FROM public.user_training_sets WHERE user_id = $1", uc.user_id) == 0
         finally:
             app.dependency_overrides.clear()
             if scrypt_pool is not None:

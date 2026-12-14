@@ -99,7 +99,7 @@ def test_queued_task_cancellation_releases_slot_and_wipes_secret(
     seen_passwords: list[bytes] = []
 
     def fake_scrypt(
-        password: bytes,
+        password: bytes | bytearray,
         *,
         salt: bytes,
         n: int,
@@ -108,8 +108,9 @@ def test_queued_task_cancellation_releases_slot_and_wipes_secret(
         maxmem: int = 0,
         dklen: int = 64,
     ) -> bytes:
-        seen_passwords.append(password)
-        if password == b"pw-1":
+        raw = bytes(password)
+        seen_passwords.append(raw)
+        if raw == b"pw-1":
             entered.set()
             assert release.wait(timeout=5.0)
         return b"\x22" * dklen
@@ -126,14 +127,17 @@ def test_queued_task_cancellation_releases_slot_and_wipes_secret(
             await asyncio.sleep(0.02)
             assert len(pool._queue) == 1
             queued_job = pool._queue[0]
+            buf_ref = queued_job.password_buf
+            assert buf_ref == bytearray(b"pw-2-secret")
 
             t2.cancel()
             with pytest.raises(asyncio.CancelledError):
                 await t2
 
-            # Synchronously removed from queue and secret reference wiped
+            # Synchronously removed from queue and secret buffer wiped
             assert len(pool._queue) == 0
-            assert queued_job.password is None
+            assert queued_job.password_buf is None
+            assert buf_ref is not None and len(buf_ref) == 0
 
             # Freed queued slot accepts a new task immediately
             t3 = asyncio.create_task(pool.hash_password("pw-3"))
@@ -252,6 +256,65 @@ def test_verify_dummy_password_runs_full_scrypt_and_returns_false() -> None:
         try:
             assert await pool.verify_dummy_password("not-a-user-pw") is False
             assert await pool.verify_dummy_password("__dummy_wp_b1_password__") is False
+        finally:
+            pool.shutdown(wait=True)
+
+    asyncio.run(scenario())
+
+
+def test_queued_cancellation_before_claim_wipes_buffer_and_skips_scrypt(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    entered = threading.Event()
+    release = threading.Event()
+    seen_passwords: list[bytes] = []
+
+    def fake_scrypt(
+        password: bytes | bytearray,
+        *,
+        salt: bytes,
+        n: int,
+        r: int,
+        p: int,
+        maxmem: int = 0,
+        dklen: int = 64,
+    ) -> bytes:
+        raw = bytes(password)
+        seen_passwords.append(raw)
+        if raw == b"pw-blocking":
+            entered.set()
+            assert release.wait(timeout=5.0)
+        return b"\x55" * dklen
+
+    monkeypatch.setattr(scrypt_pool.hashlib, "scrypt", fake_scrypt)
+
+    async def scenario() -> None:
+        pool = BoundedScryptPool(max_workers=1, max_inflight=2)
+        try:
+            t1 = asyncio.create_task(pool.hash_password("pw-blocking"))
+            await asyncio.to_thread(entered.wait, 5.0)
+
+            t2 = asyncio.create_task(pool.hash_password("pw-cancelled-secret"))
+            await asyncio.sleep(0.02)
+
+            with pool._cond:
+                assert len(pool._queue) == 1
+                queued_job = pool._queue[0]
+                buf_ref = queued_job.password_buf
+                assert buf_ref == bytearray(b"pw-cancelled-secret")
+
+            # Simulate worker wake race: mark future cancelled BEFORE done callback runs
+            queued_job.future.cancel()
+            with pool._cond:
+                pool._cond.notify_all()
+            release.set()
+
+            await t1
+            with pytest.raises(asyncio.CancelledError):
+                await t2
+
+            assert buf_ref is not None and len(buf_ref) == 0
+            assert seen_passwords == [b"pw-blocking"]
         finally:
             pool.shutdown(wait=True)
 

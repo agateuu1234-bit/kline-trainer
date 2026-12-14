@@ -4,12 +4,16 @@
 
 BEGIN;
 
+SET LOCAL search_path = public, pg_temp;
+
 DO $$
 DECLARE
     v_col_sig text;
     v_want_col_sig text;
     v_con_sig text;
+    v_want_con_sig text;
     v_idx_sig text;
+    v_want_idx_sig text;
     v_managed_cnt bigint;
 BEGIN
     IF to_regclass('public.users') IS NOT NULL OR to_regclass('public.refresh_tokens') IS NOT NULL THEN
@@ -19,6 +23,8 @@ BEGIN
     IF to_regclass('public.training_sets') IS NULL OR to_regclass('public.user_training_sets') IS NULL THEN
         RAISE EXCEPTION '0008 forward aborted (fail-closed): 0007 baseline tables (public.training_sets / public.user_training_sets) missing.';
     END IF;
+
+    EXECUTE 'LOCK TABLE public.training_sets, public.user_training_sets IN SHARE MODE';
 
     SELECT string_agg(
                a.attname || ':' || format_type(a.atttypid, a.atttypmod) || ':' ||
@@ -49,7 +55,10 @@ BEGIN
         RAISE EXCEPTION '0008 forward aborted (fail-closed): 0007 public.user_training_sets columns drifted: %', COALESCE(v_col_sig, '<NULL>');
     END IF;
 
-    SELECT string_agg(con.conname, ',' ORDER BY con.conname)
+    SELECT string_agg(
+               con.conname || '=' || con.convalidated::text || '=' || pg_get_constraintdef(con.oid, true),
+               E'\n' ORDER BY con.conname
+           )
       INTO v_con_sig
       FROM pg_constraint con
       JOIN pg_class c ON c.oid = con.conrelid
@@ -58,33 +67,38 @@ BEGIN
        AND c.relname = 'user_training_sets'
        AND con.contype IN ('p', 'f', 'u', 'c');
 
-    IF v_con_sig IS DISTINCT FROM (
-        'ck_user_training_sets_state_invariant,' ||
-        'ck_user_training_sets_status,' ||
-        'ck_user_training_sets_time_order,' ||
-        'ck_user_training_sets_user_id,' ||
-        'user_training_sets_pkey,' ||
-        'user_training_sets_training_set_id_fkey'
-    ) THEN
+    v_want_con_sig :=
+        E'ck_user_training_sets_state_invariant=true=CHECK ((status::text = ANY (ARRAY[\'reserved\'::character varying, \'sent\'::character varying]::text[])) AND completed_at IS NULL OR status::text = \'completed\'::text AND completed_at IS NOT NULL)\n' ||
+        E'ck_user_training_sets_status=true=CHECK (status::text = ANY (ARRAY[\'reserved\'::character varying, \'sent\'::character varying, \'completed\'::character varying]::text[]))\n' ||
+        E'ck_user_training_sets_time_order=true=CHECK (lease_expires_at >= leased_at)\n' ||
+        E'ck_user_training_sets_user_id=true=CHECK (user_id ~ \'^[A-Za-z0-9._:@-]{1,128}$\'::text)\n' ||
+        E'user_training_sets_pkey=true=PRIMARY KEY (user_id, training_set_id)\n' ||
+        'user_training_sets_training_set_id_fkey=true=FOREIGN KEY (training_set_id) REFERENCES training_sets(id) ON DELETE RESTRICT';
+
+    IF v_con_sig IS DISTINCT FROM v_want_con_sig THEN
         RAISE EXCEPTION '0008 forward aborted (fail-closed): 0007 public.user_training_sets constraints drifted: %', COALESCE(v_con_sig, '<NULL>');
     END IF;
 
-    SELECT string_agg(indexname, ',' ORDER BY indexname)
+    SELECT string_agg(
+               ic.relname || '|' || idx.indisvalid::text || '|' || idx.indisready::text || '|' ||
+               idx.indislive::text || '|' || pg_get_indexdef(idx.indexrelid),
+               E'\n' ORDER BY ic.relname
+           )
       INTO v_idx_sig
-      FROM pg_indexes
-     WHERE schemaname = 'public'
-       AND tablename = 'user_training_sets'
-       AND indexname IN (
-           'idx_user_training_sets_lease_expire',
-           'idx_user_training_sets_training_set_id',
-           'idx_user_training_sets_user_status'
-       );
+      FROM pg_index idx
+      JOIN pg_class c ON c.oid = idx.indrelid
+      JOIN pg_namespace n ON n.oid = c.relnamespace
+      JOIN pg_class ic ON ic.oid = idx.indexrelid
+     WHERE n.nspname = 'public'
+       AND c.relname = 'user_training_sets';
 
-    IF v_idx_sig IS DISTINCT FROM (
-        'idx_user_training_sets_lease_expire,' ||
-        'idx_user_training_sets_training_set_id,' ||
-        'idx_user_training_sets_user_status'
-    ) THEN
+    v_want_idx_sig :=
+        E'idx_user_training_sets_lease_expire|true|true|true|CREATE INDEX idx_user_training_sets_lease_expire ON public.user_training_sets USING btree (lease_expires_at) WHERE ((status)::text = \'reserved\'::text)\n' ||
+        E'idx_user_training_sets_training_set_id|true|true|true|CREATE INDEX idx_user_training_sets_training_set_id ON public.user_training_sets USING btree (training_set_id)\n' ||
+        E'idx_user_training_sets_user_status|true|true|true|CREATE INDEX idx_user_training_sets_user_status ON public.user_training_sets USING btree (user_id, status, lease_expires_at)\n' ||
+        'user_training_sets_pkey|true|true|true|CREATE UNIQUE INDEX user_training_sets_pkey ON public.user_training_sets USING btree (user_id, training_set_id)';
+
+    IF v_idx_sig IS DISTINCT FROM v_want_idx_sig THEN
         RAISE EXCEPTION '0008 forward aborted (fail-closed): 0007 public.user_training_sets indexes drifted: %', COALESCE(v_idx_sig, '<NULL>');
     END IF;
 

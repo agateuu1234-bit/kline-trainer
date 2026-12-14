@@ -46,13 +46,13 @@ PILOT_REQUIRED_TABLES: tuple[str, ...] = (
 )
 
 PILOT_RESET_TABLES: tuple[str, ...] = (
+    "public.users",
+    "public.refresh_tokens",
+    "public.user_training_sets",
+    "public.training_sets",
     "public.stocks",
     "public.klines",
     "public.stock_coverage",
-    "public.user_training_sets",
-    "public.training_sets",
-    "public.refresh_tokens",
-    "public.users",
     "public.pilot_stock_source",
 )
 

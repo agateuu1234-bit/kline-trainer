@@ -339,16 +339,15 @@ class AuthBodyLimitMiddleware:
             await self._send_json(send, 413, "payload_too_large")
             return
 
-        # Eagerly buffer up to max_body_bytes before routing
+        # Eagerly buffer up to max_body_bytes before routing; abort cleanly on incomplete disconnect.
         chunks: list[bytes] = []
         total_bytes = 0
-        disconnected = False
+        body_complete = False
         while True:
             event = await receive()
             ev_type = event.get("type")
             if ev_type == "http.disconnect":
-                disconnected = True
-                break
+                return
             if ev_type != "http.request":
                 continue
             chunk = event.get("body", b"")
@@ -359,7 +358,11 @@ class AuthBodyLimitMiddleware:
                     return
                 chunks.append(chunk)
             if not event.get("more_body", False):
+                body_complete = True
                 break
+
+        if not body_complete:
+            return
 
         buffered = b"".join(chunks)
         body_sent = False
@@ -368,8 +371,6 @@ class AuthBodyLimitMiddleware:
             nonlocal body_sent
             if not body_sent:
                 body_sent = True
-                if disconnected and not buffered:
-                    return {"type": "http.disconnect"}
                 return {"type": "http.request", "body": buffered, "more_body": False}
             return await receive()
 
@@ -541,12 +542,10 @@ async def auth_refresh(
     if settings.auth_jwt_secret is None:
         return _service_unavailable_response()
 
-    now_dt = _utc_now()
-    now_unix = int(now_dt.timestamp())
     try:
         res = await auth_repo.rotate_refresh_token(
             body.refresh_token,
-            now=now_dt,
+            now_fn=_utc_now,
             device_info=body.device_info,
         )
     except InvalidRefreshTokenError:
@@ -567,7 +566,7 @@ async def auth_refresh(
             user=res.user,
             refresh_token=res.new_refresh_token,
             auth_time_unix=int(res.auth_time.timestamp()),
-            now_unix=now_unix,
+            now_unix=int(res.rotated_at.timestamp()),
         ),
     )
 

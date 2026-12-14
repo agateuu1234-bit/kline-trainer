@@ -610,3 +610,102 @@ def test_real_local_tcp_uvicorn_64kib_cap_content_length_and_chunked(
         server.should_exit = True
         thread.join(timeout=5.0)
         _teardown_overrides(pool)
+
+
+def test_auth_body_limit_aborts_on_partial_disconnect_without_invoking_app() -> None:
+    from app.auth_routes import AuthBodyLimitMiddleware
+
+    downstream_called = False
+
+    async def dummy_app(scope, receive, send):
+        nonlocal downstream_called
+        downstream_called = True
+
+    mw = AuthBodyLimitMiddleware(dummy_app)
+    events = iter(
+        [
+            {"type": "http.request", "body": b'{"email":"a@b.com",', "more_body": True},
+            {"type": "http.disconnect"},
+        ]
+    )
+
+    async def fake_receive():
+        return next(events)
+
+    sent: list[dict[str, Any]] = []
+
+    async def fake_send(msg):
+        sent.append(msg)
+
+    asyncio.run(
+        mw(
+            {
+                "type": "http",
+                "method": "POST",
+                "path": "/auth/register",
+                "headers": [],
+            },
+            fake_receive,
+            fake_send,
+        )
+    )
+    assert downstream_called is False
+    assert sent == []
+
+
+def test_auth_error_wire_contract_headers_and_envelope_on_global_paths(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("AUTH_MODE", "strict")
+    monkeypatch.setenv("AUTH_JWT_SECRET", VALID_SECRET)
+    limiter = BoundedSlidingWindowRateLimiter(
+        window_seconds=60,
+        ip_max_requests=4,
+        user_max_requests=10,
+        auth_ip_max_requests=10,
+        auth_email_max_requests=10,
+        max_buckets=100,
+    )
+    _ar, _lr, pool, _lim, _st = _wire_app(limiter=limiter)
+    try:
+        with TestClient(app) as client:
+            # Unmatched /auth/* 404 -> ErrorResponse + no-store + Pragma
+            r404 = client.get("/auth/does-not-exist")
+            assert r404.status_code == 404
+            assert r404.json() == {"error": "not_found"}
+            assert r404.headers.get("cache-control") == "no-store"
+            assert r404.headers.get("pragma") == "no-cache"
+
+            # Wrong method on /auth/login (405) -> ErrorResponse + Allow + no-store + Pragma
+            r405 = client.get("/auth/login")
+            assert r405.status_code == 405
+            assert r405.json() == {"error": "method_not_allowed"}
+            assert "POST" in (r405.headers.get("allow") or "")
+            assert r405.headers.get("cache-control") == "no-store"
+            assert r405.headers.get("pragma") == "no-cache"
+
+            # Validation 422 on /auth/register -> no-store + Pragma
+            r422 = client.post("/auth/register", json={"email": "bad"})
+            assert r422.status_code == 422
+            assert r422.json() == {"error": "validation_error"}
+            assert r422.headers.get("cache-control") == "no-store"
+            assert r422.headers.get("pragma") == "no-cache"
+
+            # Bearer 401 on /auth/me -> WWW-Authenticate + no-store + Pragma
+            r401 = client.get("/auth/me")
+            assert r401.status_code == 401
+            assert r401.json() == {"error": "unauthorized"}
+            assert r401.headers.get("www-authenticate") == "Bearer"
+            assert r401.headers.get("cache-control") == "no-store"
+            assert r401.headers.get("pragma") == "no-cache"
+
+            # Global rate_limit_middleware 429 on /auth/login -> Retry-After + no-store + Pragma
+            # (Previous calls exhausted ip_max_requests=1? Wait: make sure fresh bucket is triggered)
+            r429 = client.post("/auth/login", json={"email": "x@example.com", "password": "password1234"})
+            assert r429.status_code == 429
+            assert r429.json() == {"error": "rate_limited"}
+            assert r429.headers.get("retry-after") is not None
+            assert r429.headers.get("cache-control") == "no-store"
+            assert r429.headers.get("pragma") == "no-cache"
+    finally:
+        _teardown_overrides(pool)

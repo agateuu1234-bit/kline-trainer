@@ -291,6 +291,16 @@ SQL
 assert_file_rejects "已存在 public.users 时 forward.sql fail-closed 阻断" \
   "${DB_GUARD}" "${FORWARD_SQL}" "already exists"
 
+DB_DRIFT="rehearse_0008_drift"
+pg_query postgres "CREATE DATABASE ${DB_DRIFT} TEMPLATE template0;" >/dev/null
+pg_run_file "${DB_DRIFT}" "${PRE_0008_SCHEMA}" >/dev/null
+pg_exec "${DB_DRIFT}" >/dev/null <<'SQL'
+ALTER TABLE public.user_training_sets DROP CONSTRAINT user_training_sets_pkey;
+ALTER TABLE public.user_training_sets ADD CONSTRAINT user_training_sets_pkey PRIMARY KEY (training_set_id);
+SQL
+assert_file_rejects "同名 user_training_sets_pkey 定义漂移时 forward.sql fail-closed 阻断" \
+  "${DB_DRIFT}" "${FORWARD_SQL}" "drifted"
+
 echo ""
 echo "===== 场景 2 · pre-0008 (${PRE_0008_SHA}) -> forward -> HEAD P6b -> 存量回滚阻断 -> 确认回滚 -> re-forward ====="
 DB_MIG="rehearse_0008_mig"

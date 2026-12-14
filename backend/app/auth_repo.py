@@ -4,10 +4,10 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 import hashlib
 import secrets
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 from uuid import UUID, uuid4
 
 
@@ -78,6 +78,7 @@ class RefreshRotationResult:
     auth_time: datetime
     family_id: UUID
     refresh_expires_at: datetime
+    rotated_at: datetime
 
 
 class AuthRepository(ABC):
@@ -120,7 +121,8 @@ class AuthRepository(ABC):
         self,
         raw_token: str,
         *,
-        now: datetime,
+        now: Optional[datetime] = None,
+        now_fn: Optional[Callable[[], datetime]] = None,
         device_info: Optional[str] = None,
     ) -> RefreshRotationResult:
         """Rotate an active refresh token or commit whole-family revocation on reuse."""
@@ -234,7 +236,8 @@ class InMemoryAuthRepository(AuthRepository):
         self,
         raw_token: str,
         *,
-        now: datetime,
+        now: Optional[datetime] = None,
+        now_fn: Optional[Callable[[], datetime]] = None,
         device_info: Optional[str] = None,
     ) -> RefreshRotationResult:
         token_hash = hash_refresh_token(raw_token)
@@ -246,22 +249,28 @@ class InMemoryAuthRepository(AuthRepository):
         if user is None:
             raise InvalidRefreshTokenError("user missing")
 
+        effective_now = (
+            now
+            if now is not None
+            else (now_fn() if now_fn is not None else datetime.now(timezone.utc))
+        )
+
         # Check reuse BEFORE status & expiry and commit whole-family revocation.
         if target.revoked_at is not None or target.replaced_by_hash is not None:
             for row in self._tokens.values():
                 if row.family_id == target.family_id and row.revoked_at is None:
-                    row.revoked_at = now
+                    row.revoked_at = effective_now
             raise InvalidRefreshTokenError("refresh token reuse detected")
 
         if user.status != "active":
             raise InvalidRefreshTokenError("user inactive")
 
-        if target.expires_at <= now:
+        if target.expires_at <= effective_now:
             raise InvalidRefreshTokenError("refresh token expired")
 
         new_raw = generate_refresh_token()
         new_hash = hash_refresh_token(new_raw)
-        target.revoked_at = now
+        target.revoked_at = effective_now
         target.replaced_by_hash = new_hash
         self._tokens[new_hash] = RefreshTokenRecord(
             token_hash=new_hash,
@@ -272,7 +281,7 @@ class InMemoryAuthRepository(AuthRepository):
             expires_at=target.expires_at,
             revoked_at=None,
             replaced_by_hash=None,
-            created_at=now,
+            created_at=effective_now,
         )
         return RefreshRotationResult(
             user=user,
@@ -280,6 +289,7 @@ class InMemoryAuthRepository(AuthRepository):
             auth_time=target.auth_time,
             family_id=target.family_id,
             refresh_expires_at=target.expires_at,
+            rotated_at=effective_now,
         )
 
     async def revoke_refresh_token(self, raw_token: str, *, now: datetime) -> bool:
@@ -478,7 +488,8 @@ class AsyncpgAuthRepository(AuthRepository):
         self,
         raw_token: str,
         *,
-        now: datetime,
+        now: Optional[datetime] = None,
+        now_fn: Optional[Callable[[], datetime]] = None,
         device_info: Optional[str] = None,
     ) -> RefreshRotationResult:
         token_hash = hash_refresh_token(raw_token)
@@ -525,24 +536,29 @@ class AsyncpgAuthRepository(AuthRepository):
                     str(family_id),
                 )
 
-                family_rows = await conn.fetch(
+                target = await conn.fetchrow(
                     """
                     SELECT token_hash, user_id, family_id, device_info, auth_time,
                            expires_at, revoked_at, replaced_by_hash, created_at
                     FROM public.refresh_tokens
-                    WHERE family_id = $1
-                    ORDER BY created_at, token_hash
+                    WHERE token_hash = $1
                     FOR UPDATE
                     """,
-                    family_id,
+                    token_hash,
                 )
-                target = next((r for r in family_rows if r["token_hash"] == token_hash), None)
                 if (
                     target is None
                     or target["user_id"] != user_id
                     or target["family_id"] != family_id
                 ):
                     raise InvalidRefreshTokenError("refresh token not found")
+
+                # Sample effective_now AFTER acquiring all locks so expiry checks post-wait time.
+                effective_now = (
+                    now
+                    if now is not None
+                    else (now_fn() if now_fn is not None else datetime.now(timezone.utc))
+                )
 
                 # Check reuse BEFORE status & expiry and commit family revocation outside any exception.
                 if target["revoked_at"] is not None or target["replaced_by_hash"] is not None:
@@ -553,12 +569,12 @@ class AsyncpgAuthRepository(AuthRepository):
                          WHERE family_id = $1 AND revoked_at IS NULL
                         """,
                         family_id,
-                        now,
+                        effective_now,
                     )
                     reused = True
                 elif user_row["status"] != "active":
                     inactive = True
-                elif target["expires_at"] <= now:
+                elif target["expires_at"] <= effective_now:
                     expired = True
                 else:
                     effective_device = (
@@ -585,7 +601,7 @@ class AsyncpgAuthRepository(AuthRepository):
                         effective_device,
                         target["auth_time"],
                         target["expires_at"],
-                        now,
+                        effective_now,
                     )
                     await conn.execute(
                         """
@@ -595,7 +611,7 @@ class AsyncpgAuthRepository(AuthRepository):
                          WHERE token_hash = $1
                         """,
                         token_hash,
-                        now,
+                        effective_now,
                         new_hash,
                     )
                     result = RefreshRotationResult(
@@ -604,6 +620,7 @@ class AsyncpgAuthRepository(AuthRepository):
                         auth_time=target["auth_time"],
                         family_id=family_id,
                         refresh_expires_at=target["expires_at"],
+                        rotated_at=effective_now,
                     )
 
         if reused:

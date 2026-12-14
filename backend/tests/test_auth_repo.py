@@ -191,9 +191,13 @@ def test_asyncpg_auth_repo_lock_order_and_reuse_commit_contracts() -> None:
 
         async def fetch(self, sql, *args):
             sql_log.append(("fetch", sql, args))
+            return []
+
+        async def fetchrow(self, sql, *args):
+            sql_log.append(("fetchrow", sql, args))
             if "FROM public.refresh_tokens" in sql and "FOR UPDATE" in sql:
-                return [
-                    {
+                if self._mode == "reuse":
+                    return {
                         "token_hash": hash_refresh_token("reused-tok"),
                         "user_id": uid,
                         "family_id": fam,
@@ -204,11 +208,17 @@ def test_asyncpg_auth_repo_lock_order_and_reuse_commit_contracts() -> None:
                         "replaced_by_hash": "1" * 64,
                         "created_at": NOW,
                     }
-                ]
-            return []
-
-        async def fetchrow(self, sql, *args):
-            sql_log.append(("fetchrow", sql, args))
+                return {
+                    "token_hash": hash_refresh_token("active-tok"),
+                    "user_id": uid,
+                    "family_id": fam,
+                    "device_info": None,
+                    "auth_time": NOW,
+                    "expires_at": NOW + timedelta(minutes=30),
+                    "revoked_at": None,
+                    "replaced_by_hash": None,
+                    "created_at": NOW,
+                }
             if "FROM public.refresh_tokens" in sql and "FOR UPDATE" not in sql:
                 return {"user_id": uid, "family_id": fam}
             if "FROM public.users" in sql and "FOR KEY SHARE" in sql:
@@ -217,7 +227,7 @@ def test_asyncpg_auth_repo_lock_order_and_reuse_commit_contracts() -> None:
                     "email": "u@example.com",
                     "password_hash": "hash",
                     "display_name": None,
-                    "status": "disabled",
+                    "status": "disabled" if self._mode == "reuse" else "active",
                     "created_at": NOW,
                     "updated_at": NOW,
                 }
@@ -258,9 +268,25 @@ def test_asyncpg_auth_repo_lock_order_and_reuse_commit_contracts() -> None:
     idx_pre_tx = next(i for i, s in enumerate(op_sqls) if "FROM public.refresh_tokens" in s and "FOR UPDATE" not in s)
     idx_users_lock = next(i for i, s in enumerate(op_sqls) if "FROM public.users" in s and "FOR KEY SHARE" in s)
     idx_rtfam = next(i for i, s in enumerate(op_sqls) if "pg_advisory_xact_lock(hashtextextended('rtfam:' || $1::text, 0))" in s)
-    idx_rt_lock = next(i for i, s in enumerate(op_sqls) if "FROM public.refresh_tokens" in s and "FOR UPDATE" in s)
+    idx_rt_lock = next(
+        i
+        for i, s in enumerate(op_sqls)
+        if "FROM public.refresh_tokens" in s and "WHERE token_hash = $1" in s and "FOR UPDATE" in s
+    )
+    assert not any("WHERE family_id = $1" in s and "FOR UPDATE" in s for s in op_sqls)
     idx_revoke = next(i for i, s in enumerate(op_sqls) if "UPDATE public.refresh_tokens" in s and "family_id = $1" in s)
     assert idx_pre_tx < idx_users_lock < idx_rtfam < idx_rt_lock < idx_revoke
+
+    # 1a. Post-lock expiry check: now_fn sampled AFTER lock rejects an active token that expired while waiting
+    sql_log.clear()
+    expiring_repo = AsyncpgAuthRepository(_FakePool("active"))
+    with pytest.raises(InvalidRefreshTokenError, match="expired"):
+        asyncio.run(
+            expiring_repo.rotate_refresh_token(
+                "active-tok",
+                now_fn=lambda: NOW + timedelta(minutes=31),
+            )
+        )
 
     # 1b. get_user_by_email uses lower(email) = $1
     sql_log.clear()

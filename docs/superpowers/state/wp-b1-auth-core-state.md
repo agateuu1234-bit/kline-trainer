@@ -63,9 +63,20 @@
 - Round 7: `CHANGES_REQUIRED` — 1 sole remaining Major finding (Task 8 `/readyz` `urllib.request.urlopen` wrapped in `subprocess.run([sys.executable, "-c", ...], timeout=min(3.0, rem))`). User approved Option B to fix and begin Tasks 2–8 immediately.
 
 ### 5.3 Pre-PR Review
-- Status: `PENDING` (runs against committed `HEAD`; final verdict persisted in untracked `.agc/tasks/wp-b1-auth-core.json` and PR description so pushed `HEAD` matches the L3 Pre-PR reviewed SHA)
+- Status: `IN_PROGRESS` (Round 1 `CHANGES_REQUIRED` on `dba1709b`; fixes implemented, Round 2 pending on new committed `HEAD`; final verdict persisted in untracked `.agc/tasks/wp-b1-auth-core.json` and PR description so pushed `HEAD` matches the L3 Pre-PR reviewed SHA)
+- Round 1 (`dba1709b`): `CHANGES_REQUIRED` — 8 Major + 1 Minor (`openai-codex/gpt-6.2-sol`, `effort=high`):
+  1. Major: Require dedicated `AUTH_TEST_DATABASE_URL` (no `DATABASE_URL` fallback + regex DB guard + no `pilot_meta` guard) in `auth_core_pg_integration.py` & `schema-smoke.yml`.
+  2. Major: Lock `public.training_sets, public.user_training_sets IN SHARE MODE`, set `search_path = public, pg_temp`, validate exact normalized `pg_get_constraintdef`/`pg_get_indexdef` + `convalidated`/`indisvalid` in `0008/forward.sql`, and add drifted-PK rehearsal test in `0008/rehearse.sh`.
+  3. Major: Lock only `WHERE token_hash = $1 FOR UPDATE` (under `users` -> `rtfam:` advisory lock) and sample post-lock `now` for expiry & minted `iat`/`exp` in `rotate_refresh_token`.
+  4. Major: Abort incomplete/disconnected request streams in `AuthBodyLimitMiddleware` without calling downstream app.
+  5. Major: Replace immutable `str` password on `_ScryptJob` with zero-wiped `bytearray` + pre-claim cancel check in `scrypt_pool.py`.
+  6. Major: Enforce `Cache-Control: no-store`, `Pragma: no-cache`, and `ErrorResponse` `{"error": ...}` on `/auth*` 404/405/422/401/429 paths in `main.py`.
+  7. Major: Order `PILOT_RESET_TABLES` `users`-first before `refresh_tokens` and `user_training_sets` in `qmt_pilot_db.py`.
+  8. Major: Add deterministic `asyncio.Event` barrier test proving concurrent `DELETE /auth/account` vs `status='disabled'` returns `401` and preserves `user_training_sets`, plus concurrent `/training-set/{id}/confirm` in `auth_core_pg_integration.py`.
+  9. Minor: Update stale docstring in `publish_manifest.py` (`1.20`/`0007` -> `1.21`/`0008_auth_core`).
+- Round 2: `PENDING` (to run immediately after re-verifying all gates on new `HEAD`).
 
-## 6. Verification Evidence Log (Pre-Commit / Re-Verified on Committed `HEAD`)
+## 6. Verification Evidence Log (To Be Re-Verified on New Committed `HEAD`)
 - Full backend `pytest`: `1325 passed, 29 skipped, 1 warning in 133.55s` (Linux-only `test_nas_expose_watchdog_flock.py` skips expected on macOS; `0 failed`).
 - iOS `swift test`: `2665 tests in 317 suites passed` (`0 failed`).
 - Live PG 15.12 integration suites (0-skip JUnit gate): `auth_core_pg_integration.py` `5 passed in 1.22s` + `pilot_pg_integration.py` `9 passed in 5.22s` (`0 skipped / 0 failed / 0 errored`).
