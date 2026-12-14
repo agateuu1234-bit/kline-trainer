@@ -85,3 +85,16 @@
 - **Rounds:** 1 / 3 / 6
 - **Outcome:** `PASS` (0 Critical, 0 Major, 3 Minor, 2 Suggestion)
 - **Dispositions:** Adopted Minor 1 (pre-declared `SettingsChartStyleSelection.swift` & `SettingsChartStyleHostPreview.swift` split for <500-line SwiftLint compliance), Minor 2 (clarified deterministic EMA12/EMA26/DIF/DEA/MACD computation in `linkedPreviewData`), Minor 3 (explicitly noted polyline-only sub-charts unaffected), Suggestion 4 (`numericValue` instead of `rawValue`), and Suggestion 5 (explicitly documented `KLineView+SubCharts.swift` internal dispatch reading `self.renderState.subChartBarStyle`).
+
+---
+
+## L2 Pre-PR Review Ledger
+- **Round 1:**
+  - **Target commit:** `14c8f4bf1f4ee97900923f2649258a6223daab5d` (diff against `origin/main` `b19172dd`)
+  - **Tier / Reviewer:** `L2 — Deep` (`omp / opencode-go/glm-5.3 / high`, exit=0)
+  - **Outcome:** `VERDICT: PASS` (0 Critical, 0 Major, 2 Minor, 4 Suggestion)
+  - **Dispositions:** Resolved Minor 1 (`SettingsChartStyleView.swift` dead `summarySubtitle(for:)` overload deleted), Minor 2 (`SettingsChartStyleHostPreview.swift` macOS host canvas fidelity aligned for `extremeEnvelope`, `openCloseRibbon`, `statisticalErrorBar`), Suggestion 1 (`SubChartBarUIKitRenderer.swift` color lookup cached outside loops), and Suggestion 4 (`Theme.swift` `SubChartBarAlpha.lollipopStem = 0.65`); synced `docs/superpowers/acceptance/2026-09-01-finalize-alert-truthful-exit.md` (`1864→2941`) for `FinalizeFailureAlertSourceGuardTests`.
+- **Round 2 (Delta Confirmation):**
+  - **Target commit:** `13bc666c8a07d2dc657d46034d5462e5d5488d79` (delta `14c8f4bf..HEAD`, all post-edit verification gates re-run and green)
+  - **Tier / Reviewer:** `L2 — Deep` (`omp / opencode-go/glm-5.3 / high`, exit=0)
+  - **Outcome:** `VERDICT: PASS` (0 Critical, 0 Major, 2 non-blocking host-only Minor cosmetic notes in `SettingsChartStyleHostPreview.swift`, 1 pre-existing Suggestion)
