@@ -202,9 +202,11 @@ Catalyst 真实手势通道：.textTail 拖动提交后更新 tailAnchor 并保 
 T5 正序（真实路径）：标记 + 节点同锚，走 KLineView.draw(_:) 真实派发 ⇒ 节点中心仍是节点色（日间纯黑）
 ⭐正向对照：移走标记后同一点仍是节点色 —— 证明上面那条不是恒真
 ⭐反向对照：测试内部把两次绘制换序（不改生产代码）⇒ 同一点变成标记色，证明 T5 有判别力
+UIKit 7 种非柱状形态在正常与极窄/单根/一字板边界均无崩溃且各异
 KLineView.drawDrawings 与 DrawingLoupeView 对 ghostDrawingIDs 使用 0.30 透明度渲染
 KLineView.drawSelectionNodes 在 selectedDrawingIsReadOnly == true 时绘制 #8E8E93 空心只读节点
 ChartContainerView 复盘态可拖动 .review 线，禁止拖动 .original 只读线
+UIKit 7 种副图形态在 VOL 与 MACD 上渲染各自可区分且不遮挡 DIF/DEA 折线
 P3 文字工具：三种形式（borderTransparent / borderFilled / plain）真 KLineView 绘制非空且像素彼此可区分
 P3 文字工具：活跃 .creating 与 .editing 空草稿预览绘制占位轮廓
 P3 文字工具：ChartContainerView.handleDrawingTap 落 .text 进创建态，再点图区一次定稿不落第二个气泡

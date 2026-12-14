@@ -6,11 +6,13 @@ import Foundation
 public enum CandleGlyphGroup: String, CaseIterable, Equatable, Hashable, Sendable {
     case classic
     case minimalGeometric
+    case telemetryAndDots
 
     public var title: String {
         switch self {
         case .classic: return "经典 K 线"
         case .minimalGeometric: return "极简几何形态"
+        case .telemetryAndDots: return "流线与点云"
         }
     }
 
@@ -34,6 +36,16 @@ public enum CandleGlyphGroup: String, CaseIterable, Equatable, Hashable, Sendabl
                 .soft3DCylinder,
                 .stepRibbonBlocks
             ]
+        case .telemetryAndDots:
+            return [
+                .extremeEnvelope,
+                .openCloseRibbon,
+                .closeLineExtremeDots,
+                .ecgPathLine,
+                .statisticalErrorBar,
+                .horizontalDash,
+                .directionalChevron
+            ]
         }
     }
 }
@@ -55,6 +67,15 @@ public enum CandleGlyphStyle: String, Codable, CaseIterable, Equatable, Hashable
     case soft3DCylinder
     case stepRibbonBlocks
 
+    // Telemetry & Dots (7)
+    case extremeEnvelope
+    case openCloseRibbon
+    case closeLineExtremeDots
+    case ecgPathLine
+    case statisticalErrorBar
+    case horizontalDash
+    case directionalChevron
+
     /// 与现网 KLineView+Candles 默认全实心口径保持一致，确保老版本升级零视觉突变。
     public static let `default`: CandleGlyphStyle = .allSolid
 
@@ -71,6 +92,9 @@ public enum CandleGlyphStyle: String, Codable, CaseIterable, Equatable, Hashable
             return .classic
         case .tightWaterfallBlocks, .roundedCapsule, .dumbbell, .ellipseBubble, .soft3DCylinder, .stepRibbonBlocks:
             return .minimalGeometric
+        case .extremeEnvelope, .openCloseRibbon, .closeLineExtremeDots, .ecgPathLine,
+             .statisticalErrorBar, .horizontalDash, .directionalChevron:
+            return .telemetryAndDots
         }
     }
 
@@ -135,6 +159,34 @@ public enum CandleGlyphStyle: String, Codable, CaseIterable, Equatable, Hashable
         .stepRibbonBlocks: Metadata(
             name: "阶梯流线块",
             description: "以收盘价阶梯折线为主视觉，搭配柔和半透明开收色块。"
+        ),
+        .extremeEnvelope: Metadata(
+            name: "极值包络带",
+            description: "连续半透明高低包络带叠加按涨跌分段着色的收盘折线。"
+        ),
+        .openCloseRibbon: Metadata(
+            name: "开收双轨丝带",
+            description: "虚线开盘轨迹与实线收盘轨迹之间填充柔和方向丝带，辅以极淡高低微点。"
+        ),
+        .closeLineExtremeDots: Metadata(
+            name: "折线 + 极值点",
+            description: "去除竖向影线，以连续收盘折线搭配悬浮高低极值散点。"
+        ),
+        .ecgPathLine: Metadata(
+            name: "心电折线",
+            description: "按时间顺序连续串联开、低、高、收节点的脉冲式折线。"
+        ),
+        .statisticalErrorBar: Metadata(
+            name: "统计误差棒",
+            description: "细竖线与上下短横帽标记高低区间，空心圆点标记开盘、实心菱形标记收盘。"
+        ),
+        .horizontalDash: Metadata(
+            name: "水平音符横杠",
+            description: "隐藏竖向柱体，以饱和收盘横杠与细淡开盘短杠表达价格落点。"
+        ),
+        .directionalChevron: Metadata(
+            name: "方向折角点云",
+            description: "在实体中点按幅度缩放方向折角箭头，并保留极淡高低边界微点。"
         )
     ]
 }

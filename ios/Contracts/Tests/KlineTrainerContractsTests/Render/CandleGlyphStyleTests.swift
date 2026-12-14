@@ -68,17 +68,21 @@ struct CandleGlyphStyleTests {
 
     // MARK: - 元数据、编码与文案边界
 
-    @Test("枚举全集 12 种、分组互斥完备、Codable 与容错解码")
+    @Test("枚举全集 19 种、分组互斥完备、Codable 与容错解码")
     func enumMetadataAndCodable() throws {
-        #expect(CandleGlyphStyle.allCases.count == 12)
+        #expect(CandleGlyphStyle.allCases.count == 19)
         #expect(CandleGlyphStyle.default == .allSolid)
 
         let classic = CandleGlyphGroup.classic.styles
         let minimal = CandleGlyphGroup.minimalGeometric.styles
+        let telemetry = CandleGlyphGroup.telemetryAndDots.styles
         #expect(classic.count == 6)
         #expect(minimal.count == 6)
+        #expect(telemetry.count == 7)
         #expect(Set(classic).isDisjoint(with: Set(minimal)))
-        #expect(Set(classic + minimal) == Set(CandleGlyphStyle.allCases))
+        #expect(Set(classic).isDisjoint(with: Set(telemetry)))
+        #expect(Set(minimal).isDisjoint(with: Set(telemetry)))
+        #expect(Set(classic + minimal + telemetry) == Set(CandleGlyphStyle.allCases))
 
         let encoder = JSONEncoder()
         let decoder = JSONDecoder()

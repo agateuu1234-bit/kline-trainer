@@ -49,6 +49,12 @@ public struct AppColorRGBA: Equatable, Sendable {
             alpha: alpha + (other.alpha - alpha) * t
         )
     }
+
+    /// 调整透明度并夹取到 [0, 1]，用于各调色板皮肤派生柔和包络与参考色。
+    public func withAlpha(_ alpha: Double) -> AppColorRGBA {
+        let safeAlpha = alpha.isFinite ? min(max(0, alpha), 1) : self.alpha
+        return AppColorRGBA(red: red, green: green, blue: blue, alpha: safeAlpha)
+    }
 }
 
 /// 13 默认色 token（spec 字面 8 + "..."派生 5；中文红涨绿跌；v1.5 §2 DIF白/DEA黄）。
@@ -129,6 +135,36 @@ public struct AppPalette: Equatable, Sendable {
     public var candleStepLine: AppColorRGBA {
         candleUp
     }
+
+    // MARK: - WP-A1b 非柱状线型/点云与副图派生语义色阶（供 WP-A2 皮肤无缝接管）
+
+    public var candleEnvelopeFill: AppColorRGBA {
+        text.blended(with: background, fraction: 0.35).withAlpha(0.14)
+    }
+
+    public var candleEnvelopeStroke: AppColorRGBA {
+        text.blended(with: background, fraction: 0.35).withAlpha(0.32)
+    }
+
+    public var candleOpenReference: AppColorRGBA {
+        text.blended(with: background, fraction: 0.30).withAlpha(0.45)
+    }
+
+    public var candleSubtleDot: AppColorRGBA {
+        text.blended(with: background, fraction: 0.35)
+    }
+
+    public var subChartNeutralStroke: AppColorRGBA {
+        text.blended(with: background, fraction: 0.35)
+    }
+
+    public var subChartNeutralSoft: AppColorRGBA {
+        text.blended(with: background, fraction: 0.35).withAlpha(0.18)
+    }
+
+    public var subChartZeroLine: AppColorRGBA {
+        gridLine.withAlpha(min(1.0, gridLine.alpha * 1.4))
+    }
 }
 
 /// 跨平台共享透明度比例常量，确保 UIKit 主图与 SwiftUI 预览采用同一透明度策略且无硬编码分散。
@@ -138,6 +174,26 @@ public enum CandleGlyphAlpha {
     public static let ellipseFill: Double = 0.84
     public static let stepUpBlock: Double = 0.18
     public static let stepDownBlock: Double = 0.34
+    public static let ribbonFill: Double = 0.22
+    public static let subtleExtremeDot: Double = 0.45
+    public static let extremeScatterDot: Double = 0.55
+    public static let errorBarSpine: Double = 0.65
+    public static let errorBarOpen: Double = 0.85
+    public static let horizontalDashDot: Double = 0.35
+    public static let horizontalDashOpen: Double = 0.55
+    public static let chevronDot: Double = 0.32
+    public static let chevronStroke: Double = 0.95
+}
+
+/// 副图去柱状形态共享透明度比例常量，统一 UIKit 渲染与 host 预览的视觉层次。
+public enum SubChartBarAlpha {
+    public static let tightUnipolar: Double = 0.72
+    public static let tightBipolar: Double = 0.66
+    public static let bipolarSoftFill: Double = 0.22
+    public static let mountainStroke: Double = 0.85
+    public static let symWaveBipolarFill: Double = 0.16
+    public static let lollipopStem: Double = 0.62
+    public static let lollipopHead: Double = 0.95
 }
 
 /// `display_mode` → `preferredColorScheme` 偏好：true=强制夜间 / false=强制白天 / nil=跟随系统。
@@ -211,15 +267,26 @@ public struct UIChartPalette: Sendable {
     public let macdBarPositive, macdBarNegative, profitRed, lossGreen: UIColor
     public let background, gridLine, text: UIColor
 
-    // MARK: - WP-A1 预置缓存色阶与透明度契约（WP-A2 按皮肤覆写）
+    // MARK: - WP-A1 / WP-A1b 预置缓存色阶与透明度契约（WP-A2 按皮肤覆写）
     public let candleUpStroke, candleUpFill, candleDownStroke, candleDownFill: UIColor
     public let candleUpCylinderHighlight, candleDownCylinderHighlight, candleStepLine: UIColor
+    public let candleEnvelopeFill, candleEnvelopeStroke, candleOpenReference, candleSubtleDot: UIColor
+    public let subChartNeutralStroke, subChartNeutralSoft, subChartZeroLine: UIColor
 
     public static let candleCapsuleOuterAlpha: CGFloat = CGFloat(CandleGlyphAlpha.capsuleOuter)
     public static let candleDumbbellSpineAlpha: CGFloat = CGFloat(CandleGlyphAlpha.dumbbellSpine)
     public static let candleEllipseFillAlpha: CGFloat = CGFloat(CandleGlyphAlpha.ellipseFill)
     public static let candleStepUpBlockAlpha: CGFloat = CGFloat(CandleGlyphAlpha.stepUpBlock)
     public static let candleStepDownBlockAlpha: CGFloat = CGFloat(CandleGlyphAlpha.stepDownBlock)
+    public static let candleRibbonFillAlpha: CGFloat = CGFloat(CandleGlyphAlpha.ribbonFill)
+    public static let candleSubtleExtremeDotAlpha: CGFloat = CGFloat(CandleGlyphAlpha.subtleExtremeDot)
+    public static let candleExtremeScatterDotAlpha: CGFloat = CGFloat(CandleGlyphAlpha.extremeScatterDot)
+    public static let candleErrorBarSpineAlpha: CGFloat = CGFloat(CandleGlyphAlpha.errorBarSpine)
+    public static let candleErrorBarOpenAlpha: CGFloat = CGFloat(CandleGlyphAlpha.errorBarOpen)
+    public static let candleHorizontalDashDotAlpha: CGFloat = CGFloat(CandleGlyphAlpha.horizontalDashDot)
+    public static let candleHorizontalDashOpenAlpha: CGFloat = CGFloat(CandleGlyphAlpha.horizontalDashOpen)
+    public static let candleChevronDotAlpha: CGFloat = CGFloat(CandleGlyphAlpha.chevronDot)
+    public static let candleChevronStrokeAlpha: CGFloat = CGFloat(CandleGlyphAlpha.chevronStroke)
 
     public init(_ p: AppPalette) {
         candleUp = UIColor(rgba: p.candleUp);   candleDown = UIColor(rgba: p.candleDown)
@@ -236,6 +303,13 @@ public struct UIChartPalette: Sendable {
         candleUpCylinderHighlight = UIColor(rgba: p.candleUpCylinderHighlight)
         candleDownCylinderHighlight = UIColor(rgba: p.candleDownCylinderHighlight)
         candleStepLine = UIColor(rgba: p.candleStepLine)
+        candleEnvelopeFill = UIColor(rgba: p.candleEnvelopeFill)
+        candleEnvelopeStroke = UIColor(rgba: p.candleEnvelopeStroke)
+        candleOpenReference = UIColor(rgba: p.candleOpenReference)
+        candleSubtleDot = UIColor(rgba: p.candleSubtleDot)
+        subChartNeutralStroke = UIColor(rgba: p.subChartNeutralStroke)
+        subChartNeutralSoft = UIColor(rgba: p.subChartNeutralSoft)
+        subChartZeroLine = UIColor(rgba: p.subChartZeroLine)
     }
 
     public static let dark  = UIChartPalette(.dark)

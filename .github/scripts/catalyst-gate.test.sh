@@ -697,13 +697,15 @@ expect 1 total-baseline-above-delta.log  "高于上限" \
 #   新增 UIKit 集成测试 `DrawingLoupeIntegrationTests.phoneDualPaneLoupeHostFillsFullOppositePanelAndRespectsSafeInsets`（+1），实得 2907 / uikit 245。pass-main-current.log 与 all-passed.tests.json 已用本轮真 Mac Catalyst 构建同步重裁。
 #   【WP-A1 · K 线 12 种多形态 + Heikin-Ashi 视觉/撮合隔离 + 全局设置预览】total 2910→2929（+19），uikit 246→247（+1）：
 #   新增 `CandleGlyphStyleTests`（+5：含 +1 UIKit `UIKit 12 种 K 线形态与浅深双色渲染像素差异校验`）、`HeikinAshiIsolationTests`（+8）、`SettingsChartStyleViewTests`（+6）与 Persistence（由 host swift test 执行），实得 2929 / uikit 247。pass-main-current.log 与 all-passed.tests.json 已用本轮真 Mac Catalyst 构建同步重裁。
+#   【WP-A1b · 主图 7 种非柱状形态 + 副图 7 种去柱状形态引擎 + 主/副图联动实时预览】total 2929→2941（+12），uikit 247→249（+2）：
+#   新增 `NonBarCandleGlyphStyleTests`（+5：含 +1 UIKit `UIKit 7 种非柱状形态在正常与极窄/单根/一字板边界均无崩溃且各异`）、`SubChartBarStyleTests`（+7：含 +1 UIKit `UIKit 7 种副图形态在 VOL 与 MACD 上渲染各自可区分且不遮挡 DIF/DEA 折线`）与 Persistence（由 host swift test 执行），实得 2941 / uikit 249。pass-main-current.log 与 all-passed.tests.json 已用本轮真 Mac Catalyst 构建同步重裁。
 out=$(env -u UIKIT_EXPECTED_TESTS_SCRIPT -u CATALYST_TOTAL_BASELINE_FILE bash "$GATE" "$FIX/pass-main-current.log" 2>&1)
 got=$?
-if [ "$got" -eq 0 ] && grep -qF "GATE PASS" <<<"$out" && grep -qF "Test run with 2929 tests" <<<"$out"; then
-    echo "  ok   — 活基线覆盖：代表当前分支的真日志经活基线（uikit 247 / total 2929）→ GATE PASS 且回显 2929 (exit=$got)"
+if [ "$got" -eq 0 ] && grep -qF "GATE PASS" <<<"$out" && grep -qF "Test run with 2941 tests" <<<"$out"; then
+    echo "  ok   — 活基线覆盖：代表当前分支的真日志经活基线（uikit 249 / total 2941）→ GATE PASS 且回显 2941 (exit=$got)"
     PASSED=$((PASSED + 1))
 else
-    echo "  FAIL — 活基线覆盖本该 GATE PASS 且回显 2929，实得 exit=$got, out=$out"
+    echo "  FAIL — 活基线覆盖本该 GATE PASS 且回显 2941，实得 exit=$got, out=$out"
     FAILED=$((FAILED + 1))
 fi
 

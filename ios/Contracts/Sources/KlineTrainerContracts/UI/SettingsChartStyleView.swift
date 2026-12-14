@@ -1,20 +1,29 @@
 // ios/Contracts/Sources/KlineTrainerContracts/UI/SettingsChartStyleView.swift
-// WP-A1：全局「K 线形态」设置页、实时预览画布与平台无关辅助模型。
+// WP-A1 / WP-A1b：全局「K 线形态」设置页、主/副图联动实时预览与平台无关辅助模型。
 
 import Foundation
-import Observation
 import SwiftUI
 #if canImport(UIKit)
 import UIKit
 #endif
 
-// MARK: - 平台无关纯内容与乐观状态机
+// MARK: - 平台无关纯内容与主/副图联动预览数据
 
 public enum SettingsChartStyleContent {
     public static let pageTitle = "K 线形态"
     public static let entryTitle = "K 线形态"
+    public static let mainSectionTabTitle = "主图形态"
+    public static let subChartSectionTitle = "副图柱图形态"
     public static let heikinAshiNote =
         "仅切换主图视觉形态；平均 K 线模式下技术指标、画线吸附、十字光标读数与撮合价格仍严格使用真实 K 线价格。"
+
+    public struct LinkedPreviewData: Equatable, Sendable {
+        public let candles: ArraySlice<KLineCandle>
+        public let mainViewport: ChartViewport
+        public let mainFrame: CGRect
+        public let volumeSlot: SubChartRenderData
+        public let macdSlot: SubChartRenderData
+    }
 
     public static func groupHeader(for group: CandleGlyphGroup) -> String {
         group.title
@@ -26,6 +35,13 @@ public enum SettingsChartStyleContent {
 
     public static func summarySubtitle(for style: CandleGlyphStyle) -> String {
         style.displayName
+    }
+
+    public static func summarySubtitle(
+        candleStyle: CandleGlyphStyle,
+        subChartStyle: SubChartBarStyle
+    ) -> String {
+        "\(candleStyle.displayName) · \(subChartStyle.displayName)"
     }
 
     private struct PreviewBarSpec {
@@ -88,7 +104,7 @@ public enum SettingsChartStyleContent {
         }
     }()
 
-    /// 生成预览画布使用的几何与序列快照（`heikinAshi` 仅切换渲染序列）。
+    /// 生成主图预览画布使用的几何与序列快照（`heikinAshi` 仅切换渲染序列）。
     public static func previewRenderInput(
         for style: CandleGlyphStyle,
         size: CGSize
@@ -96,165 +112,187 @@ public enum SettingsChartStyleContent {
         let base = previewSampleCandles
         let slice = style == .heikinAshi ? HeikinAshiTransform.candles(from: base)[...] : base[...]
         let insetFrame = CGRect(x: 8, y: 8, width: max(1, size.width - 16), height: max(1, size.height - 16))
-        let count = slice.count
-        let slotWidth = count > 0 ? insetFrame.width / CGFloat(count) : 8
+        let viewport = makeCoaxialViewport(candles: slice, frame: insetFrame)
+        return (slice, viewport)
+    }
+
+    /// 生成同轴联动预览数据（主图 + VOL + MACD，严格共享同一水平槽位与中心 X）。
+    public static func linkedPreviewData(
+        candleStyle: CandleGlyphStyle,
+        size: CGSize
+    ) -> LinkedPreviewData {
+        let base = previewSampleCandles
+        let slice = candleStyle == .heikinAshi ? HeikinAshiTransform.candles(from: base)[...] : base[...]
+        let padX: CGFloat = 10
+        let padY: CGFloat = 8
+        let gap: CGFloat = 8
+        let availW = max(1, size.width - padX * 2)
+        let availH = max(12, size.height - padY * 2 - gap * 2)
+        let mainH = (availH * 0.56).rounded(.down)
+        let volH = (availH * 0.19).rounded(.down)
+        let macdH = max(4, availH - mainH - volH)
+
+        let mainFrame = CGRect(x: padX, y: padY, width: availW, height: mainH)
+        let volFrame = CGRect(x: padX, y: mainFrame.maxY + gap, width: availW, height: volH)
+        let macdFrame = CGRect(x: padX, y: volFrame.maxY + gap, width: availW, height: macdH)
+        let mainViewport = makeCoaxialViewport(candles: slice, frame: mainFrame)
+
+        let volumeSlot = buildPreviewVolumeSlot(base: base, frame: volFrame, viewport: mainViewport)
+        let macdSlot = buildPreviewMacdSlot(base: base, frame: macdFrame, viewport: mainViewport)
+        return LinkedPreviewData(
+            candles: slice,
+            mainViewport: mainViewport,
+            mainFrame: mainFrame,
+            volumeSlot: volumeSlot,
+            macdSlot: macdSlot
+        )
+    }
+
+    private static func makeCoaxialViewport(
+        candles: ArraySlice<KLineCandle>,
+        frame: CGRect
+    ) -> ChartViewport {
+        let count = candles.count
+        let slotWidth = count > 0 ? frame.width / CGFloat(count) : 8
         let geometry = ChartGeometry(
             candleStep: slotWidth,
             candleWidth: max(2, slotWidth * 0.68),
             gap: max(0.5, slotWidth * 0.32)
         )
-        let priceRange = PriceRange.calculate(from: slice)
-        let viewport = ChartViewport(
+        return ChartViewport(
             startIndex: 0,
             visibleCount: count,
-            pixelShift: insetFrame.minX + slotWidth * 0.5,
+            pixelShift: frame.minX + slotWidth * 0.5,
             geometry: geometry,
-            priceRange: priceRange,
-            mainChartFrame: insetFrame
-        )
-        return (slice, viewport)
-    }
-}
-
-/// 平台无关的「K 线形态」乐观选择状态机：保证设置页点击即切换并在快速连点下防止旧任务回滚覆盖最新选择。
-public struct OptimisticCandleGlyphStyleState: Equatable, Sendable {
-    public private(set) var selectedStyle: CandleGlyphStyle
-    private var latestToken: UInt64 = 0
-    private var inFlightToken: UInt64 = 0
-
-    public init(initialStyle: CandleGlyphStyle) {
-        self.selectedStyle = initialStyle
-    }
-
-    public mutating func select(_ newStyle: CandleGlyphStyle) -> UInt64? {
-        guard newStyle != selectedStyle else { return nil }
-        selectedStyle = newStyle
-        latestToken &+= 1
-        inFlightToken = latestToken
-        return latestToken
-    }
-
-    public mutating func completeSuccess(token: UInt64) {
-        if inFlightToken == token {
-            inFlightToken = 0
-        }
-    }
-
-    @discardableResult
-    public mutating func failAndRollbackIfLatest(token: UInt64, storeStyle: CandleGlyphStyle) -> Bool {
-        guard latestToken == token else { return false }
-        selectedStyle = storeStyle
-        inFlightToken = 0
-        return true
-    }
-
-    public mutating func syncFromStore(_ storeStyle: CandleGlyphStyle) {
-        guard inFlightToken == 0, selectedStyle != storeStyle else { return }
-        selectedStyle = storeStyle
-    }
-}
-
-/// 同步串行化合并协调器：确保用户快速连点形态时按点击顺序同步排队并在单条串行写队列中合并最新目标，
-/// 彻底避免多条独立 Task 竞态倒挂导致较早选择覆盖较晚选择。
-@MainActor
-@Observable
-public final class ChartStyleSelectionController {
-    public private(set) var selectionState: OptimisticCandleGlyphStyleState
-    public private(set) var failureSequence: Int = 0
-    public private(set) var lastFailureMessage: String?
-
-    @ObservationIgnored private let persist: @MainActor (CandleGlyphStyle) async throws -> Void
-    @ObservationIgnored private let currentStoreStyle: @MainActor () -> CandleGlyphStyle
-    @ObservationIgnored private var pendingTarget: (style: CandleGlyphStyle, token: UInt64)?
-    @ObservationIgnored private var drainTask: Task<Void, Never>?
-
-    private struct WeakStoreEntry {
-        weak var store: SettingsStore?
-        let controller: ChartStyleSelectionController
-    }
-
-    private static var sharedControllers: [ObjectIdentifier: WeakStoreEntry] = [:]
-
-    public var selectedStyle: CandleGlyphStyle {
-        selectionState.selectedStyle
-    }
-
-    /// 按 `SettingsStore` 实例生命周期复用同一串行选择协调器，
-    /// 确保用户在保存仍处于异步挂起时退出并重新进入设置页，后续点击仍排队在同一串行队列中合并。
-    public static func shared(for settings: SettingsStore) -> ChartStyleSelectionController {
-        sharedControllers = sharedControllers.filter { $0.value.store != nil }
-        let key = ObjectIdentifier(settings)
-        if let existing = sharedControllers[key], existing.store === settings {
-            return existing.controller
-        }
-        let controller = ChartStyleSelectionController(settings: settings)
-        sharedControllers[key] = WeakStoreEntry(store: settings, controller: controller)
-        return controller
-    }
-
-    public init(
-        initialStyle: CandleGlyphStyle,
-        persist: @escaping @MainActor (CandleGlyphStyle) async throws -> Void,
-        currentStoreStyle: @escaping @MainActor () -> CandleGlyphStyle
-    ) {
-        self.selectionState = OptimisticCandleGlyphStyleState(initialStyle: initialStyle)
-        self.persist = persist
-        self.currentStoreStyle = currentStoreStyle
-    }
-
-    public convenience init(settings: SettingsStore) {
-        self.init(
-            initialStyle: settings.settings.candleGlyphStyle,
-            persist: { [weak settings] style in
-                guard let settings else { return }
-                try await settings.update { $0.candleGlyphStyle = style }
-            },
-            currentStoreStyle: { [weak settings] in
-                settings?.settings.candleGlyphStyle ?? .default
-            }
+            priceRange: PriceRange.calculate(from: candles),
+            mainChartFrame: frame
         )
     }
 
-    public func select(_ style: CandleGlyphStyle) {
-        guard let token = selectionState.select(style) else { return }
-        pendingTarget = (style, token)
-        guard drainTask == nil else { return }
-        drainTask = Task { @MainActor [weak self] in
-            await self?.drainPendingSelections()
+    private static func buildPreviewVolumeSlot(
+        base: [KLineCandle],
+        frame: CGRect,
+        viewport: ChartViewport
+    ) -> SubChartRenderData {
+        let maxVol = max(1.0, base.map { Double($0.volume) }.max() ?? 1.0) * 1.08
+        let range = NonDegenerateRange.make(values: [], fallback: 0.0...maxVol)
+        let mapper = IndicatorMapper(
+            frame: frame, valueRange: range, geometry: viewport.geometry, viewport: viewport, displayScale: 2.0
+        )
+        let bars: [SubChartBarItem] = base.indices.map { idx in
+            let c = base[idx]
+            let v = Double(c.volume)
+            let cx = mapper.indexToX(idx)
+            let top = mapper.valueToY(v)
+            let height = max(1.0, frame.maxY - top)
+            let slot = snappedSlot(index: idx, viewport: viewport)
+            let candleW = viewport.geometry.candleWidth
+            return SubChartBarItem(
+                rect: CGRect(x: cx - candleW * 0.5, y: frame.maxY - height, width: candleW, height: height),
+                colorRole: c.close >= c.open ? .candleUp : .candleDown,
+                slotMinX: slot.minX,
+                slotMaxX: slot.maxX,
+                numericValue: v,
+                barIndex: idx
+            )
         }
+        return SubChartRenderData(
+            slotIndex: 0,
+            type: .vol,
+            frame: frame,
+            plotFrame: frame,
+            valueRange: range,
+            zeroLineY: nil,
+            referenceLines: [],
+            bars: bars,
+            polylines: [],
+            axisLabels: []
+        )
     }
 
-    public func syncFromStore(_ storeStyle: CandleGlyphStyle) {
-        selectionState.syncFromStore(storeStyle)
+    private static func buildPreviewMacdSlot(
+        base: [KLineCandle],
+        frame: CGRect,
+        viewport: ChartViewport
+    ) -> SubChartRenderData {
+        let series = computePreviewMACD(closes: base.map(\.close))
+        let allVals = series.dif + series.dea + series.bar + [0.0]
+        let range = NonDegenerateRange.make(values: allVals, fallback: -0.5...0.5, paddingRatio: 0.1)
+        let mapper = IndicatorMapper(
+            frame: frame, valueRange: range, geometry: viewport.geometry, viewport: viewport, displayScale: 2.0
+        )
+        let zeroY = mapper.valueToY(0)
+        let bars: [SubChartBarItem] = base.indices.map { idx in
+            let v = series.bar[idx]
+            let cx = mapper.indexToX(idx)
+            let yVal = mapper.valueToY(v)
+            let height = max(1.0, abs(yVal - zeroY))
+            let y = v >= 0 ? min(yVal, zeroY - height) : zeroY
+            let slot = snappedSlot(index: idx, viewport: viewport)
+            return SubChartBarItem(
+                rect: CGRect(x: cx - viewport.geometry.candleWidth * 0.5, y: y, width: viewport.geometry.candleWidth, height: height),
+                colorRole: v >= 0 ? .macdBarPositive : .macdBarNegative,
+                slotMinX: slot.minX,
+                slotMaxX: slot.maxX,
+                numericValue: v,
+                barIndex: idx
+            )
+        }
+        let difPts = base.indices.map { CGPoint(x: mapper.indexToX($0), y: mapper.valueToY(series.dif[$0])) }
+        let deaPts = base.indices.map { CGPoint(x: mapper.indexToX($0), y: mapper.valueToY(series.dea[$0])) }
+        let polylines = [
+            SubChartPolyline(colorRole: .macdDIF, segments: difPts.count >= 2 ? [difPts] : [], lineWidth: 1.3),
+            SubChartPolyline(colorRole: .macdDEA, segments: deaPts.count >= 2 ? [deaPts] : [], lineWidth: 1.3)
+        ]
+        return SubChartRenderData(
+            slotIndex: 1,
+            type: .macd,
+            frame: frame,
+            plotFrame: frame,
+            valueRange: range,
+            zeroLineY: zeroY,
+            referenceLines: [],
+            bars: bars,
+            polylines: polylines,
+            axisLabels: []
+        )
     }
 
-    internal func waitUntilIdle() async {
-        while let task = drainTask {
-            await task.value
+    private static func computePreviewMACD(closes: [Double]) -> (dif: [Double], dea: [Double], bar: [Double]) {
+        guard let first = closes.first else { return ([], [], []) }
+        var ema12 = first
+        var ema26 = first
+        var dea = 0.0
+        let k12 = 2.0 / 13.0
+        let k26 = 2.0 / 27.0
+        let k9 = 2.0 / 10.0
+        var difArr: [Double] = []
+        var deaArr: [Double] = []
+        var barArr: [Double] = []
+        for idx in closes.indices {
+            let c = closes[idx]
+            ema12 = idx == 0 ? c : c * k12 + ema12 * (1.0 - k12)
+            ema26 = idx == 0 ? c : c * k26 + ema26 * (1.0 - k26)
+            let dif = ema12 - ema26
+            dea = idx == 0 ? dif : dif * k9 + dea * (1.0 - k9)
+            difArr.append(dif)
+            deaArr.append(dea)
+            barArr.append((dif - dea) * 2.0)
         }
+        return (difArr, deaArr, barArr)
     }
 
-    private func drainPendingSelections() async {
-        defer { drainTask = nil }
-        while let target = pendingTarget {
-            pendingTarget = nil
-            do {
-                try await persist(target.style)
-                selectionState.completeSuccess(token: target.token)
-            } catch {
-                if selectionState.failAndRollbackIfLatest(
-                    token: target.token,
-                    storeStyle: currentStoreStyle()
-                ) {
-                    lastFailureMessage = "保存失败，请重试"
-                    failureSequence &+= 1
-                }
-            }
-        }
+    private static func snappedSlot(index: Int, viewport: ChartViewport) -> (minX: CGFloat, maxX: CGFloat) {
+        let step = viewport.geometry.candleStep
+        let scale: CGFloat = 2.0
+        let rel = CGFloat(index - viewport.startIndex)
+        let x0 = (((rel - 0.5) * step + viewport.pixelShift) * scale).rounded(.toNearestOrAwayFromZero) / scale
+        let x1 = (((rel + 0.5) * step + viewport.pixelShift) * scale).rounded(.toNearestOrAwayFromZero) / scale
+        return (x0, max(x0 + 0.5, x1))
     }
 }
 
-// MARK: - 入口行与实时预览画布
+// MARK: - 入口行
 
 struct SettingsChartStyleEntryRow: View {
     let settings: SettingsStore
@@ -268,23 +306,31 @@ struct SettingsChartStyleEntryRow: View {
             )
             Text(SettingsChartStyleContent.entryTitle)
             Spacer()
-            Text(SettingsChartStyleContent.summarySubtitle(for: settings.settings.candleGlyphStyle))
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .truncationMode(.tail)
+            Text(SettingsChartStyleContent.summarySubtitle(
+                candleStyle: settings.settings.candleGlyphStyle,
+                subChartStyle: settings.settings.subChartBarStyle
+            ))
+            .font(.subheadline)
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .truncationMode(.tail)
         }
     }
 }
 
-// 实时预览画布位于 `SettingsChartStylePreviewCanvas.swift`。
-
 // MARK: - 主设置页
 
 public struct SettingsChartStyleView: View {
+    private enum StyleScope: String, CaseIterable {
+        case mainChart = "主图形态"
+        case subChart = "副图柱图形态"
+    }
+
     private let settings: SettingsStore
     private let controller: ChartStyleSelectionController
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @State private var activeScope: StyleScope = .mainChart
     @State private var toast = ToastState()
 
     public init(settings: SettingsStore) {
@@ -297,19 +343,36 @@ public struct SettingsChartStyleView: View {
     }
 
     public var body: some View {
-        Form {
-            previewSection
-            ForEach(CandleGlyphGroup.allCases, id: \.self) { group in
-                groupSection(group)
+        Group {
+            if verticalSizeClass == .compact {
+                Form {
+                    Section("实时联动预览") { previewCardContent(height: 176) }
+                    scopePickerSection
+                    styleListSections
+                }
+            } else {
+                VStack(spacing: 0) {
+                    previewCardContent(height: 224)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
+                    Form {
+                        scopePickerSection
+                        styleListSections
+                    }
+                }
             }
         }
         .navigationTitle(SettingsChartStyleContent.pageTitle)
         .toastOverlay(toast.message)
         .onAppear {
             controller.syncFromStore(settings.settings.candleGlyphStyle)
+            controller.syncSubChartFromStore(settings.settings.subChartBarStyle)
         }
         .onChange(of: settings.settings.candleGlyphStyle) { _, storeStyle in
             controller.syncFromStore(storeStyle)
+        }
+        .onChange(of: settings.settings.subChartBarStyle) { _, storeStyle in
+            controller.syncSubChartFromStore(storeStyle)
         }
         .onChange(of: controller.failureSequence) { _, _ in
             if let msg = controller.lastFailureMessage {
@@ -318,37 +381,61 @@ public struct SettingsChartStyleView: View {
         }
     }
 
-    private var previewSection: some View {
+    private var scopePickerSection: some View {
         Section {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(alignment: .firstTextBaseline) {
-                    Text(controller.selectedStyle.displayName)
-                        .font(.headline)
-                    Spacer()
-                    Text(controller.selectedStyle.group.title)
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(.secondary)
+            Picker("形态维度", selection: $activeScope) {
+                ForEach(StyleScope.allCases, id: \.self) { scope in
+                    Text(scope.rawValue).tag(scope)
                 }
-                CandleGlyphPreviewCanvas(
-                    style: controller.selectedStyle,
-                    scheme: effectiveScheme
-                )
-                .frame(height: 156)
-                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .strokeBorder(Color.secondary.opacity(0.25), lineWidth: 1)
-                )
-                Text(controller.selectedStyle.shortDescription)
-                    .font(.footnote)
+            }
+            .pickerStyle(.segmented)
+        }
+    }
+
+    @ViewBuilder
+    private var styleListSections: some View {
+        if activeScope == .mainChart {
+            ForEach(CandleGlyphGroup.allCases, id: \.self) { group in
+                groupSection(group)
+            }
+        } else {
+            subChartSection
+        }
+    }
+
+    private func previewCardContent(height: CGFloat) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(SettingsChartStyleContent.summarySubtitle(
+                    candleStyle: controller.selectedStyle,
+                    subChartStyle: controller.selectedSubChartStyle
+                ))
+                .font(.subheadline.weight(.semibold))
+                Spacer()
+                Text(controller.selectedStyle.group.title)
+                    .font(.caption.weight(.medium))
                     .foregroundStyle(.secondary)
             }
-            .padding(.vertical, 4)
-        } header: {
-            Text("实时预览")
-        } footer: {
+            CandleGlyphPreviewCanvas(
+                style: controller.selectedStyle,
+                subChartStyle: controller.selectedSubChartStyle,
+                scheme: effectiveScheme
+            )
+            .frame(height: height)
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(Color.secondary.opacity(0.25), lineWidth: 1)
+            )
+            Text(activeScope == .mainChart
+                 ? controller.selectedStyle.shortDescription
+                 : controller.selectedSubChartStyle.shortDescription)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
             if controller.selectedStyle == .heikinAshi {
                 Text(SettingsChartStyleContent.heikinAshiNote)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
         }
     }
@@ -359,24 +446,36 @@ public struct SettingsChartStyleView: View {
                 Button {
                     controller.select(style)
                 } label: {
-                    styleRow(style)
+                    styleRow(
+                        title: style.displayName,
+                        subtitle: style.shortDescription,
+                        isSelected: controller.selectedStyle == style
+                    )
                 }
                 .buttonStyle(.plain)
             }
         }
     }
 
-    private func styleRow(_ style: CandleGlyphStyle) -> some View {
-        let isSelected = controller.selectedStyle == style
-        return HStack(spacing: 12) {
+    private var subChartSection: some View {
+        Section(SettingsChartStyleContent.subChartSectionTitle) {
+            ForEach(SubChartBarStyle.allCases, id: \.self) { style in
+                Button {
+                    controller.selectSubChartStyle(style)
+                } label: {
+                    let selected = controller.selectedSubChartStyle == style
+                    styleRow(title: style.displayName, subtitle: style.shortDescription, isSelected: selected)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    private func styleRow(title: String, subtitle: String, isSelected: Bool) -> some View {
+        HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(style.displayName)
-                    .font(.body)
-                    .foregroundStyle(.primary)
-                Text(style.shortDescription)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
+                Text(title).font(.body).foregroundStyle(.primary)
+                Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(2)
             }
             Spacer(minLength: 8)
             if isSelected {
