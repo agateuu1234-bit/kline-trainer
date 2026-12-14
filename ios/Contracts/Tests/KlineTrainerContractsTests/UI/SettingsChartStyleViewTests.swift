@@ -122,24 +122,127 @@ struct SettingsChartStyleViewTests {
         #expect(routes.count == 4)
     }
 
-    @Test("快速连续发起多次异步 update 时以最后一次点选为准落盘")
+    @Test("ChartStyleSelectionController 挂起首笔写入下快速连点保证最后点击胜出且失败隔离")
     @MainActor
-    func rapidSequentialUpdatesPersistLastSelection() async throws {
-        let dao = InMemorySettingsDAO()
+    func chartStyleSelectionControllerCoalescesRapidTapsUnderSuspendedSave() async throws {
+        let dao = LockedGatedSettingsDAO()
         let store = SettingsStore(settingsDAO: dao)
-        let sequence: [CandleGlyphStyle] = [
-            .allSolid, .roundedCapsule, .dumbbell, .soft3DCylinder, .heikinAshi
-        ]
-        var tasks: [Task<Void, Error>] = []
-        for style in sequence {
-            tasks.append(Task {
-                try await store.update { $0.candleGlyphStyle = style }
-            })
-        }
-        for task in tasks {
-            try await task.value
-        }
+        let controller = ChartStyleSelectionController(settings: store)
+
+        // (a) 首笔 save 在后台阻塞期间，同步连点 roundedCapsule -> heikinAshi；释放后最终落盘必为 heikinAshi
+        dao.armGate(failNextSave: false)
+        controller.select(.dumbbell)
+        await dao.waitUntilEnteredGate()
+        controller.select(.roundedCapsule)
+        controller.select(.heikinAshi)
+        #expect(controller.selectedStyle == .heikinAshi)
+        dao.releaseGate()
+        await controller.waitUntilIdle()
+        #expect(controller.selectedStyle == .heikinAshi)
         #expect(store.settings.candleGlyphStyle == .heikinAshi)
         #expect(try dao.loadSettings().candleGlyphStyle == .heikinAshi)
+        #expect(controller.failureSequence == 0)
+
+        // (b) 首笔 save 失败但已被后续点击 soft3DCylinder 取代：不得回滚也不得报错
+        dao.armGate(failNextSave: true)
+        controller.select(.ohlcBar)
+        await dao.waitUntilEnteredGate()
+        controller.select(.soft3DCylinder)
+        dao.releaseGate()
+        await controller.waitUntilIdle()
+        #expect(controller.selectedStyle == .soft3DCylinder)
+        #expect(try dao.loadSettings().candleGlyphStyle == .soft3DCylinder)
+        #expect(controller.failureSequence == 0)
+
+        // (c) 单次末笔写入失败：正确回滚至已保存的 soft3DCylinder 并递增失败计数触发提示
+        dao.setNextError(.persistence(.dbCorrupted))
+        controller.select(.ellipseBubble)
+        await controller.waitUntilIdle()
+        #expect(controller.selectedStyle == .soft3DCylinder)
+        #expect(controller.failureSequence == 1)
     }
+}
+
+private final class LockedGatedSettingsDAO: SettingsDAO, @unchecked Sendable {
+    private struct SaveControl {
+        let gate: DispatchSemaphore?
+        let entered: DispatchSemaphore?
+        let fail: Bool
+        let oneShot: AppError?
+    }
+
+    private let lock = NSLock()
+    private var stored = AppSettings.default
+    private var armedGate: DispatchSemaphore?
+    private var activeGate: DispatchSemaphore?
+    private var enteredSemaphore: DispatchSemaphore?
+    private var failGatedSave = false
+    private var queuedError: AppError?
+
+    func loadSettings() throws -> AppSettings {
+        lock.withLock { stored }
+    }
+
+    func armGate(failNextSave: Bool) {
+        lock.withLock {
+            let sem = DispatchSemaphore(value: 0)
+            armedGate = sem
+            activeGate = sem
+            enteredSemaphore = DispatchSemaphore(value: 0)
+            failGatedSave = failNextSave
+        }
+    }
+
+    func waitUntilEnteredGate() async {
+        let entered = lock.withLock { enteredSemaphore }
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                entered?.wait()
+                continuation.resume()
+            }
+        }
+    }
+
+    func releaseGate() {
+        let gate: DispatchSemaphore? = lock.withLock {
+            let current = activeGate
+            activeGate = nil
+            return current
+        }
+        gate?.signal()
+    }
+
+    func setNextError(_ error: AppError?) {
+        lock.withLock { queuedError = error }
+    }
+
+    func saveSettings(_ settings: AppSettings) throws {
+        let control: SaveControl = lock.withLock {
+            let state = SaveControl(
+                gate: armedGate,
+                entered: enteredSemaphore,
+                fail: failGatedSave,
+                oneShot: queuedError
+            )
+            armedGate = nil
+            enteredSemaphore = nil
+            failGatedSave = false
+            queuedError = nil
+            return state
+        }
+        if let gate = control.gate {
+            control.entered?.signal()
+            gate.wait()
+            if control.fail {
+                throw AppError.persistence(.dbCorrupted)
+            }
+        }
+        if let err = control.oneShot {
+            throw err
+        }
+        lock.withLock { stored = settings }
+    }
+
+    func resetCapital() throws {}
+    func repairAllToDefaults() throws { lock.withLock { stored = .default } }
 }

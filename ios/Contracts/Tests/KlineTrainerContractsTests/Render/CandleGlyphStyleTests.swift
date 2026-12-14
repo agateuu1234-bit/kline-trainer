@@ -232,9 +232,16 @@ struct CandleGlyphStyleTests {
             let drawSlice = (style == .heikinAshi) ? haSlice : slice
             let lightPixels = Self.renderBitmap(slice: drawSlice, mapper: mapper, palette: .light, style: style)
             let darkPixels = Self.renderBitmap(slice: drawSlice, mapper: mapper, palette: .dark, style: style)
+            let lightGlyphOnly = Self.renderBitmap(
+                slice: drawSlice, mapper: mapper, palette: .light, style: style, fillBackground: false
+            )
+            let darkGlyphOnly = Self.renderBitmap(
+                slice: drawSlice, mapper: mapper, palette: .dark, style: style, fillBackground: false
+            )
             #expect(lightPixels != lightBlank)
             #expect(darkPixels != darkBlank)
-            #expect(lightPixels != darkPixels)
+            // 排除背景色填充影响，直接验证同一形态在浅/深双色下前景像素色阶不同
+            #expect(lightGlyphOnly != darkGlyphOnly)
             lightBitmaps[style] = lightPixels
             darkBitmaps[style] = darkPixels
         }
@@ -251,7 +258,8 @@ struct CandleGlyphStyleTests {
         slice: ArraySlice<KLineCandle>,
         mapper: CoordinateMapper,
         palette: UIChartPalette,
-        style: CandleGlyphStyle?
+        style: CandleGlyphStyle?,
+        fillBackground: Bool = true
     ) -> [UInt8] {
         let width = 320
         let height = 240
@@ -270,8 +278,10 @@ struct CandleGlyphStyleTests {
                   ) else {
                 return
             }
-            ctx.setFillColor(palette.background.cgColor)
-            ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
+            if fillBackground {
+                ctx.setFillColor(palette.background.cgColor)
+                ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
+            }
             if let style {
                 KLineView.drawCandles(ctx: ctx, mapper: mapper, candles: slice, palette: palette, style: style)
             }

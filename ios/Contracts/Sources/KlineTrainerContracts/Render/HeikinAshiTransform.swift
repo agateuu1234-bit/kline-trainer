@@ -78,15 +78,19 @@ public enum HeikinAshiTransform {
         guard c.open.isFinite, c.high.isFinite, c.low.isFinite, c.close.isFinite else {
             return nil
         }
-        let haClose = (c.open + c.high + c.low + c.close) * 0.25
+        // 先缩放再相加，防止接近 Double.greatestFiniteMagnitude 时中间和溢出成 .infinity
+        let haClose = c.open * 0.25 + c.high * 0.25 + c.low * 0.25 + c.close * 0.25
         let haOpen: Double
         if let prevOpen, let prevClose {
-            haOpen = (prevOpen + prevClose) * 0.5
+            haOpen = prevOpen * 0.5 + prevClose * 0.5
         } else {
-            haOpen = (c.open + c.close) * 0.5
+            haOpen = c.open * 0.5 + c.close * 0.5
         }
         let haHigh = max(c.high, max(haOpen, haClose))
         let haLow = min(c.low, min(haOpen, haClose))
+        guard haOpen.isFinite, haHigh.isFinite, haLow.isFinite, haClose.isFinite else {
+            return nil
+        }
         return KLineCandle(
             period: c.period,
             datetime: c.datetime,

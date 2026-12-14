@@ -2,6 +2,7 @@
 // WP-A1：全局「K 线形态」设置页、实时预览画布与平台无关辅助模型。
 
 import Foundation
+import Observation
 import SwiftUI
 #if canImport(UIKit)
 import UIKit
@@ -153,6 +154,85 @@ public struct OptimisticCandleGlyphStyleState: Equatable, Sendable {
     }
 }
 
+/// 同步串行化合并协调器：确保用户快速连点形态时按点击顺序同步排队并在单条串行写队列中合并最新目标，
+/// 彻底避免多条独立 Task 竞态倒挂导致较早选择覆盖较晚选择。
+@MainActor
+@Observable
+public final class ChartStyleSelectionController {
+    public private(set) var selectionState: OptimisticCandleGlyphStyleState
+    public private(set) var failureSequence: Int = 0
+    public private(set) var lastFailureMessage: String?
+
+    @ObservationIgnored private let persist: @MainActor (CandleGlyphStyle) async throws -> Void
+    @ObservationIgnored private let currentStoreStyle: @MainActor () -> CandleGlyphStyle
+    @ObservationIgnored private var pendingTarget: (style: CandleGlyphStyle, token: UInt64)?
+    @ObservationIgnored private var drainTask: Task<Void, Never>?
+
+    public var selectedStyle: CandleGlyphStyle {
+        selectionState.selectedStyle
+    }
+
+    public init(
+        initialStyle: CandleGlyphStyle,
+        persist: @escaping @MainActor (CandleGlyphStyle) async throws -> Void,
+        currentStoreStyle: @escaping @MainActor () -> CandleGlyphStyle
+    ) {
+        self.selectionState = OptimisticCandleGlyphStyleState(initialStyle: initialStyle)
+        self.persist = persist
+        self.currentStoreStyle = currentStoreStyle
+    }
+
+    public convenience init(settings: SettingsStore) {
+        self.init(
+            initialStyle: settings.settings.candleGlyphStyle,
+            persist: { style in
+                try await settings.update { $0.candleGlyphStyle = style }
+            },
+            currentStoreStyle: {
+                settings.settings.candleGlyphStyle
+            }
+        )
+    }
+
+    public func select(_ style: CandleGlyphStyle) {
+        guard let token = selectionState.select(style) else { return }
+        pendingTarget = (style, token)
+        guard drainTask == nil else { return }
+        drainTask = Task { @MainActor [weak self] in
+            await self?.drainPendingSelections()
+        }
+    }
+
+    public func syncFromStore(_ storeStyle: CandleGlyphStyle) {
+        selectionState.syncFromStore(storeStyle)
+    }
+
+    internal func waitUntilIdle() async {
+        while let task = drainTask {
+            await task.value
+        }
+    }
+
+    private func drainPendingSelections() async {
+        defer { drainTask = nil }
+        while let target = pendingTarget {
+            pendingTarget = nil
+            do {
+                try await persist(target.style)
+                selectionState.completeSuccess(token: target.token)
+            } catch {
+                if selectionState.failAndRollbackIfLatest(
+                    token: target.token,
+                    storeStyle: currentStoreStyle()
+                ) {
+                    lastFailureMessage = "保存失败，请重试"
+                    failureSequence &+= 1
+                }
+            }
+        }
+    }
+}
+
 // MARK: - 入口行与实时预览画布
 
 struct SettingsChartStyleEntryRow: View {
@@ -183,13 +263,13 @@ struct SettingsChartStyleEntryRow: View {
 public struct SettingsChartStyleView: View {
     private let settings: SettingsStore
     @Environment(\.colorScheme) private var colorScheme
-    @State private var selectionState: OptimisticCandleGlyphStyleState
+    @State private var controller: ChartStyleSelectionController
     @State private var toast = ToastState()
 
     public init(settings: SettingsStore) {
         self.settings = settings
-        self._selectionState = State(
-            initialValue: OptimisticCandleGlyphStyleState(initialStyle: settings.settings.candleGlyphStyle)
+        self._controller = State(
+            initialValue: ChartStyleSelectionController(settings: settings)
         )
     }
 
@@ -207,7 +287,12 @@ public struct SettingsChartStyleView: View {
         .navigationTitle(SettingsChartStyleContent.pageTitle)
         .toastOverlay(toast.message)
         .onChange(of: settings.settings.candleGlyphStyle) { _, storeStyle in
-            selectionState.syncFromStore(storeStyle)
+            controller.syncFromStore(storeStyle)
+        }
+        .onChange(of: controller.failureSequence) { _, _ in
+            if let msg = controller.lastFailureMessage {
+                presentToast(msg)
+            }
         }
     }
 
@@ -215,15 +300,15 @@ public struct SettingsChartStyleView: View {
         Section {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(alignment: .firstTextBaseline) {
-                    Text(selectionState.selectedStyle.displayName)
+                    Text(controller.selectedStyle.displayName)
                         .font(.headline)
                     Spacer()
-                    Text(selectionState.selectedStyle.group.title)
+                    Text(controller.selectedStyle.group.title)
                         .font(.caption.weight(.medium))
                         .foregroundStyle(.secondary)
                 }
                 CandleGlyphPreviewCanvas(
-                    style: selectionState.selectedStyle,
+                    style: controller.selectedStyle,
                     scheme: effectiveScheme
                 )
                 .frame(height: 156)
@@ -232,7 +317,7 @@ public struct SettingsChartStyleView: View {
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
                         .strokeBorder(Color.secondary.opacity(0.25), lineWidth: 1)
                 )
-                Text(selectionState.selectedStyle.shortDescription)
+                Text(controller.selectedStyle.shortDescription)
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
@@ -240,7 +325,7 @@ public struct SettingsChartStyleView: View {
         } header: {
             Text("实时预览")
         } footer: {
-            if selectionState.selectedStyle == .heikinAshi {
+            if controller.selectedStyle == .heikinAshi {
                 Text(SettingsChartStyleContent.heikinAshiNote)
             }
         }
@@ -250,7 +335,7 @@ public struct SettingsChartStyleView: View {
         Section(SettingsChartStyleContent.groupHeader(for: group)) {
             ForEach(SettingsChartStyleContent.styles(in: group), id: \.self) { style in
                 Button {
-                    selectStyle(style)
+                    controller.select(style)
                 } label: {
                     styleRow(style)
                 }
@@ -260,7 +345,7 @@ public struct SettingsChartStyleView: View {
     }
 
     private func styleRow(_ style: CandleGlyphStyle) -> some View {
-        let isSelected = selectionState.selectedStyle == style
+        let isSelected = controller.selectedStyle == style
         return HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(style.displayName)
@@ -278,23 +363,6 @@ public struct SettingsChartStyleView: View {
             }
         }
         .contentShape(Rectangle())
-    }
-
-    private func selectStyle(_ style: CandleGlyphStyle) {
-        guard let token = selectionState.select(style) else { return }
-        Task {
-            do {
-                try await settings.update { $0.candleGlyphStyle = style }
-                selectionState.completeSuccess(token: token)
-            } catch {
-                if selectionState.failAndRollbackIfLatest(
-                    token: token,
-                    storeStyle: settings.settings.candleGlyphStyle
-                ) {
-                    presentToast("保存失败，请重试")
-                }
-            }
-        }
     }
 
     private func presentToast(_ message: String) {

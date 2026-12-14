@@ -371,4 +371,24 @@ struct HeikinAshiIsolationTests {
         )
         #expect(liveRedraw.withUnsafeBufferPointer(\.baseAddress) == liveSlice.withUnsafeBufferPointer(\.baseAddress))
     }
+
+    @Test("极端有限极大值附近 HA 平均不溢出且整序列与局部 partial 一致")
+    @MainActor
+    func heikinAshiExtremeFiniteValuesOverflowSafeParity() {
+        let base = Double.greatestFiniteMagnitude * 0.8
+        let raw = [
+            Self.makeCandle(index: 0, open: base, high: base * 1.05, low: base * 0.95, close: base * 1.02),
+            Self.makeCandle(index: 1, open: base * 1.01, high: base * 1.08, low: base * 0.96, close: base * 1.04),
+            Self.makeCandle(index: 2, open: base * 1.02, high: base * 1.09, low: base * 0.97, close: base * 1.06)
+        ]
+        let fullHA = HeikinAshiTransform.candles(from: raw)
+        #expect(fullHA.allSatisfy { $0.open.isFinite && $0.high.isFinite && $0.low.isFinite && $0.close.isFinite })
+
+        let cache = HeikinAshiCache()
+        let cachedPartial = cache.visibleSlice(
+            for: .upper, period: .daily, candles: raw,
+            currentIdx: 2, visibleRange: 0..<3, lastCandleOverride: raw[2]
+        )
+        #expect(Array(cachedPartial) == fullHA)
+    }
 }
