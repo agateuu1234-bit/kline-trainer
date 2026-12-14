@@ -344,23 +344,29 @@ class _PinnedIpHTTPSConnection(http.client.HTTPSConnection):
                 )
                 raw_sock = socket.socket(family, socket.SOCK_STREAM)
                 raw_sock.settimeout(remaining)
-                self._record_sock(raw_sock)
-                if self._abort_event.is_set():
-                    raw_sock.close()
-                    raise AppleTransportTimeoutError("Apple HTTPS request aborted on deadline")
+                with self._sock_lock:
+                    if self._abort_event.is_set():
+                        raise AppleTransportTimeoutError("Apple HTTPS request aborted on deadline")
+                    self._active_sock_ref[0] = raw_sock
                 raw_sock.connect(sockaddr)
                 if self._abort_event.is_set():
-                    raw_sock.close()
                     raise AppleTransportTimeoutError("Apple HTTPS request aborted on deadline")
                 remaining = self._deadline - time.monotonic()
                 if remaining <= 0:
                     raise TimeoutError("Timed out before TLS handshake")
                 raw_sock.settimeout(remaining)
-                tls_sock = self._context.wrap_socket(raw_sock, server_hostname=self.host)
-                raw_sock = None
-                self._record_sock(tls_sock)
+                with self._sock_lock:
+                    if self._abort_event.is_set():
+                        raise AppleTransportTimeoutError("Apple HTTPS request aborted on deadline")
+                    tls_sock = self._context.wrap_socket(
+                        raw_sock,
+                        server_hostname=self.host,
+                        do_handshake_on_connect=False,
+                    )
+                    raw_sock = None
+                    self._active_sock_ref[0] = tls_sock
+                tls_sock.do_handshake()
                 if self._abort_event.is_set():
-                    tls_sock.close()
                     raise AppleTransportTimeoutError("Apple HTTPS request aborted on deadline")
                 self.sock = tls_sock
                 return
@@ -455,6 +461,7 @@ class SingleOriginHttpsClient:
         content_type: Optional[str],
         max_bytes: int,
         deadline: float,
+        handoff_slot_release: Callable[[], Callable[[], None]],
     ) -> HttpResponse:
         host, port, path_and_query, host_header = self._validate_same_origin(url)
         ips = await self._resolve_ips(host, port)
@@ -518,6 +525,7 @@ class SingleOriginHttpsClient:
                 if resp.status in (204, 304):
                     return HttpResponse(status=resp.status, headers=headers, body=b"")
 
+                expected_content_length: Optional[int] = None
                 transfer_encoding = headers.get("transfer-encoding", "").lower()
                 if "chunked" not in transfer_encoding and "content-length" in headers:
                     try:
@@ -528,6 +536,7 @@ class SingleOriginHttpsClient:
                         raise AppleTransportError(
                             f"Content-Length {content_len} exceeds {max_bytes} byte cap"
                         )
+                    expected_content_length = content_len
 
                 body_buf = bytearray()
                 while True:
@@ -547,39 +556,67 @@ class SingleOriginHttpsClient:
                         raise AppleTransportError(
                             f"Response body exceeded {max_bytes} byte cap"
                         )
+                if expected_content_length is not None and len(body_buf) != expected_content_length:
+                    raise AppleTransportError(
+                        f"Truncated Apple HTTP response: expected {expected_content_length} bytes, got {len(body_buf)}"
+                    )
                 return HttpResponse(status=resp.status, headers=headers, body=bytes(body_buf))
             finally:
                 with sock_lock:
                     sock = active_sock_ref[0]
                     active_sock_ref[0] = None
+                conn_sock = conn.sock
                 # Close raw TLS/TCP socket directly without blocking on TLS close_notify
                 try:
                     conn.sock = None
                     conn.close()
                 except OSError:
                     pass
-                if sock is not None:
-                    try:
-                        sock.close()
-                    except OSError:
-                        pass
+                for sock_item in (sock, conn_sock if conn_sock is not sock else None):
+                    if sock_item is not None:
+                        try:
+                            sock_item.close()
+                        except OSError:
+                            pass
 
+        loop = asyncio.get_running_loop()
+        fut: asyncio.Future[HttpResponse] = loop.create_future()
+        worker_lock = threading.Lock()
+        worker_exited = False
+        release_on_exit: Optional[Callable[[], None]] = None
+
+        def _worker() -> None:
+            nonlocal worker_exited
+            try:
+                resp = _send_once_sync()
+                if not loop.is_closed():
+                    loop.call_soon_threadsafe(lambda: None if fut.done() else fut.set_result(resp))
+            except BaseException as exc:  # noqa: BLE001
+                if not loop.is_closed():
+                    loop.call_soon_threadsafe(lambda e=exc: None if fut.done() else fut.set_exception(e))
+            finally:
+                with worker_lock:
+                    worker_exited = True
+                    cb = release_on_exit
+                if cb is not None:
+                    cb()
+
+        thread = threading.Thread(target=_worker, name="apple-https-io", daemon=True)
+        thread.start()
         try:
-            return await asyncio.to_thread(_send_once_sync)
+            return await fut
         except BaseException:
             abort_event.set()
             with sock_lock:
                 sock_to_abort = active_sock_ref[0]
-                active_sock_ref[0] = None
-            if sock_to_abort is not None:
-                try:
-                    sock_to_abort.shutdown(socket.SHUT_RDWR)
-                except OSError:
-                    pass
-                try:
-                    sock_to_abort.close()
-                except OSError:
-                    pass
+                if sock_to_abort is not None:
+                    try:
+                        sock_to_abort.shutdown(socket.SHUT_RDWR)
+                    except OSError:
+                        pass
+            with worker_lock:
+                if not worker_exited:
+                    release_on_exit = handoff_slot_release()
             raise
 
     async def _request(
@@ -593,6 +630,13 @@ class SingleOriginHttpsClient:
     ) -> HttpResponse:
         if not self._http_slots.acquire_nowait():
             raise AppleTransportCapacityError("HTTP concurrency slots exhausted")
+        slot_handed_off = False
+
+        def _handoff_slot_release() -> Callable[[], None]:
+            nonlocal slot_handed_off
+            slot_handed_off = True
+            return self._http_slots.release
+
         try:
             try:
                 deadline = time.monotonic() + self._timeout_seconds
@@ -606,6 +650,7 @@ class SingleOriginHttpsClient:
                             content_type=content_type,
                             max_bytes=max_bytes,
                             deadline=deadline,
+                            handoff_slot_release=_handoff_slot_release,
                         )
                         if resp.status not in (301, 302, 303, 307, 308):
                             return resp
@@ -630,7 +675,8 @@ class SingleOriginHttpsClient:
             except (OSError, ssl.SSLError, http.client.HTTPException) as exc:
                 raise AppleTransportError(f"Apple HTTPS transport failure: {exc}") from exc
         finally:
-            self._http_slots.release()
+            if not slot_handed_off:
+                self._http_slots.release()
         raise AppleTransportRedirectError("Redirect loop terminated unexpectedly")
 
     async def get_bytes(self, url: str, *, max_bytes: int = _JWKS_MAX_BODY_BYTES) -> HttpResponse:

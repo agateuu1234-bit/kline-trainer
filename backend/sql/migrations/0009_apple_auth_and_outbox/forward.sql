@@ -15,6 +15,7 @@ DO $$
 DECLARE
     v_col_drift         int;
     v_con_drift         int;
+    v_rt_fk_ok          int;
     v_idx_drift         int;
 BEGIN
     IF to_regclass('public.user_identities') IS NOT NULL
@@ -31,6 +32,7 @@ BEGIN
     END IF;
 
     LOCK TABLE public.users IN ACCESS EXCLUSIVE MODE;
+    LOCK TABLE public.refresh_tokens IN ACCESS EXCLUSIVE MODE;
 
     -- Exact a145a51e public.users columns (7 columns, types, nullability, defaults)
     WITH actual_cols AS (
@@ -76,6 +78,7 @@ BEGIN
          WHERE n.nspname = 'public'
            AND c.relname = 'users'
            AND con.contype IN ('p', 'f', 'u', 'c')
+           AND con.convalidated
     ),
     expected_cons(con_name, con_def) AS (
         VALUES
@@ -95,18 +98,37 @@ BEGIN
         RAISE EXCEPTION '0009 preflight failed: drifted public.users constraints vs a145a51e baseline (diff=%)', v_con_drift;
     END IF;
 
-    -- Exact a145a51e public.users indexes (2 indexes)
+    -- Exact a145a51e public.refresh_tokens ON DELETE CASCADE FK check (account deletion depends on it)
+    SELECT count(*) INTO v_rt_fk_ok
+      FROM pg_catalog.pg_constraint con
+      JOIN pg_catalog.pg_class c ON c.oid = con.conrelid
+      JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+     WHERE n.nspname = 'public'
+       AND c.relname = 'refresh_tokens'
+       AND con.conname = 'refresh_tokens_user_id_fkey'
+       AND con.contype = 'f'
+       AND con.convalidated
+       AND pg_catalog.pg_get_constraintdef(con.oid) = $exp$FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE$exp$;
+    IF v_rt_fk_ok <> 1 THEN
+        RAISE EXCEPTION '0009 preflight failed: missing or drifted public.refresh_tokens ON DELETE CASCADE FK vs a145a51e baseline';
+    END IF;
+
+    -- Exact a145a51e public.users indexes (2 valid & ready indexes)
     WITH actual_idxs AS (
-        SELECT idx.indexname::text AS idx_name,
-               idx.indexdef::text AS idx_def
-          FROM pg_catalog.pg_indexes idx
-         WHERE idx.schemaname = 'public'
-           AND idx.tablename = 'users'
+        SELECT idx_c.relname::text AS idx_name,
+               pg_catalog.pg_get_indexdef(idx_c.oid) AS idx_def,
+               (i.indisvalid AND i.indisready) AS idx_usable
+          FROM pg_catalog.pg_index i
+          JOIN pg_catalog.pg_class tbl_c ON tbl_c.oid = i.indrelid
+          JOIN pg_catalog.pg_namespace tbl_n ON tbl_n.oid = tbl_c.relnamespace
+          JOIN pg_catalog.pg_class idx_c ON idx_c.oid = i.indexrelid
+         WHERE tbl_n.nspname = 'public'
+           AND tbl_c.relname = 'users'
     ),
-    expected_idxs(idx_name, idx_def) AS (
+    expected_idxs(idx_name, idx_def, idx_usable) AS (
         VALUES
-            ('uq_users_email_lower', $exp$CREATE UNIQUE INDEX uq_users_email_lower ON public.users USING btree (lower(email))$exp$),
-            ('users_pkey',           $exp$CREATE UNIQUE INDEX users_pkey ON public.users USING btree (user_id)$exp$)
+            ('uq_users_email_lower', $exp$CREATE UNIQUE INDEX uq_users_email_lower ON public.users USING btree (lower(email))$exp$, true),
+            ('users_pkey',           $exp$CREATE UNIQUE INDEX users_pkey ON public.users USING btree (user_id)$exp$, true)
     )
     SELECT count(*) INTO v_idx_drift FROM (
         (SELECT * FROM actual_idxs EXCEPT SELECT * FROM expected_idxs)

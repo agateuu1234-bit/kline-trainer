@@ -326,6 +326,29 @@ SQL
 assert_file_rejects "uq_users_email_lower 索引漂移时 forward.sql fail-closed 阻断" \
   "${DB_DRIFT_IDX}" "${FORWARD_SQL}" "0009 preflight failed: drifted public.users indexes"
 
+DB_DRIFT_RT_FK="rehearse_0009_drift_rt_fk"
+pg_query postgres "CREATE DATABASE ${DB_DRIFT_RT_FK} TEMPLATE template0;" >/dev/null
+pg_run_file "${DB_DRIFT_RT_FK}" "${PRE_0009_SCHEMA}" >/dev/null
+pg_exec "${DB_DRIFT_RT_FK}" >/dev/null <<'SQL'
+ALTER TABLE public.refresh_tokens DROP CONSTRAINT refresh_tokens_user_id_fkey;
+ALTER TABLE public.refresh_tokens
+    ADD CONSTRAINT refresh_tokens_user_id_fkey
+    FOREIGN KEY (user_id) REFERENCES public.users(user_id) ON DELETE RESTRICT;
+SQL
+assert_file_rejects "refresh_tokens FK 丢失 ON DELETE CASCADE 时 forward.sql fail-closed 阻断" \
+  "${DB_DRIFT_RT_FK}" "${FORWARD_SQL}" "0009 preflight failed: missing or drifted public.refresh_tokens ON DELETE CASCADE FK"
+
+DB_DRIFT_IDX_INVALID="rehearse_0009_drift_idx_invalid"
+pg_query postgres "CREATE DATABASE ${DB_DRIFT_IDX_INVALID} TEMPLATE template0;" >/dev/null
+pg_run_file "${DB_DRIFT_IDX_INVALID}" "${PRE_0009_SCHEMA}" >/dev/null
+pg_exec "${DB_DRIFT_IDX_INVALID}" >/dev/null <<'SQL'
+UPDATE pg_index
+   SET indisvalid = false
+ WHERE indexrelid = 'public.uq_users_email_lower'::regclass;
+SQL
+assert_file_rejects "uq_users_email_lower 处于 INVALID 时 forward.sql fail-closed 阻断" \
+  "${DB_DRIFT_IDX_INVALID}" "${FORWARD_SQL}" "0009 preflight failed: drifted public.users indexes"
+
 echo ""
 echo "===== 场景 2 · pre-0009 (${PRE_0009_SHA}) -> forward -> 约束核验 -> 两级回滚守卫 -> 确认回滚 -> re-forward ====="
 DB_MIG="rehearse_0009_mig"

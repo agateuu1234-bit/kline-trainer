@@ -496,6 +496,38 @@ def test_apple_empty_refresh_token_rejected_and_returning_user_allowed() -> None
         assert returning.created_new_user is False
         assert returning.user.user_id == created.user.user_id
 
+        # Blank supplied ciphertext is rejected on both known returning login and signup-race merge
+        for bad_sup in ("", "   "):
+            with pytest.raises(ValueError, match="encrypted_refresh_token"):
+                await repo.authenticate_or_create_apple_user(
+                    provider_subject="apple.sub.empty",
+                    apple_client_id="com.kline.ios",
+                    email=None,
+                    display_name=None,
+                    known_user_id=created.user.user_id,
+                    candidate_new_user_id=None,
+                    encrypted_refresh_token=bad_sup,
+                    now=NOW + timedelta(minutes=2),
+                    refresh_ttl_seconds=3600,
+                )
+        with pytest.raises(ValueError, match="encrypted_refresh_token"):
+            await repo.authenticate_or_create_apple_user(
+                provider_subject="apple.sub.empty",
+                apple_client_id="com.kline.ios",
+                email=None,
+                display_name=None,
+                known_user_id=None,
+                candidate_new_user_id=None,
+                encrypted_refresh_token="v1:k1:AAAAAAAAAAAAAAAA:ct_pre",
+                now=NOW + timedelta(minutes=3),
+                refresh_ttl_seconds=3600,
+                reencrypt_for_user=lambda _uid: "   ",
+            )
+        assert (
+            repo._identities_by_user[created.user.user_id].revocation_credentials["com.kline.ios"]
+            == "v1:k1:AAAAAAAAAAAAAAAA:ct_ok"
+        )
+
         email_user, _t, _f, _e = await repo.create_user_with_refresh_session(
             email="linkempty@example.com",
             password_hash="scrypt$n=16384$r=8$p=1$aa$bb",

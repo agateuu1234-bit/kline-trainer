@@ -671,6 +671,8 @@ class InMemoryAuthRepository(AuthRepository):
         device_info: Optional[str] = None,
         reencrypt_for_user: Optional[Callable[[str], str]] = None,
     ) -> AppleAuthUserResult:
+        if encrypted_refresh_token is not None and not encrypted_refresh_token.strip():
+            raise ValueError("encrypted_refresh_token must not be blank when supplied")
         norm_email = normalize_email(email) if email is not None else None
         if known_user_id is not None:
             user = self._users.get(known_user_id)
@@ -739,6 +741,8 @@ class InMemoryAuthRepository(AuthRepository):
                 else encrypted_refresh_token
             )
             if ct is not None:
+                if not ct.strip():
+                    raise ValueError("encrypted_refresh_token must not be blank when supplied")
                 existing_ident.revocation_credentials[apple_client_id] = ct
             if norm_email is not None:
                 existing_ident.email = norm_email
@@ -1738,6 +1742,8 @@ class AsyncpgAuthRepository(AuthRepository):
         device_info: Optional[str] = None,
         reencrypt_for_user: Optional[Callable[[str], str]] = None,
     ) -> AppleAuthUserResult:
+        if encrypted_refresh_token is not None and not encrypted_refresh_token.strip():
+            raise ValueError("encrypted_refresh_token must not be blank when supplied")
         norm_email = normalize_email(email) if email is not None else None
         expires_at = now + timedelta(seconds=refresh_ttl_seconds)
 
@@ -1957,6 +1963,8 @@ class AsyncpgAuthRepository(AuthRepository):
                                 else encrypted_refresh_token
                             )
                             if reencrypted_ct is not None:
+                                if not reencrypted_ct.strip():
+                                    raise ValueError("encrypted_refresh_token must not be blank when supplied")
                                 patch_json = json.dumps({apple_client_id: reencrypted_ct})
                                 await conn.execute(
                                     """

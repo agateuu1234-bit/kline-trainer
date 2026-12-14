@@ -593,6 +593,9 @@ def test_single_origin_client_silent_tls_shutdown_does_not_exceed_deadline(
             t1 = time.monotonic()
             with pytest.raises(AppleTransportTimeoutError):
                 await client.get_bytes(f"{origin}/auth/keys", max_bytes=64 * 1024)
+            wait_cap = time.monotonic() + 0.25
+            while client.available_http_capacity() < 1 and time.monotonic() < wait_cap:
+                await asyncio.sleep(0.005)
             elapsed_timeout = time.monotonic() - t1
             assert elapsed_timeout < 0.45
             assert client.available_http_capacity() == 1
@@ -858,3 +861,200 @@ def test_apple_auth_service_jwks_verification_rotation_exchange_and_revoke(
             assert r_400.error_code == "invalid_client"
 
         asyncio.run(_run())
+
+
+def test_single_origin_client_cancels_stalled_tls_handshake_and_releases_slot_after_exit(
+    tmp_path: Path,
+) -> None:
+    from app.apple_auth import SingleOriginHttpsClient
+
+    async def _run() -> None:
+        tls_mat = _build_local_tls(tmp_path)
+        accepted = threading.Event()
+        eof_seen = threading.Event()
+        srv_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        srv_sock.bind(("127.0.0.1", 0))
+        srv_sock.listen(1)
+        port = srv_sock.getsockname()[1]
+
+        def _stall_server() -> None:
+            conn, _addr = srv_sock.accept()
+            accepted.set()
+            try:
+                conn.settimeout(3.0)
+                while True:
+                    data = conn.recv(1024)
+                    if not data:
+                        eof_seen.set()
+                        break
+            except OSError:
+                eof_seen.set()
+            finally:
+                try:
+                    conn.close()
+                except OSError:
+                    pass
+
+        srv_thread = threading.Thread(target=_stall_server, daemon=True)
+        srv_thread.start()
+        try:
+            client = SingleOriginHttpsClient(
+                allowed_origin=f"https://127.0.0.1:{port}",
+                timeout_seconds=10.0,
+                max_inflight=1,
+                ssl_context=tls_mat.client_ssl_context,
+            )
+            task = asyncio.create_task(client.get_bytes(f"https://127.0.0.1:{port}/auth/keys"))
+            deadline_wait = time.monotonic() + 2.0
+            while not accepted.is_set() and time.monotonic() < deadline_wait:
+                await asyncio.sleep(0.01)
+            assert accepted.is_set()
+            assert client.available_http_capacity() == 0
+
+            cancel_start = time.monotonic()
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            assert time.monotonic() - cancel_start < 1.0
+
+            wait_release = time.monotonic() + 1.0
+            while client.available_http_capacity() < 1 and time.monotonic() < wait_release:
+                await asyncio.sleep(0.01)
+            assert client.available_http_capacity() == 1
+            assert eof_seen.wait(timeout=1.0)
+        finally:
+            try:
+                srv_sock.close()
+            except OSError:
+                pass
+            srv_thread.join(timeout=2.0)
+
+    asyncio.run(_run())
+
+
+def test_truncated_revoke_response_is_retryable_and_retains_outbox_ciphertext(
+    tmp_path: Path,
+) -> None:
+    from uuid import uuid4
+    from app.apple_auth import AppleAuthService, AppleTokenCipher, SingleOriginHttpsClient
+    from app.apple_outbox import deliver_outbox_items
+    from app.auth_repo import InMemoryAuthRepository
+
+    async def _run() -> None:
+        tls_mat = _build_local_tls(tmp_path)
+        srv_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        srv_sock.bind(("127.0.0.1", 0))
+        srv_sock.listen(1)
+        port = srv_sock.getsockname()[1]
+
+        def _truncated_tls_server() -> None:
+            try:
+                raw_conn, _addr = srv_sock.accept()
+            except OSError:
+                return
+            tls_conn = None
+            try:
+                tls_conn = tls_mat.server_ssl_context.wrap_socket(raw_conn, server_side=True)
+                tls_conn.settimeout(3.0)
+                buf = b""
+                while b"\r\n\r\n" not in buf:
+                    chunk = tls_conn.recv(4096)
+                    if not chunk:
+                        return
+                    buf += chunk
+                headers_part = buf.split(b"\r\n\r\n", 1)[0].decode("ascii", errors="ignore")
+                content_len = 0
+                for line in headers_part.split("\r\n")[1:]:
+                    if line.lower().startswith("content-length:"):
+                        content_len = int(line.split(":", 1)[1].strip())
+                already = len(buf.split(b"\r\n\r\n", 1)[1])
+                while already < content_len:
+                    chunk = tls_conn.recv(4096)
+                    if not chunk:
+                        break
+                    already += len(chunk)
+                tls_conn.sendall(
+                    b"HTTP/1.1 200 OK\r\n"
+                    b"Content-Type: application/json\r\n"
+                    b"Content-Length: 64\r\n"
+                    b"Connection: close\r\n\r\n"
+                    b"12345678"
+                )
+            finally:
+                for s in (tls_conn, raw_conn):
+                    if s is not None:
+                        try:
+                            s.close()
+                        except OSError:
+                            pass
+
+        srv_thread = threading.Thread(target=_truncated_tls_server, daemon=True)
+        srv_thread.start()
+        try:
+            now = datetime(2026, 12, 14, 16, 0, 0, tzinfo=timezone.utc)
+            p256_priv = ec.generate_private_key(ec.SECP256R1())
+            p256_pem = p256_priv.private_bytes(
+                serialization.Encoding.PEM,
+                serialization.PrivateFormat.PKCS8,
+                serialization.NoEncryption(),
+            ).decode("ascii")
+            cipher = AppleTokenCipher(keyring={"k1": b"\x22" * 32}, active_key_id="k1")
+            svc = AppleAuthService(
+                issuer="https://appleid.apple.com",
+                allowed_audiences=("com.kline.app",),
+                team_id="TEAM123456",
+                key_id="KEY1234567",
+                private_key_pem=p256_pem,
+                cipher=cipher,
+                allowed_origin=f"https://127.0.0.1:{port}",
+                jwks_url=f"https://127.0.0.1:{port}/auth/keys",
+                token_url=f"https://127.0.0.1:{port}/auth/token",
+                revoke_url=f"https://127.0.0.1:{port}/auth/revoke",
+                jwks_cache_ttl_seconds=300,
+                http_timeout_seconds=3,
+                http_max_inflight=2,
+                ssl_context=tls_mat.client_ssl_context,
+            )
+            repo = InMemoryAuthRepository()
+            cand_uid = f"usr_{uuid4().hex}"
+            ct = cipher.encrypt("rt-truncate-test", user_id=cand_uid, apple_client_id="com.kline.app")
+            auth_res = await repo.authenticate_or_create_apple_user(
+                provider_subject="sub-truncate-1",
+                apple_client_id="com.kline.app",
+                email=None,
+                display_name="Truncate",
+                known_user_id=None,
+                candidate_new_user_id=cand_uid,
+                encrypted_refresh_token=ct,
+                refresh_ttl_seconds=3600,
+                now=now,
+            )
+            oids = await repo.delete_user_account_and_enqueue_apple_revocations(
+                auth_res.user.user_id, now=now
+            )
+            assert len(oids) == 1
+            results = await deliver_outbox_items(
+                repo, svc, outbox_ids=oids, enabled=True, max_attempts=8, now_fn=lambda: now
+            )
+            assert len(results) == 1
+            assert results[0].final_status == "pending_retry"
+            row = (await repo.get_apple_revocation_outbox_statuses(oids))[oids[0]]
+            assert row.status == "pending_retry"
+            assert row.last_error_code == "upstream_transport_error"
+            assert row.token_ciphertext is not None
+            assert (
+                cipher.decrypt(
+                    row.token_ciphertext,
+                    user_id=auth_res.user.user_id,
+                    apple_client_id="com.kline.app",
+                )
+                == "rt-truncate-test"
+            )
+        finally:
+            try:
+                srv_sock.close()
+            except OSError:
+                pass
+            srv_thread.join(timeout=2.0)
+
+    asyncio.run(_run())

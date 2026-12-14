@@ -24,6 +24,7 @@
 5. **开启 API Apple 认证开关**：仅在步骤 2–4 全部核验完成后，将全部 `WP-B2` API 实例切换为 `APPLE_AUTH_ENABLED=true`。
 
 > 若使用独立 TLS 测试自签 CA 运行独立 `scheduler_main` 进程，请通过标准 `SSL_CERT_FILE` 环境变量注入测试 CA PEM（严禁跳过证书校验）。
+> 默认 `backend/docker-compose.yml` 硬锁定 `APPLE_AUTH_ENABLED: "false"` 且不透传私钥与加密密钥环；如确需在本地 Compose 联调开启 Sign in with Apple，须显式叠加 Compose override 文件注入所需的 `APPLE_*` 私钥/密钥环及 `APPLE_AUTH_ENABLED: "true"`。
 
 ---
 
