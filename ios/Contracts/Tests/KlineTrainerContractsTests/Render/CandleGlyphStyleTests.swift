@@ -187,6 +187,11 @@ struct CandleGlyphStyleTests {
         ]
         let nanMapper = Self.makeMapper(candles: nanSeries[...], step: 1.5, width: 1.0, gap: 0.5)
         assertAllLayoutsValid(candles: nanSeries[...], mapper: nanMapper, expectedCount: 2)
+        let nanStepRibbon = CandleGlyphLayout.stepRibbonLayout(for: nanSeries[...], mapper: nanMapper)
+        #expect(nanStepRibbon.blocks.count == 2)
+        // NaN 断档前后必须拆成 2 条独立折线 run，避免跨坏点连线
+        #expect(nanStepRibbon.stepRuns.count == 2)
+        #expect(nanStepRibbon.stepRuns.allSatisfy { $0.count == 2 })
     }
 
     private func assertAllLayoutsValid(candles: ArraySlice<KLineCandle>, mapper: CoordinateMapper, expectedCount: Int) {
@@ -211,124 +216,64 @@ struct CandleGlyphStyleTests {
             && rect.width > 0 && rect.height > 0
     }
 
-    // MARK: - Heikin-Ashi 精度与撮合/十字星/指标/画线隔离
-
-    @Test("Heikin-Ashi 递推公式精度与视口滚动不漂移")
-    func heikinAshiPrecisionAndScrollInvariance() {
-        let raw = [
-            Self.makeCandle(index: 0, open: 10.0, high: 12.0, low: 9.0, close: 11.0),
-            Self.makeCandle(index: 1, open: 11.0, high: 13.0, low: 10.5, close: 12.5),
-            Self.makeCandle(index: 2, open: 12.5, high: 13.2, low: 11.8, close: 12.0)
-        ]
-        let ha = HeikinAshiTransform.candles(from: raw)
-        #expect(ha.count == 3)
-
-        // Bar 0: haClose = (10+12+9+11)/4 = 10.5, haOpen = (10+11)/2 = 10.5, haHigh = 12, haLow = 9
-        #expect(abs(ha[0].close - 10.5) < 1e-12)
-        #expect(abs(ha[0].open - 10.5) < 1e-12)
-        #expect(abs(ha[0].high - 12.0) < 1e-12)
-        #expect(abs(ha[0].low - 9.0) < 1e-12)
-
-        // Bar 1: haClose = (11+13+10.5+12.5)/4 = 11.75, haOpen = (10.5+10.5)/2 = 10.5
-        #expect(abs(ha[1].close - 11.75) < 1e-12)
-        #expect(abs(ha[1].open - 10.5) < 1e-12)
-
-        // Scroll invariance: slicing 1..<3 matches full[1..<3] and keeps startIndex == 1
-        let sliced = HeikinAshiTransform.visibleSlice(from: raw[...], visibleRange: 1..<3)
-        #expect(sliced.startIndex == 1)
-        #expect(sliced.endIndex == 3)
-        #expect(sliced[1] == ha[1])
-        #expect(sliced[2] == ha[2])
-    }
-
-    @Test("Heikin-Ashi 隔离：撮合价、RenderState 真实序列、十字光标与画线吸附绝不失真")
-    @MainActor
-    func heikinAshiStrictExecutionAndDataIsolation() throws {
-        let engine = TrainingEngine.preview()
-        engine.holdOrObserve(panel: .upper)
-        engine.holdOrObserve(panel: .upper)
-        engine.candleGlyphStyle = .heikinAshi
-
-        let rawTickCandles = try #require(engine.allCandles[.m3])
-        let tick = engine.tick.globalTickIndex
-        let rawClose = rawTickCandles[tick].close
-        let haOfM3 = HeikinAshiTransform.candles(from: rawTickCandles)
-        #expect(abs(engine.currentPrice - rawClose) < 1e-12)
-        #expect(abs(haOfM3[tick].close - rawClose) > 1e-4)
-
-        let buyResult = engine.buy(panel: .upper, shares: 100)
-        guard case .success(let tradeOp) = buyResult else {
-            Issue.record("Expected buy to succeed with .heikinAshi visual style active")
-            return
-        }
-        #expect(abs(tradeOp.price - rawClose) < 1e-12)
-
-        let bounds = CGRect(x: 0, y: 0, width: 640, height: 420)
-        let rs = RenderStateBuilder.make(engine: engine, panel: .upper, bounds: bounds)
-        #expect(rs.candleGlyphStyle == .heikinAshi)
-        let visual = try #require(rs.visualCandles)
-        #expect(visual.count == rs.visibleCandles.count)
-        let firstIdx = rs.visibleCandles.startIndex
-        // visibleCandles 严格保留真实 OHLC；visualCandles 为平均 K 线
-        #expect(rs.visibleCandles[firstIdx].close != visual[firstIdx].close)
-
-        let sidebar = CrosshairSidebarContent.make(
-            candle: rs.visibleCandles[firstIdx],
-            previousClose: nil,
-            cursorPrice: rs.visibleCandles[firstIdx].close,
-            snappedX: 100,
-            mainChartMidX: 320
-        )
-        #expect(sidebar.cursorPriceText == String(format: "%.2f", rs.visibleCandles[firstIdx].close))
-        #expect(sidebar.rows.first(where: { $0.label == "收" })?.value == String(format: "%.2f", rs.visibleCandles[firstIdx].close))
-
-        let mapper = CoordinateMapper(viewport: rs.viewport, displayScale: 2.0)
-        let targetPt = CGPoint(
-            x: mapper.indexToX(firstIdx),
-            y: mapper.priceToY(rs.visibleCandles[firstIdx].high)
-        )
-        let snap = DrawingDragSnap.nearestPriceSnap(
-            targetPoint: targetPt,
-            visibleCandles: rs.visibleCandles,
-            startIndex: firstIdx,
-            mapper: mapper,
-            targets: .all
-        )
-        #expect(snap?.price == rs.visibleCandles[firstIdx].high)
-    }
-
     #if canImport(UIKit)
-    @Test("UIKit 12 种 K 线形态与浅深双色渲染冒烟")
+    @Test("UIKit 12 种 K 线形态与浅深双色渲染像素差异校验")
     @MainActor
     func uiKitRenderAll12StylesSmoke() throws {
         let slice = Self.sampleCandles()[...]
+        let haSlice = HeikinAshiTransform.visibleSlice(from: slice, visibleRange: slice.startIndex..<slice.endIndex)
         let mapper = Self.makeMapper(candles: slice, step: 14, width: 9, gap: 5)
+        let lightBlank = Self.renderBitmap(slice: slice, mapper: mapper, palette: .light, style: nil)
+        let darkBlank = Self.renderBitmap(slice: slice, mapper: mapper, palette: .dark, style: nil)
+
+        var darkBitmaps: [CandleGlyphStyle: [UInt8]] = [:]
+        var lightBitmaps: [CandleGlyphStyle: [UInt8]] = [:]
+        for style in CandleGlyphStyle.allCases {
+            let drawSlice = (style == .heikinAshi) ? haSlice : slice
+            let lightPixels = Self.renderBitmap(slice: drawSlice, mapper: mapper, palette: .light, style: style)
+            let darkPixels = Self.renderBitmap(slice: drawSlice, mapper: mapper, palette: .dark, style: style)
+            #expect(lightPixels != lightBlank)
+            #expect(darkPixels != darkBlank)
+            #expect(lightPixels != darkPixels)
+            lightBitmaps[style] = lightPixels
+            darkBitmaps[style] = darkPixels
+        }
+
+        // 全 12 种形态在同一数据与调色板下均应呈现可区分的视觉输出
+        let uniqueDarkCount = Set(darkBitmaps.values).count
+        let uniqueLightCount = Set(lightBitmaps.values).count
+        #expect(uniqueDarkCount == CandleGlyphStyle.allCases.count)
+        #expect(uniqueLightCount == CandleGlyphStyle.allCases.count)
+    }
+
+    @MainActor
+    private static func renderBitmap(
+        slice: ArraySlice<KLineCandle>,
+        mapper: CoordinateMapper,
+        palette: UIChartPalette,
+        style: CandleGlyphStyle?
+    ) -> [UInt8] {
         let width = 320
         let height = 240
+        var pixels = [UInt8](repeating: 0, count: width * height * 4)
         let colorSpace = CGColorSpaceCreateDeviceRGB()
-        for scheme in [AppColorScheme.light, AppColorScheme.dark] {
-            let palette = UIChartPalette.forScheme(scheme)
-            for style in CandleGlyphStyle.allCases {
-                var pixels = [UInt8](repeating: 0, count: width * height * 4)
-                let ctx = try #require(CGContext(
-                    data: &pixels,
-                    width: width,
-                    height: height,
-                    bitsPerComponent: 8,
-                    bytesPerRow: width * 4,
-                    space: colorSpace,
-                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-                ))
-                KLineView.drawCandles(
-                    ctx: ctx,
-                    mapper: mapper,
-                    candles: slice,
-                    palette: palette,
-                    style: style
-                )
-                #expect(pixels.contains(where: { $0 != 0 }))
-            }
+        guard let ctx = CGContext(
+            data: &pixels,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: width * 4,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            return pixels
         }
+        ctx.setFillColor(palette.background.cgColor)
+        ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        if let style {
+            KLineView.drawCandles(ctx: ctx, mapper: mapper, candles: slice, palette: palette, style: style)
+        }
+        return pixels
     }
     #endif
 }

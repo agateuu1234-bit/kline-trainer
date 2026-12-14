@@ -129,6 +129,8 @@ public final class TrainingEngine {
     }
     /// 轨道 B2：非观测指标序列缓存（避免同帧/微操滑动重复全量重算）。
     @ObservationIgnored public var indicatorCache = PanelIndicatorCache()
+    /// WP-A1：非观测平均 K 线增量缓存（保证 120Hz 滚动/缩放/十字星 O(1) 零分配视觉切片）。
+    @ObservationIgnored public var heikinAshiCache = HeikinAshiCache()
     public private(set) var upperPanel: PanelViewState
     public private(set) var lowerPanel: PanelViewState
     /// D1: session-scoped period order, pane display mode, active panel, and return-side preference.

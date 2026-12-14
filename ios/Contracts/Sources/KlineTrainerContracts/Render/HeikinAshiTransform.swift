@@ -1,4 +1,4 @@
-// Kline Trainer Swift Contracts — Heikin-Ashi 平均 K 线纯视觉变换
+// Kline Trainer Swift Contracts — Heikin-Ashi 平均 K 线纯视觉变换与增量缓存
 // 仅用于主图与放大镜视觉渲染；撮合价、指标、十字光标与画线锚点严格保持原始 OHLC。
 
 import Foundation
@@ -17,8 +17,7 @@ public enum HeikinAshiTransform {
         var prevOpen: Double?
         var prevClose: Double?
         for c in slice {
-            let transformed = transformCandle(c, prevOpen: prevOpen, prevClose: prevClose)
-            if let transformed {
+            if let transformed = transformCandle(c, prevOpen: prevOpen, prevClose: prevClose) {
                 result.append(transformed)
                 prevOpen = transformed.open
                 prevClose = transformed.close
@@ -32,7 +31,7 @@ public enum HeikinAshiTransform {
     }
 
     /// 从序列起点（`revealed.startIndex`）递推计算至 `visibleRange.upperBound`，
-    /// 再切出 `visibleRange`，保证横向滚动视口时已披露的历史平均 K 线形态完全稳定不漂移。
+    /// 再切出 `visibleRange`，保证横向滚动视口与非零 `startIndex` 切片均保持精确索引不漂移。
     public static func visibleSlice(
         from revealed: ArraySlice<KLineCandle>,
         visibleRange: Range<Int>,
@@ -61,12 +60,17 @@ public enum HeikinAshiTransform {
             }
         }
 
-        let offsetLower = lower - revealed.startIndex
-        let offsetUpper = upper - revealed.startIndex
-        return transformedPrefix[offsetLower..<offsetUpper]
+        if revealed.startIndex == 0 {
+            return transformedPrefix[lower..<upper]
+        }
+        // 非零起始下标切片：对齐原绝对索引，避免下游按 `slice.indices` 映射 X 坐标偏移
+        let padCount = revealed.startIndex
+        var aligned = [KLineCandle](repeating: transformedPrefix[0], count: padCount)
+        aligned.append(contentsOf: transformedPrefix)
+        return aligned[lower..<upper]
     }
 
-    private static func transformCandle(
+    fileprivate static func transformCandle(
         _ c: KLineCandle,
         prevOpen: Double?,
         prevClose: Double?
@@ -102,5 +106,136 @@ public enum HeikinAshiTransform {
             globalIndex: c.globalIndex,
             endGlobalIndex: c.endGlobalIndex
         )
+    }
+}
+
+/// 120Hz 热路径专用平均 K 线增量缓存：按面板与源序列指纹缓存已定格前缀，
+/// 滚动/缩放/十字光标移动时 O(1) 零分配切片；仅在 tick 前进或进行中 partial 更新时增量计算尾部。
+@MainActor
+public final class HeikinAshiCache {
+    private struct PanelKey: Hashable {
+        let panel: PanelId
+        let period: Period
+    }
+
+    private struct SourceFingerprint: Equatable {
+        let count: Int
+        let firstDatetime: Int64?
+        let firstClose: Double?
+    }
+
+    private struct Entry {
+        var fingerprint: SourceFingerprint
+        var finalized: [KLineCandle]
+        var liveOverlay: [KLineCandle]
+        var liveOverlayIndex: Int?
+    }
+
+    private var entries: [PanelKey: Entry] = [:]
+
+    public init() {}
+
+    public func visibleSlice(
+        for panel: PanelId,
+        period: Period,
+        candles: [KLineCandle],
+        currentIdx: Int,
+        visibleRange: Range<Int>,
+        lastCandleOverride: KLineCandle? = nil
+    ) -> ArraySlice<KLineCandle> {
+        guard !candles.isEmpty,
+              candles.indices.contains(currentIdx),
+              !visibleRange.isEmpty else {
+            return []
+        }
+        let upper = min(currentIdx + 1, visibleRange.upperBound)
+        let lower = max(0, min(visibleRange.lowerBound, upper))
+        guard lower < upper else { return [] }
+
+        let key = PanelKey(panel: panel, period: period)
+        let fp = SourceFingerprint(
+            count: candles.count,
+            firstDatetime: candles.first?.datetime,
+            firstClose: candles.first?.close
+        )
+        var currentEntry = entries[key]
+            .flatMap { $0.fingerprint == fp ? $0 : nil }
+            ?? Entry(fingerprint: fp, finalized: [], liveOverlay: [], liveOverlayIndex: nil)
+
+        let finalizedTargetCount = (lastCandleOverride != nil) ? currentIdx : (currentIdx + 1)
+        extendFinalized(&currentEntry.finalized, source: candles, targetCount: finalizedTargetCount)
+
+        if let lastCandleOverride {
+            // partial 仅影响 currentIdx 这一根：若该根不在当前视口内，直接零拷贝返回已定格切片
+            if upper <= currentIdx {
+                entries[key] = currentEntry
+                return currentEntry.finalized[lower..<upper]
+            }
+            syncLiveOverlay(
+                &currentEntry.liveOverlay,
+                liveIndex: &currentEntry.liveOverlayIndex,
+                finalized: currentEntry.finalized,
+                tailRaw: lastCandleOverride,
+                currentIdx: currentIdx
+            )
+            entries[key] = currentEntry
+            return currentEntry.liveOverlay[lower..<upper]
+        }
+
+        entries[key] = currentEntry
+        return currentEntry.finalized[lower..<upper]
+    }
+
+    public func reset() {
+        entries.removeAll()
+    }
+
+    private func extendFinalized(
+        _ finalized: inout [KLineCandle],
+        source: [KLineCandle],
+        targetCount: Int
+    ) {
+        guard finalized.count < targetCount else { return }
+        finalized.reserveCapacity(targetCount)
+        var prevState = finiteState(in: finalized, at: finalized.count - 1)
+        for idx in finalized.count..<targetCount {
+            let raw = source[idx]
+            if let ha = HeikinAshiTransform.transformCandle(raw, prevOpen: prevState?.0, prevClose: prevState?.1) {
+                finalized.append(ha)
+                prevState = (ha.open, ha.close)
+            } else {
+                finalized.append(raw)
+                prevState = nil
+            }
+        }
+    }
+
+    private func syncLiveOverlay(
+        _ liveOverlay: inout [KLineCandle],
+        liveIndex: inout Int?,
+        finalized: [KLineCandle],
+        tailRaw: KLineCandle,
+        currentIdx: Int
+    ) {
+        if liveIndex != currentIdx || liveOverlay.count != currentIdx + 1 {
+            liveOverlay.removeAll(keepingCapacity: true)
+            liveOverlay.reserveCapacity(currentIdx + 1)
+            liveOverlay.append(contentsOf: finalized.prefix(currentIdx))
+            liveOverlay.append(tailRaw)
+            liveIndex = currentIdx
+        }
+        let prevState = finiteState(in: finalized, at: currentIdx - 1)
+        liveOverlay[currentIdx] = HeikinAshiTransform.transformCandle(
+            tailRaw,
+            prevOpen: prevState?.0,
+            prevClose: prevState?.1
+        ) ?? tailRaw
+    }
+
+    private func finiteState(in array: [KLineCandle], at index: Int) -> (Double, Double)? {
+        guard array.indices.contains(index) else { return nil }
+        let bar = array[index]
+        guard bar.open.isFinite, bar.close.isFinite else { return nil }
+        return (bar.open, bar.close)
     }
 }

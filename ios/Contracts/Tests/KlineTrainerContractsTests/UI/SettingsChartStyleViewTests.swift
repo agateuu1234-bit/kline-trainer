@@ -60,7 +60,8 @@ struct SettingsChartStyleViewTests {
         #expect(state.selectedStyle == .heikinAshi)
 
         if let t1 {
-            state.failAndRollbackIfLatest(token: t1, storeStyle: .allSolid)
+            let rolledBack = state.failAndRollbackIfLatest(token: t1, storeStyle: .allSolid)
+            #expect(!rolledBack)
         }
         #expect(state.selectedStyle == .heikinAshi)
 
@@ -68,9 +69,10 @@ struct SettingsChartStyleViewTests {
         state.syncFromStore(.allSolid)
         #expect(state.selectedStyle == .heikinAshi)
 
-        // 最新请求失败时正确回滚至 store 持久态
+        // 最新请求失败时正确回滚至 store 持久态并触发提示标志
         if let t2 {
-            state.failAndRollbackIfLatest(token: t2, storeStyle: .allSolid)
+            let rolledBack = state.failAndRollbackIfLatest(token: t2, storeStyle: .allSolid)
+            #expect(rolledBack)
         }
         #expect(state.selectedStyle == .allSolid)
 

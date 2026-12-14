@@ -139,11 +139,12 @@ public struct OptimisticCandleGlyphStyleState: Equatable, Sendable {
         }
     }
 
-    public mutating func failAndRollbackIfLatest(token: UInt64, storeStyle: CandleGlyphStyle) {
-        if latestToken == token {
-            selectedStyle = storeStyle
-            inFlightToken = 0
-        }
+    @discardableResult
+    public mutating func failAndRollbackIfLatest(token: UInt64, storeStyle: CandleGlyphStyle) -> Bool {
+        guard latestToken == token else { return false }
+        selectedStyle = storeStyle
+        inFlightToken = 0
+        return true
     }
 
     public mutating func syncFromStore(_ storeStyle: CandleGlyphStyle) {
@@ -175,112 +176,7 @@ struct SettingsChartStyleEntryRow: View {
     }
 }
 
-struct CandleGlyphPreviewCanvas: View {
-    let style: CandleGlyphStyle
-    let scheme: AppColorScheme
-
-    var body: some View {
-        #if canImport(UIKit)
-        UIKitCandleGlyphPreviewView(style: style, scheme: scheme)
-        #else
-        HostCandleGlyphPreviewCanvas(style: style, scheme: scheme)
-        #endif
-    }
-}
-
-#if canImport(UIKit)
-private struct UIKitCandleGlyphPreviewView: UIViewRepresentable {
-    let style: CandleGlyphStyle
-    let scheme: AppColorScheme
-
-    func makeUIView(context: Context) -> PreviewUIView {
-        let view = PreviewUIView()
-        view.isOpaque = false
-        view.style = style
-        view.scheme = scheme
-        return view
-    }
-
-    func updateUIView(_ uiView: PreviewUIView, context: Context) {
-        if uiView.style != style || uiView.scheme != scheme {
-            uiView.style = style
-            uiView.scheme = scheme
-            uiView.setNeedsDisplay()
-        }
-    }
-
-    final class PreviewUIView: UIView {
-        var style: CandleGlyphStyle = .default
-        var scheme: AppColorScheme = .light
-
-        override func layoutSubviews() {
-            super.layoutSubviews()
-            setNeedsDisplay()
-        }
-
-        override func draw(_ rect: CGRect) {
-            guard let ctx = UIGraphicsGetCurrentContext(), bounds.width > 10, bounds.height > 10 else {
-                return
-            }
-            let palette = UIChartPalette.forScheme(scheme)
-            palette.background.setFill()
-            ctx.fill(bounds)
-
-            let preview = SettingsChartStyleContent.previewRenderInput(for: style, size: bounds.size)
-            let mapper = CoordinateMapper(
-                viewport: preview.viewport,
-                displayScale: max(1, traitCollection.displayScale)
-            )
-            drawGrid(ctx: ctx, frame: preview.viewport.mainChartFrame, palette: palette)
-            CandleGlyphUIKitRenderer.draw(
-                ctx: ctx,
-                mapper: mapper,
-                candles: preview.candles,
-                palette: palette,
-                style: style
-            )
-        }
-
-        private func drawGrid(ctx: CGContext, frame: CGRect, palette: UIChartPalette) {
-            ctx.saveGState()
-            ctx.setStrokeColor(palette.gridLine.cgColor)
-            ctx.setLineWidth(0.5)
-            ctx.setLineDash(phase: 0, lengths: [3, 3])
-            for step in 1...3 {
-                let y = frame.minY + frame.height * CGFloat(step) / 4.0
-                ctx.move(to: CGPoint(x: frame.minX, y: y))
-                ctx.addLine(to: CGPoint(x: frame.maxX, y: y))
-            }
-            ctx.strokePath()
-            ctx.restoreGState()
-        }
-    }
-}
-#endif
-
-private struct HostCandleGlyphPreviewCanvas: View {
-    let style: CandleGlyphStyle
-    let scheme: AppColorScheme
-
-    var body: some View {
-        let palette = AppPalette.forScheme(scheme)
-        Canvas { context, size in
-            guard size.width > 10, size.height > 10 else { return }
-            let preview = SettingsChartStyleContent.previewRenderInput(for: style, size: size)
-            let mapper = CoordinateMapper(viewport: preview.viewport, displayScale: 2.0)
-            let glyphs = CandleGlyphLayout.classicGlyphs(for: preview.candles, mapper: mapper, style: style)
-            for item in glyphs {
-                let color = swiftUIColor(item.isUp ? palette.candleUp : palette.candleDown)
-                context.fill(Path(item.bodyRect), with: .color(color))
-            }
-        }
-        .background(swiftUIColor(palette.background))
-    }
-
-    private func swiftUIColor(_ rgba: AppColorRGBA) -> Color {
-        Color(.sRGB, red: rgba.red, green: rgba.green, blue: rgba.blue, opacity: rgba.alpha)
-    }
-}
+// 实时预览画布位于 `SettingsChartStylePreviewCanvas.swift`。
 
 // MARK: - 主设置页
 
@@ -391,11 +287,12 @@ public struct SettingsChartStyleView: View {
                 try await settings.update { $0.candleGlyphStyle = style }
                 selectionState.completeSuccess(token: token)
             } catch {
-                selectionState.failAndRollbackIfLatest(
+                if selectionState.failAndRollbackIfLatest(
                     token: token,
                     storeStyle: settings.settings.candleGlyphStyle
-                )
-                presentToast("保存失败，请重试")
+                ) {
+                    presentToast("保存失败，请重试")
+                }
             }
         }
     }

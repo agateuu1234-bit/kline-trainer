@@ -61,8 +61,11 @@ extension RenderStateBuilder {
             maxVisibleSubCharts: input.maxVisibleSubCharts
         )
         let visualCandles: ArraySlice<KLineCandle>? = input.candleGlyphStyle == .heikinAshi
-            ? HeikinAshiTransform.visibleSlice(
-                from: input.candles[0...input.currentIdx],
+            ? input.engine.heikinAshiCache.visibleSlice(
+                for: input.panel,
+                period: input.panelState.period,
+                candles: input.candles,
+                currentIdx: input.currentIdx,
                 visibleRange: visibleRange,
                 lastCandleOverride: synthesizedPartial
             )

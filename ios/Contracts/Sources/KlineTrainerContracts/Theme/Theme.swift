@@ -131,6 +131,15 @@ public struct AppPalette: Equatable, Sendable {
     }
 }
 
+/// 跨平台共享透明度比例常量，确保 UIKit 主图与 SwiftUI 预览采用同一透明度策略且无硬编码分散。
+public enum CandleGlyphAlpha {
+    public static let capsuleOuter: Double = 0.18
+    public static let dumbbellSpine: Double = 0.28
+    public static let ellipseFill: Double = 0.84
+    public static let stepUpBlock: Double = 0.18
+    public static let stepDownBlock: Double = 0.34
+}
+
 /// `display_mode` → `preferredColorScheme` 偏好：true=强制夜间 / false=强制白天 / nil=跟随系统。
 /// `AppRootView` 据此把 `ColorScheme?` 推给整窗（含嵌入 UIKit 图表的 trait）。
 public func displayModePrefersDark(_ mode: DisplayMode) -> Bool? {
@@ -206,11 +215,11 @@ public struct UIChartPalette: Sendable {
     public let candleUpStroke, candleUpFill, candleDownStroke, candleDownFill: UIColor
     public let candleUpCylinderHighlight, candleDownCylinderHighlight, candleStepLine: UIColor
 
-    public static let candleCapsuleOuterAlpha: CGFloat = 0.18
-    public static let candleDumbbellSpineAlpha: CGFloat = 0.28
-    public static let candleEllipseFillAlpha: CGFloat = 0.84
-    public static let candleStepUpBlockAlpha: CGFloat = 0.18
-    public static let candleStepDownBlockAlpha: CGFloat = 0.34
+    public static let candleCapsuleOuterAlpha: CGFloat = CGFloat(CandleGlyphAlpha.capsuleOuter)
+    public static let candleDumbbellSpineAlpha: CGFloat = CGFloat(CandleGlyphAlpha.dumbbellSpine)
+    public static let candleEllipseFillAlpha: CGFloat = CGFloat(CandleGlyphAlpha.ellipseFill)
+    public static let candleStepUpBlockAlpha: CGFloat = CGFloat(CandleGlyphAlpha.stepUpBlock)
+    public static let candleStepDownBlockAlpha: CGFloat = CGFloat(CandleGlyphAlpha.stepDownBlock)
 
     public init(_ p: AppPalette) {
         candleUp = UIColor(rgba: p.candleUp);   candleDown = UIColor(rgba: p.candleDown)
