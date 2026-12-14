@@ -1,0 +1,780 @@
+# backend/tests/test_apple_auth.py
+"""WP-B2 Task 4: AppleTokenCipher, SingleOriginHttpsClient & AppleAuthService unit/TLS tests."""
+from __future__ import annotations
+
+import base64
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import ipaddress
+import json
+import os
+from pathlib import Path
+import socket
+import ssl
+import subprocess
+import sys
+import threading
+import time
+from typing import Any, Callable
+import asyncio
+
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec, rsa
+from cryptography.x509.oid import NameOID
+import jwt
+import pytest
+
+
+def _b64url_uint(val: int) -> str:
+    raw = val.to_bytes((val.bit_length() + 7) // 8, "big")
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+
+
+def _rsa_jwk(public_key: rsa.RSAPublicKey, *, kid: str, alg: str | None = "RS256") -> dict[str, Any]:
+    numbers = public_key.public_numbers()
+    jwk: dict[str, Any] = {
+        "kty": "RSA",
+        "kid": kid,
+        "use": "sig",
+        "n": _b64url_uint(numbers.n),
+        "e": _b64url_uint(numbers.e),
+    }
+    if alg is not None:
+        jwk["alg"] = alg
+    return jwk
+
+
+@dataclass
+class _TlsMaterial:
+    ca_pem_path: Path
+    server_cert_path: Path
+    server_key_path: Path
+    client_ssl_context: ssl.SSLContext
+    server_ssl_context: ssl.SSLContext
+
+
+def _build_local_tls(tmp_path: Path, *, dns_names: tuple[str, ...] = ("apple.local", "localhost")) -> _TlsMaterial:
+    now = datetime.now(timezone.utc)
+    ca_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    ca_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Kline Test CA")])
+    ca_cert = (
+        x509.CertificateBuilder()
+        .subject_name(ca_name)
+        .issuer_name(ca_name)
+        .public_key(ca_key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - timedelta(hours=1))
+        .not_valid_after(now + timedelta(days=2))
+        .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+        .sign(ca_key, hashes.SHA256())
+    )
+
+    srv_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    srv_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, dns_names[0])])
+    san_entries: list[x509.GeneralName] = [x509.DNSName(name) for name in dns_names]
+    san_entries.append(x509.IPAddress(ipaddress.ip_address("127.0.0.1")))
+    srv_cert = (
+        x509.CertificateBuilder()
+        .subject_name(srv_name)
+        .issuer_name(ca_name)
+        .public_key(srv_key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - timedelta(hours=1))
+        .not_valid_after(now + timedelta(days=2))
+        .add_extension(x509.SubjectAlternativeName(san_entries), critical=False)
+        .sign(ca_key, hashes.SHA256())
+    )
+
+    ca_pem_path = tmp_path / "ca.pem"
+    server_cert_path = tmp_path / "server.crt"
+    server_key_path = tmp_path / "server.key"
+    ca_pem_path.write_bytes(ca_cert.public_bytes(serialization.Encoding.PEM))
+    server_cert_path.write_bytes(srv_cert.public_bytes(serialization.Encoding.PEM))
+    server_key_path.write_bytes(
+        srv_key.private_bytes(
+            encoding=serialization.Encoding.PEM,
+            format=serialization.PrivateFormat.PKCS8,
+            encryption_algorithm=serialization.NoEncryption(),
+        )
+    )
+
+    client_ctx = ssl.create_default_context(cafile=str(ca_pem_path))
+    server_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    server_ctx.load_cert_chain(certfile=str(server_cert_path), keyfile=str(server_key_path))
+    return _TlsMaterial(
+        ca_pem_path=ca_pem_path,
+        server_cert_path=server_cert_path,
+        server_key_path=server_key_path,
+        client_ssl_context=client_ctx,
+        server_ssl_context=server_ctx,
+    )
+
+
+class _StubHttpsServer:
+    def __init__(
+        self,
+        tls: _TlsMaterial,
+        handler: Callable[[str, str, dict[str, str], bytes], tuple[int, dict[str, str], bytes]],
+    ) -> None:
+        self._handler = handler
+        self.requests: list[tuple[str, str, dict[str, str], bytes]] = []
+        self._lock = threading.Lock()
+        parent = self
+
+        class _ReqHandler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+                return
+
+            def _handle(self) -> None:
+                length = int(self.headers.get("Content-Length", "0") or "0")
+                body = self.rfile.read(length) if length > 0 else b""
+                hdrs = {k.lower(): v for k, v in self.headers.items()}
+                with parent._lock:
+                    parent.requests.append((self.command, self.path, hdrs, body))
+                status, resp_headers, resp_body = parent._handler(
+                    self.command, self.path, hdrs, body
+                )
+                self.send_response(status)
+                has_len = any(k.lower() == "content-length" for k in resp_headers)
+                has_te = any(k.lower() == "transfer-encoding" for k in resp_headers)
+                for k, v in resp_headers.items():
+                    self.send_header(k, v)
+                if not has_len and not has_te and status != 204:
+                    self.send_header("Content-Length", str(len(resp_body)))
+                self.send_header("Connection", "close")
+                self.end_headers()
+                if status != 204 and resp_body:
+                    if isinstance(resp_body, list):
+                        for piece, delay in resp_body:
+                            if delay:
+                                time.sleep(delay)
+                            self.wfile.write(piece)
+                            self.wfile.flush()
+                    else:
+                        self.wfile.write(resp_body)
+
+            def do_GET(self) -> None:  # noqa: N802
+                self._handle()
+
+            def do_POST(self) -> None:  # noqa: N802
+                self._handle()
+
+        self._httpd = ThreadingHTTPServer(("127.0.0.1", 0), _ReqHandler)
+        self._httpd.socket = tls.server_ssl_context.wrap_socket(
+            self._httpd.socket, server_side=True
+        )
+        self.port = int(self._httpd.server_address[1])
+        self._thread = threading.Thread(target=self._httpd.serve_forever, daemon=True)
+
+    def __enter__(self) -> "_StubHttpsServer":
+        self._thread.start()
+        return self
+
+    def __exit__(self, *args: object) -> None:
+        self._httpd.shutdown()
+        self._httpd.server_close()
+        self._thread.join(timeout=2.0)
+
+
+def _generate_p256_pem() -> tuple[ec.EllipticCurvePrivateKey, str]:
+    key = ec.generate_private_key(ec.SECP256R1())
+    pem = key.private_bytes(
+        encoding=serialization.Encoding.PEM,
+        format=serialization.PrivateFormat.PKCS8,
+        encryption_algorithm=serialization.NoEncryption(),
+    ).decode("ascii")
+    return key, pem
+
+
+# ── 1. AppleTokenCipher ──────────────────────────────────────────────────────
+
+
+def test_apple_token_cipher_rotation_aad_and_tamper() -> None:
+    from app.apple_auth import AppleTokenCipher, AppleTokenDecryptionError
+
+    cipher_v1 = AppleTokenCipher(
+        keyring={
+            "k1": b"1" * 32,
+            "k2": b"2" * 32,
+        },
+        active_key_id="k1",
+    )
+    ct = cipher_v1.encrypt(
+        "refresh-secret-token",
+        user_id="usr_0123456789abcdef0123456789abcdef",
+        apple_client_id="com.kline.app",
+    )
+    assert ct.startswith("v1:k1:")
+    assert 44 <= len(ct) <= 8192
+
+    # Key rotation: active key switches to k2 while k1 remains in keyring
+    cipher_v2 = AppleTokenCipher(
+        keyring={"k1": b"1" * 32, "k2": b"2" * 32},
+        active_key_id="k2",
+    )
+    assert (
+        cipher_v2.decrypt(
+            ct,
+            user_id="usr_0123456789abcdef0123456789abcdef",
+            apple_client_id="com.kline.app",
+        )
+        == "refresh-secret-token"
+    )
+
+    # AAD mismatches fail closed
+    with pytest.raises(AppleTokenDecryptionError):
+        cipher_v2.decrypt(
+            ct,
+            user_id="usr_ffffffffffffffffffffffffffffffff",
+            apple_client_id="com.kline.app",
+        )
+    with pytest.raises(AppleTokenDecryptionError):
+        cipher_v2.decrypt(
+            ct,
+            user_id="usr_0123456789abcdef0123456789abcdef",
+            apple_client_id="com.kline.web",
+        )
+
+    # Tampered tag/body & unknown KID & malformed envelope fail closed
+    parts = ct.split(":")
+    tampered = ":".join(parts[:-1] + [parts[-1][:-2] + ("AA" if parts[-1][-2:] != "AA" else "BB")])
+    with pytest.raises(AppleTokenDecryptionError):
+        cipher_v2.decrypt(
+            tampered,
+            user_id="usr_0123456789abcdef0123456789abcdef",
+            apple_client_id="com.kline.app",
+        )
+    with pytest.raises(AppleTokenDecryptionError):
+        cipher_v2.decrypt(
+            "v1:unknown:" + parts[2] + ":" + parts[3],
+            user_id="usr_0123456789abcdef0123456789abcdef",
+            apple_client_id="com.kline.app",
+        )
+    with pytest.raises(AppleTokenDecryptionError):
+        cipher_v2.decrypt(
+            "plaintext-not-allowed",
+            user_id="usr_0123456789abcdef0123456789abcdef",
+            apple_client_id="com.kline.app",
+        )
+
+
+# ── 2. SingleOriginHttpsClient ───────────────────────────────────────────────
+
+
+def test_single_origin_client_blocks_bad_schemes_redirects_and_oversize_bodies(
+    tmp_path: Path,
+) -> None:
+    from app.apple_auth import (
+        AppleTransportError,
+        SingleOriginHttpsClient,
+    )
+
+    tls = _build_local_tls(tmp_path)
+
+    with _StubHttpsServer(tls, lambda m, p, h, b: (200, {}, b"ok")) as forbidden_target:
+        def main_handler(method: str, path: str, headers: dict[str, str], body: bytes):
+            if path == "/cross-redirect":
+                return 307, {"Location": f"https://127.0.0.1:{forbidden_target.port}/hit"}, b""
+            if path == "/post-302":
+                return 302, {"Location": "/dest"}, b""
+            if path == "/post-307":
+                return 307, {"Location": "/post-308"}, b""
+            if path == "/post-308":
+                return 308, {"Location": "/final"}, b""
+            if path == "/final":
+                return 200, {"Content-Type": "application/json"}, json.dumps(
+                    {"method": method, "body": body.decode("utf-8")}
+                ).encode("utf-8")
+            if path == "/loop":
+                return 307, {"Location": "/loop"}, b""
+            if path == "/declared-huge":
+                return 200, {"Content-Length": str(70 * 1024)}, b"x" * 100
+            if path == "/chunked-ok":
+                c1 = b"5\r\nhello\r\n"
+                c2 = b"6\r\n world\r\n0\r\n\r\n"
+                return 200, {"Transfer-Encoding": "chunked"}, [(c1, 0.0), (c2, 0.0)]
+            if path == "/chunked-huge":
+                part = b"a" * (33 * 1024)
+                chunk = f"{len(part):x}\r\n".encode("ascii") + part + b"\r\n"
+                return (
+                    200,
+                    {"Transfer-Encoding": "chunked"},
+                    [(chunk, 0.0), (chunk, 0.0), (b"0\r\n\r\n", 0.0)],
+                )
+            if path == "/slow-drip":
+                return (
+                    200,
+                    {"Transfer-Encoding": "chunked"},
+                    [(b"1\r\na\r\n", 0.0), (b"1\r\nb\r\n0\r\n\r\n", 1.5)],
+                )
+            return 200, {}, b"{}"
+
+        with _StubHttpsServer(tls, main_handler) as main_srv:
+            origin = f"https://127.0.0.1:{main_srv.port}"
+            client = SingleOriginHttpsClient(
+                allowed_origin=origin,
+                timeout_seconds=0.8,
+                max_inflight=4,
+                ssl_context=tls.client_ssl_context,
+            )
+
+            async def _run() -> None:
+                # Bad scheme / userinfo / fragment / wrong origin rejected pre-dial
+                for bad_url in (
+                    f"http://127.0.0.1:{main_srv.port}/auth/keys",
+                    f"https://user@127.0.0.1:{main_srv.port}/auth/keys",
+                    f"https://127.0.0.1:{main_srv.port}/auth/keys#frag",
+                    f"https://127.0.0.1:{forbidden_target.port}/auth/keys",
+                ):
+                    with pytest.raises(AppleTransportError):
+                        await client.get_bytes(bad_url, max_bytes=64 * 1024)
+
+                # Cross-origin redirect blocked BEFORE dialing target
+                with pytest.raises(AppleTransportError):
+                    await client.get_bytes(f"{origin}/cross-redirect", max_bytes=64 * 1024)
+                assert forbidden_target.requests == []
+
+                # POST 302 downgrade blocked
+                with pytest.raises(AppleTransportError):
+                    await client.post_form(f"{origin}/post-302", {"a": "1"}, max_bytes=64 * 1024)
+
+                # POST 307/308 preserved up to 3 hops
+                resp = await client.post_form(
+                    f"{origin}/post-307", {"foo": "bar"}, max_bytes=64 * 1024
+                )
+                assert json.loads(resp.body) == {"method": "POST", "body": "foo=bar"}
+
+                # Too many hops (> 3) rejected
+                with pytest.raises(AppleTransportError):
+                    await client.get_bytes(f"{origin}/loop", max_bytes=64 * 1024)
+
+                # Body cap enforcement (64 KiB) + valid chunked + slow-drip timeout
+                ok_chunked = await client.get_bytes(f"{origin}/chunked-ok", max_bytes=64 * 1024)
+                assert ok_chunked.body == b"hello world"
+                with pytest.raises(AppleTransportError):
+                    await client.get_bytes(f"{origin}/declared-huge", max_bytes=64 * 1024)
+                with pytest.raises(AppleTransportError):
+                    await client.get_bytes(f"{origin}/chunked-huge", max_bytes=64 * 1024)
+                from app.apple_auth import AppleTransportTimeoutError
+                with pytest.raises(AppleTransportTimeoutError):
+                    await client.get_bytes(f"{origin}/slow-drip", max_bytes=64 * 1024)
+
+            asyncio.run(_run())
+
+
+def test_single_origin_client_resolved_ip_dial_and_ssl_cert_file(tmp_path: Path, monkeypatch) -> None:
+    from app.apple_auth import SingleOriginHttpsClient
+
+    tls = _build_local_tls(tmp_path, dns_names=("apple.local",))
+
+    def handler(method: str, path: str, headers: dict[str, str], body: bytes):
+        return 200, {}, json.dumps({"host": headers.get("host")}).encode("utf-8")
+
+    with _StubHttpsServer(tls, handler) as srv:
+        origin = f"https://apple.local:{srv.port}"
+        dns_calls: list[tuple[str, int]] = []
+
+        def fake_dns(host: str, port: int) -> list[str]:
+            dns_calls.append((host, port))
+            return ["127.0.0.1"]
+
+        # Fail if unguarded socket.getaddrinfo is called directly during dial
+        monkeypatch.setattr(
+            socket,
+            "getaddrinfo",
+            lambda *a, **kw: (_ for _ in ()).throw(AssertionError("unexpected getaddrinfo")),
+        )
+        monkeypatch.setenv("SSL_CERT_FILE", str(tls.ca_pem_path))
+
+        # No explicit ssl_context passed: honors SSL_CERT_FILE
+        client = SingleOriginHttpsClient(
+            allowed_origin=origin,
+            timeout_seconds=5.0,
+            max_inflight=4,
+            dns_lookup=fake_dns,
+        )
+        resp = asyncio.run(client.get_bytes(f"{origin}/auth/keys", max_bytes=256 * 1024))
+        assert resp.status == 200
+        assert dns_calls == [("apple.local", srv.port)]
+        assert json.loads(resp.body)["host"] == f"apple.local:{srv.port}"
+
+
+def test_single_origin_client_saturates_http_and_dns_separately_and_exits_promptly(
+    tmp_path: Path,
+) -> None:
+    from app.apple_auth import (
+        AppleTransportCapacityError,
+        AppleTransportTimeoutError,
+        SingleOriginHttpsClient,
+    )
+
+    tls = _build_local_tls(tmp_path)
+    gate = threading.Event()
+    entered = threading.Event()
+
+    def slow_handler(method: str, path: str, headers: dict[str, str], body: bytes):
+        if path == "/hold":
+            entered.set()
+            gate.wait(timeout=3.0)
+        return 200, {}, b"ok"
+
+    with _StubHttpsServer(tls, slow_handler) as srv:
+        origin = f"https://127.0.0.1:{srv.port}"
+        client = SingleOriginHttpsClient(
+            allowed_origin=origin,
+            timeout_seconds=2.0,
+            max_inflight=1,
+            ssl_context=tls.client_ssl_context,
+        )
+
+        async def _test_http_saturation() -> None:
+            t1 = asyncio.create_task(client.get_bytes(f"{origin}/hold", max_bytes=64 * 1024))
+            try:
+                deadline = time.monotonic() + 3.0
+                while not entered.is_set():
+                    if t1.done():
+                        await t1
+                        raise AssertionError("slow_handler /hold finished without setting entered")
+                    if time.monotonic() >= deadline:
+                        raise AssertionError("server handler was never entered before deadline")
+                    await asyncio.sleep(0.01)
+                with pytest.raises(AppleTransportCapacityError):
+                    await client.get_bytes(f"{origin}/fast", max_bytes=64 * 1024)
+            finally:
+                gate.set()
+            res = await t1
+            assert res.status == 200
+
+        asyncio.run(_test_http_saturation())
+
+    # Separate DNS saturation test using apple.local
+    dns_release = threading.Event()
+    dns_entered = threading.Event()
+
+    def blocking_dns(host: str, port: int) -> list[str]:
+        dns_entered.set()
+        dns_release.wait(timeout=3.0)
+        return ["127.0.0.1"]
+
+    with _StubHttpsServer(tls, lambda m, p, h, b: (200, {}, b"ok")) as srv:
+        origin = f"https://apple.local:{srv.port}"
+        dns_client = SingleOriginHttpsClient(
+            allowed_origin=origin,
+            timeout_seconds=1.0,
+            max_inflight=1,
+            ssl_context=tls.client_ssl_context,
+            dns_lookup=blocking_dns,
+        )
+
+        async def _test_dns_saturation() -> None:
+            t_slow = asyncio.create_task(
+                dns_client.get_bytes(f"{origin}/auth/keys", max_bytes=64 * 1024)
+            )
+            try:
+                deadline = time.monotonic() + 3.0
+                while not dns_entered.is_set():
+                    if t_slow.done():
+                        await t_slow
+                        raise AssertionError("blocking_dns finished without setting dns_entered")
+                    if time.monotonic() >= deadline:
+                        raise AssertionError("dns handler was never entered before deadline")
+                    await asyncio.sleep(0.01)
+                with pytest.raises(AppleTransportCapacityError):
+                    await dns_client.get_bytes(f"{origin}/auth/keys", max_bytes=64 * 1024)
+                with pytest.raises(AppleTransportTimeoutError):
+                    await t_slow
+            finally:
+                dns_release.set()
+            await asyncio.sleep(0.05)
+            resp = await dns_client.get_bytes(f"{origin}/auth/keys", max_bytes=64 * 1024)
+            assert resp.status == 200
+
+        asyncio.run(_test_dns_saturation())
+
+    # Subprocess prompt exit under hung DNS thread
+    backend_dir = Path(__file__).resolve().parents[1]
+    script = (
+        "import asyncio, threading\n"
+        "from app.apple_auth import SingleOriginHttpsClient, AppleTransportTimeoutError\n"
+        "def hung_dns(h, p):\n"
+        "    threading.Event().wait(30.0)\n"
+        "    return ['127.0.0.1']\n"
+        "async def main():\n"
+        "    c = SingleOriginHttpsClient(allowed_origin='https://apple.local', timeout_seconds=0.15, max_inflight=2, dns_lookup=hung_dns)\n"
+        "    try:\n"
+        "        await c.get_bytes('https://apple.local/auth/keys', max_bytes=65536)\n"
+        "    except AppleTransportTimeoutError:\n"
+        "        pass\n"
+        "asyncio.run(main())\n"
+    )
+    t0 = time.monotonic()
+    proc = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=str(backend_dir),
+        capture_output=True,
+        text=True,
+        timeout=5.0,
+    )
+    elapsed = time.monotonic() - t0
+    assert proc.returncode == 0, proc.stderr
+    assert elapsed < 2.5
+
+
+# ── 3. AppleAuthService (RS256 JWKS, ES256 exchange, revoke taxonomy) ────────
+
+
+def test_apple_auth_service_jwks_verification_rotation_exchange_and_revoke(
+    tmp_path: Path,
+) -> None:
+    from app.apple_auth import (
+        AppleAuthService,
+        AppleTokenCipher,
+        AppleTokenExchangeAuthError,
+        AppleTokenInvalidError,
+        AppleUpstreamUnavailableError,
+        RevokeRetryableFailure,
+        RevokeSucceeded,
+        RevokeTerminalFailure,
+    )
+
+    tls = _build_local_tls(tmp_path)
+    p256_priv, p256_pem = _generate_p256_pem()
+    rsa_k1 = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    rsa_k2 = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+
+    state: dict[str, Any] = {
+        "jwks_keys": [_rsa_jwk(rsa_k1.public_key(), kid="rk1")],
+        "jwks_fetches": 0,
+        "token_status": 200,
+        "token_body": {},
+        "last_client_secret": None,
+        "revoke_status": 200,
+        "revoke_headers": {},
+        "revoke_body": b"",
+    }
+
+    def apple_handler(method: str, path: str, headers: dict[str, str], body: bytes):
+        if path == "/auth/keys":
+            state["jwks_fetches"] += 1
+            return 200, {"Content-Type": "application/json"}, json.dumps(
+                {"keys": state["jwks_keys"]}
+            ).encode("utf-8")
+        if path == "/auth/token":
+            from urllib.parse import parse_qs
+
+            form = {k: v[0] for k, v in parse_qs(body.decode("utf-8")).items()}
+            state["last_client_secret"] = form.get("client_secret")
+            state["last_token_client_id"] = form.get("client_id")
+            return (
+                state["token_status"],
+                {"Content-Type": "application/json"},
+                json.dumps(state["token_body"]).encode("utf-8"),
+            )
+        if path == "/auth/revoke":
+            return (
+                state["revoke_status"],
+                dict(state["revoke_headers"]),
+                state["revoke_body"],
+            )
+        return 404, {}, b""
+
+    with _StubHttpsServer(tls, apple_handler) as srv:
+        origin = f"https://127.0.0.1:{srv.port}"
+        cipher = AppleTokenCipher(keyring={"k1": b"a" * 32}, active_key_id="k1")
+        service = AppleAuthService(
+            issuer="https://appleid.apple.com",
+            allowed_audiences=("com.kline.app", "com.kline.web"),
+            team_id="TEAM123456",
+            key_id="KEY1234567",
+            private_key_pem=p256_pem,
+            cipher=cipher,
+            allowed_origin=origin,
+            jwks_url=f"{origin}/auth/keys",
+            token_url=f"{origin}/auth/token",
+            revoke_url=f"{origin}/auth/revoke",
+            jwks_cache_ttl_seconds=300,
+            http_timeout_seconds=5,
+            http_max_inflight=4,
+            ssl_context=tls.client_ssl_context,
+        )
+
+        now = int(time.time())
+
+        def _sign_apple_id_token(
+            *,
+            priv=rsa_k1,
+            kid: str = "rk1",
+            alg: str = "RS256",
+            sub: str = "001234.abcdef.5678",
+            aud: Any = "com.kline.app",
+            iss: str = "https://appleid.apple.com",
+            nonce: str | None = "nonce-123",
+            exp_offset: int = 300,
+            email: str | None = "hidden@privaterelay.appleid.com",
+        ) -> str:
+            claims: dict[str, Any] = {
+                "iss": iss,
+                "sub": sub,
+                "aud": aud,
+                "iat": now,
+                "exp": now + exp_offset,
+            }
+            if nonce is not None:
+                claims["nonce"] = nonce
+            if email is not None:
+                claims["email"] = email
+            return jwt.encode(claims, priv, algorithm=alg, headers={"kid": kid})
+
+        async def _run() -> None:
+            # Valid verification (with and without caller-supplied expected_nonce)
+            id_tok = _sign_apple_id_token()
+            verified = await service.verify_identity_token(id_tok, expected_nonce="nonce-123")
+            assert verified.subject == "001234.abcdef.5678"
+            assert verified.audience == "com.kline.app"
+            assert verified.nonce == "nonce-123"
+            assert verified.email == "hidden@privaterelay.appleid.com"
+            assert state["jwks_fetches"] == 1
+
+            verified_extract = await service.verify_identity_token(id_tok)
+            assert verified_extract.nonce == "nonce-123"
+            assert service.available_http_capacity() == 4
+
+            # Cached JWKS hit
+            await service.verify_identity_token(id_tok, expected_nonce="nonce-123")
+            assert state["jwks_fetches"] == 1
+
+            # Array aud MUST fail closed even if allowed audience is present
+            list_aud_tok = _sign_apple_id_token(aud=["com.kline.app"])
+            with pytest.raises(AppleTokenInvalidError):
+                await service.verify_identity_token(list_aud_tok, expected_nonce="nonce-123")
+
+            # Wrong iss / aud / exp / nonce / signature / ES256 alg
+            for bad_tok in (
+                _sign_apple_id_token(iss="https://evil.example.com"),
+                _sign_apple_id_token(aud="com.other.app"),
+                _sign_apple_id_token(exp_offset=-120),
+                _sign_apple_id_token(nonce="wrong-nonce"),
+                _sign_apple_id_token(nonce=None),
+                _sign_apple_id_token(priv=rsa_k2, kid="rk1"),
+                jwt.encode(
+                    {"iss": "https://appleid.apple.com", "sub": "s", "aud": "com.kline.app", "iat": now, "exp": now + 300, "nonce": "nonce-123"},
+                    p256_priv,
+                    algorithm="ES256",
+                    headers={"kid": "rk1"},
+                ),
+            ):
+                with pytest.raises(AppleTokenInvalidError):
+                    await service.verify_identity_token(bad_tok, expected_nonce="nonce-123")
+
+            # Unknown kid -> forced single refresh (new key rk2 succeeds)
+            state["jwks_keys"] = [_rsa_jwk(rsa_k2.public_key(), kid="rk2")]
+            rk2_tok = _sign_apple_id_token(priv=rsa_k2, kid="rk2")
+            verified2 = await service.verify_identity_token(rk2_tok, expected_nonce="nonce-123")
+            assert verified2.subject == "001234.abcdef.5678"
+            assert state["jwks_fetches"] == 2
+
+            # Unknown kid cooldown prevents storming upstream within 30s
+            rk3_tok = _sign_apple_id_token(priv=rsa_k2, kid="rk3-missing")
+            with pytest.raises(AppleTokenInvalidError):
+                await service.verify_identity_token(rk3_tok, expected_nonce="nonce-123")
+            assert state["jwks_fetches"] == 2
+
+            # Authorization code exchange verifies ES256 client_secret & subject-bound id_token
+            exchange_id_tok = _sign_apple_id_token(
+                priv=rsa_k2, kid="rk2", aud="com.kline.app", nonce="nonce-123"
+            )
+            state["token_status"] = 200
+            state["token_body"] = {
+                "refresh_token": "apple-rt-1",
+                "id_token": exchange_id_tok,
+                "token_type": "Bearer",
+            }
+            exchanged = await service.exchange_authorization_code(
+                "code-123",
+                client_id="com.kline.app",
+                expected_subject="001234.abcdef.5678",
+                expected_nonce="nonce-123",
+            )
+            assert exchanged.refresh_token == "apple-rt-1"
+            assert exchanged.subject == "001234.abcdef.5678"
+            cs_claims = jwt.decode(
+                state["last_client_secret"],
+                p256_priv.public_key(),
+                algorithms=["ES256"],
+                audience="https://appleid.apple.com",
+                issuer="TEAM123456",
+            )
+            assert cs_claims["sub"] == "com.kline.app"
+            assert cs_claims["exp"] - cs_claims["iat"] <= 300
+
+            # Code-swap / missing id_token / array aud / subject mismatch -> AppleTokenExchangeAuthError (401)
+            for bad_payload in (
+                {"refresh_token": "apple-rt-2"},
+                {
+                    "refresh_token": "apple-rt-2",
+                    "id_token": _sign_apple_id_token(priv=rsa_k2, kid="rk2", sub="other-sub", aud="com.kline.app", nonce="nonce-123"),
+                },
+                {
+                    "refresh_token": "apple-rt-2",
+                    "id_token": _sign_apple_id_token(priv=rsa_k2, kid="rk2", aud="com.kline.web", nonce="nonce-123"),
+                },
+                {
+                    "refresh_token": "apple-rt-2",
+                    "id_token": _sign_apple_id_token(priv=rsa_k2, kid="rk2", aud=["com.kline.app"], nonce="nonce-123"),
+                },
+            ):
+                state["token_status"] = 200
+                state["token_body"] = bad_payload
+                with pytest.raises(AppleTokenExchangeAuthError):
+                    await service.exchange_authorization_code(
+                        "code-bad",
+                        client_id="com.kline.app",
+                        expected_subject="001234.abcdef.5678",
+                        expected_nonce="nonce-123",
+                    )
+
+            state["token_status"] = 503
+            state["token_body"] = {"error": "temporarily_unavailable"}
+            with pytest.raises(AppleUpstreamUnavailableError):
+                await service.exchange_authorization_code(
+                    "code-503",
+                    client_id="com.kline.app",
+                    expected_subject="001234.abcdef.5678",
+                )
+
+            # Revoke taxonomy
+            for ok_status in (200, 202, 204):
+                state["revoke_status"] = ok_status
+                state["revoke_headers"] = {}
+                state["revoke_body"] = b""
+                assert isinstance(
+                    await service.revoke_refresh_token("apple-rt-1", client_id="com.kline.app"),
+                    RevokeSucceeded,
+                )
+
+            state["revoke_status"] = 201
+            assert isinstance(
+                await service.revoke_refresh_token("apple-rt-1", client_id="com.kline.app"),
+                RevokeRetryableFailure,
+            )
+
+            state["revoke_status"] = 429
+            state["revoke_headers"] = {"Retry-After": "99999"}
+            r_429 = await service.revoke_refresh_token("apple-rt-1", client_id="com.kline.app")
+            assert isinstance(r_429, RevokeRetryableFailure)
+            assert r_429.http_status == 429
+            assert r_429.retry_after_seconds == 3600
+
+            state["revoke_status"] = 400
+            state["revoke_headers"] = {"Content-Type": "application/json"}
+            state["revoke_body"] = b'{"error":"invalid_client"}'
+            r_400 = await service.revoke_refresh_token("apple-rt-1", client_id="com.kline.app")
+            assert isinstance(r_400, RevokeTerminalFailure)
+            assert r_400.http_status == 400
+            assert r_400.error_code == "invalid_client"
+
+        asyncio.run(_run())
