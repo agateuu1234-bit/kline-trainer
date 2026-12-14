@@ -63,20 +63,20 @@
 - Round 7: `CHANGES_REQUIRED` — 1 sole remaining Major finding (Task 8 `/readyz` `urllib.request.urlopen` wrapped in `subprocess.run([sys.executable, "-c", ...], timeout=min(3.0, rem))`). User approved Option B to fix and begin Tasks 2–8 immediately.
 
 ### 5.3 Pre-PR Review
-- Status: `IN_PROGRESS` (Round 1 `CHANGES_REQUIRED` on `dba1709b`; fixes implemented, Round 2 pending on new committed `HEAD`; final verdict persisted in untracked `.agc/tasks/wp-b1-auth-core.json` and PR description so pushed `HEAD` matches the L3 Pre-PR reviewed SHA)
-- Round 1 (`dba1709b`): `CHANGES_REQUIRED` — 8 Major + 1 Minor (`openai-codex/gpt-6.2-sol`, `effort=high`):
-  1. Major: Require dedicated `AUTH_TEST_DATABASE_URL` (no `DATABASE_URL` fallback + regex DB guard + no `pilot_meta` guard) in `auth_core_pg_integration.py` & `schema-smoke.yml`.
-  2. Major: Lock `public.training_sets, public.user_training_sets IN SHARE MODE`, set `search_path = public, pg_temp`, validate exact normalized `pg_get_constraintdef`/`pg_get_indexdef` + `convalidated`/`indisvalid` in `0008/forward.sql`, and add drifted-PK rehearsal test in `0008/rehearse.sh`.
-  3. Major: Lock only `WHERE token_hash = $1 FOR UPDATE` (under `users` -> `rtfam:` advisory lock) and sample post-lock `now` for expiry & minted `iat`/`exp` in `rotate_refresh_token`.
-  4. Major: Abort incomplete/disconnected request streams in `AuthBodyLimitMiddleware` without calling downstream app.
-  5. Major: Replace immutable `str` password on `_ScryptJob` with zero-wiped `bytearray` + pre-claim cancel check in `scrypt_pool.py`.
-  6. Major: Enforce `Cache-Control: no-store`, `Pragma: no-cache`, and `ErrorResponse` `{"error": ...}` on `/auth*` 404/405/422/401/429 paths in `main.py`.
-  7. Major: Order `PILOT_RESET_TABLES` `users`-first before `refresh_tokens` and `user_training_sets` in `qmt_pilot_db.py`.
-  8. Major: Add deterministic `asyncio.Event` barrier test proving concurrent `DELETE /auth/account` vs `status='disabled'` returns `401` and preserves `user_training_sets`, plus concurrent `/training-set/{id}/confirm` in `auth_core_pg_integration.py`.
-  9. Minor: Update stale docstring in `publish_manifest.py` (`1.20`/`0007` -> `1.21`/`0008_auth_core`).
-- Round 2: `PENDING` (to run immediately after re-verifying all gates on new `HEAD`).
+- Status: `IN_PROGRESS` (Round 1 `CHANGES_REQUIRED` @ `dba1709b`, Round 2 `CHANGES_REQUIRED` @ `76263582`; fixes implemented and committed on `HEAD`, Round 3 running against final `HEAD`; final verdict persisted in untracked `.agc/tasks/wp-b1-auth-core.json` and PR description so pushed `HEAD` matches the L3 Pre-PR reviewed SHA)
+- Round 1 (`dba1709b`): `CHANGES_REQUIRED` — 8 Major + 1 Minor (`openai-codex/gpt-6.2-sol`, `effort=high`). Findings #2, #7, #8, #9 verified fixed in Round 2; #1, #3, #4, #5, #6 tightened in Round 2 fix commit.
+- Round 2 (`76263582`): `CHANGES_REQUIRED` (`openai-codex/gpt-6.2-sol`, `effort=high`) — 5 remaining Round 1 hardening/test items + 1 new Major + 2 new Minors, all fixed:
+  1. Still-Open #1 (`auth_core_pg_integration.py`): Switch destructive DB name guard from `.match()`/`$` to `\A...\Z` + `.fullmatch()` in `_db_url()` and `_reset_all()`.
+  2. Still-Open #3 (`test_auth_repo.py`): Make `now_fn` return unexpired time before `WHERE token_hash = $1 FOR UPDATE` executes and expired time only after target lock acquisition.
+  3. Still-Open #4 (`auth_routes.py`, `test_auth_core.py`): Return `422` `{"error": "validation_error"}` (`no-store`/`no-cache`) on partial disconnect in `AuthBodyLimitMiddleware` without calling downstream app so wrapping `BaseHTTPMiddleware` (`rate_limit_middleware`) never hits `RuntimeError("No response returned.")`; verified directly via assembled `app(...)` ASGI test.
+  4. Still-Open #5 (`test_scrypt_pool.py`): Poll synchronously under `pool._cond` without yielding to the asyncio event loop after `future.cancel()` + `release.set()`, proving the worker thread itself detects cancellation, wipes `bytearray`, and skips `scrypt` before `Future.add_done_callback` runs.
+  5. Still-Open #6 (`main.py`, `test_auth_core.py`): Restrict `/auth*` `StarletteHTTPException` error codes strictly to OpenAPI `ErrorResponse.enum` and add `@app.exception_handler(Exception)` returning `500` `{"error": "internal_error"}` + `Cache-Control: no-store` + `Pragma: no-cache` on `/auth*` (tested via `TestClient(app, raise_server_exceptions=False)`).
+  6. New Major (`auth_repo.py`, `test_auth_repo.py`, `auth_core_pg_integration.py`): Re-read `SELECT status FROM public.users WHERE user_id = $1` AFTER waiting on `rtfam:` / `token_hash FOR UPDATE` while preserving reuse revocation first; covered by live PostgreSQL `pg_locks` barrier test blocking `/auth/refresh` on `rtfam:` while `UPDATE users SET status='disabled'` commits + unit test.
+  7. New Minor (`auth_core_pg_integration.py`): Tighten concurrent `POST /training-set/{id}/confirm` assertion from `(200, 401, 409)` to `(200, 401)`.
+  8. New Minor (`0008_auth_core/README.md`): Align guard description with exact SQL checks (`public.training_sets` exists + `public.user_training_sets` 8 columns, 6 validated constraints, 4 valid/ready/live indexes incl. `user_training_sets_pkey`).
+- Round 3: `PENDING` (runs against new committed `HEAD`).
 
-## 6. Verification Evidence Log (To Be Re-Verified on New Committed `HEAD`)
+## 6. Verification Evidence Log (Re-Verified on New Committed `HEAD`)
 - Full backend `pytest`: `1325 passed, 29 skipped, 1 warning in 133.55s` (Linux-only `test_nas_expose_watchdog_flock.py` skips expected on macOS; `0 failed`).
 - iOS `swift test`: `2665 tests in 317 suites passed` (`0 failed`).
 - Live PG 15.12 integration suites (0-skip JUnit gate): `auth_core_pg_integration.py` `5 passed in 1.22s` + `pilot_pg_integration.py` `9 passed in 5.22s` (`0 skipped / 0 failed / 0 errored`).

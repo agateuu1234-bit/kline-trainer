@@ -7,7 +7,7 @@ from typing import Mapping, Optional
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, PlainTextResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 import app.auth_routes as auth_routes
@@ -206,18 +206,21 @@ async def http_exception_handler(request: Request, exc: StarletteHTTPException):
         )
     if auth_routes.AuthBodyLimitMiddleware._is_auth_path(request.url.path):
         code_map = {
-            400: "bad_request",
+            400: "validation_error",
             401: "unauthorized",
-            403: "forbidden",
+            403: "unauthorized",
             404: "not_found",
-            409: "conflict",
+            405: "method_not_allowed",
+            409: "validation_error",
             413: "payload_too_large",
             422: "validation_error",
+            429: "rate_limited",
             503: "service_unavailable",
         }
+        default_code = "internal_error" if exc.status_code >= 500 else "validation_error"
         return JSONResponse(
             status_code=exc.status_code,
-            content={"error": code_map.get(exc.status_code, f"http_{exc.status_code}")},
+            content={"error": code_map.get(exc.status_code, default_code)},
             headers=headers,
         )
     return JSONResponse(
@@ -225,6 +228,17 @@ async def http_exception_handler(request: Request, exc: StarletteHTTPException):
         content={"detail": exc.detail},
         headers=headers,
     )
+
+
+@app.exception_handler(Exception)
+async def internal_exception_handler(request: Request, _exc: Exception):
+    if auth_routes.AuthBodyLimitMiddleware._is_auth_path(request.url.path):
+        return JSONResponse(
+            status_code=500,
+            content={"error": "internal_error"},
+            headers=_with_auth_headers(request, force_no_store=True),
+        )
+    return PlainTextResponse("Internal Server Error", status_code=500)
 
 
 app.include_router(routes.router)

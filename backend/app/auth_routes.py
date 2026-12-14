@@ -339,7 +339,8 @@ class AuthBodyLimitMiddleware:
             await self._send_json(send, 413, "payload_too_large")
             return
 
-        # Eagerly buffer up to max_body_bytes before routing; abort cleanly on incomplete disconnect.
+        # Eagerly buffer up to max_body_bytes before routing; return 422 without invoking
+        # downstream app on partial disconnect so any wrapping BaseHTTPMiddleware never hits NoResponse.
         chunks: list[bytes] = []
         total_bytes = 0
         body_complete = False
@@ -347,6 +348,7 @@ class AuthBodyLimitMiddleware:
             event = await receive()
             ev_type = event.get("type")
             if ev_type == "http.disconnect":
+                await self._send_json(send, 422, "validation_error")
                 return
             if ev_type != "http.request":
                 continue
@@ -362,6 +364,7 @@ class AuthBodyLimitMiddleware:
                 break
 
         if not body_complete:
+            await self._send_json(send, 422, "validation_error")
             return
 
         buffered = b"".join(chunks)

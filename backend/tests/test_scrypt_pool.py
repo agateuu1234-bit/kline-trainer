@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import threading
+import time
 
 import pytest
 
@@ -303,17 +304,28 @@ def test_queued_cancellation_before_claim_wipes_buffer_and_skips_scrypt(
                 buf_ref = queued_job.password_buf
                 assert buf_ref == bytearray(b"pw-cancelled-secret")
 
-            # Simulate worker wake race: mark future cancelled BEFORE done callback runs
+            # Simulate worker wake race: mark future cancelled BEFORE done callback runs,
+            # then release the blocked worker and poll synchronously without yielding to the event loop
+            # so Future.add_done_callback cannot execute until the worker itself clears the job.
             queued_job.future.cancel()
             with pool._cond:
                 pool._cond.notify_all()
             release.set()
 
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline:
+                with pool._cond:
+                    if not pool._queue and queued_job.state == "cancelled":
+                        break
+                time.sleep(0.005)
+            assert queued_job.state == "cancelled"
+            assert len(pool._queue) == 0
+            assert buf_ref is not None and len(buf_ref) == 0
+
             await t1
             with pytest.raises(asyncio.CancelledError):
                 await t2
 
-            assert buf_ref is not None and len(buf_ref) == 0
             assert seen_passwords == [b"pw-blocking"]
         finally:
             pool.shutdown(wait=True)

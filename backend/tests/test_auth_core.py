@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timedelta, timezone
+import json
+from pathlib import Path
 import re
 import socket
 import threading
@@ -612,7 +614,9 @@ def test_real_local_tcp_uvicorn_64kib_cap_content_length_and_chunked(
         _teardown_overrides(pool)
 
 
-def test_auth_body_limit_aborts_on_partial_disconnect_without_invoking_app() -> None:
+def test_auth_body_limit_aborts_on_partial_disconnect_without_invoking_app(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     from app.auth_routes import AuthBodyLimitMiddleware
 
     downstream_called = False
@@ -650,7 +654,55 @@ def test_auth_body_limit_aborts_on_partial_disconnect_without_invoking_app() -> 
         )
     )
     assert downstream_called is False
-    assert sent == []
+    assert sent[0]["status"] == 422
+    assert json.loads(sent[1]["body"]) == {"error": "validation_error"}
+
+    # Assembled FastAPI app (rate_limit_middleware wrapping AuthBodyLimitMiddleware) must
+    # return a clean 422 JSONResponse without BaseHTTPMiddleware raising No response returned.
+    monkeypatch.setenv("AUTH_MODE", "strict")
+    monkeypatch.setenv("AUTH_JWT_SECRET", VALID_SECRET)
+    _ar, _lr, pool, _lim, _st = _wire_app()
+    try:
+        assembled_events = iter(
+            [
+                {"type": "http.request", "body": b'{"email":"a@b.com",', "more_body": True},
+                {"type": "http.disconnect"},
+            ]
+        )
+        assembled_sent: list[dict[str, Any]] = []
+
+        async def assembled_receive():
+            return next(assembled_events)
+
+        async def assembled_send(msg):
+            assembled_sent.append(msg)
+
+        asyncio.run(
+            app(
+                {
+                    "type": "http",
+                    "asgi": {"version": "3.0"},
+                    "http_version": "1.1",
+                    "method": "POST",
+                    "scheme": "http",
+                    "path": "/auth/register",
+                    "raw_path": b"/auth/register",
+                    "query_string": b"",
+                    "headers": [],
+                    "client": ("127.0.0.1", 12345),
+                    "server": ("127.0.0.1", 8000),
+                },
+                assembled_receive,
+                assembled_send,
+            )
+        )
+        assert assembled_sent[0]["status"] == 422
+        hdrs = {k.lower(): v for k, v in assembled_sent[0]["headers"]}
+        assert hdrs[b"cache-control"] == b"no-store"
+        assert hdrs[b"pragma"] == b"no-cache"
+        assert json.loads(assembled_sent[1]["body"]) == {"error": "validation_error"}
+    finally:
+        _teardown_overrides(pool)
 
 
 def test_auth_error_wire_contract_headers_and_envelope_on_global_paths(
@@ -700,12 +752,57 @@ def test_auth_error_wire_contract_headers_and_envelope_on_global_paths(
             assert r401.headers.get("pragma") == "no-cache"
 
             # Global rate_limit_middleware 429 on /auth/login -> Retry-After + no-store + Pragma
-            # (Previous calls exhausted ip_max_requests=1? Wait: make sure fresh bucket is triggered)
             r429 = client.post("/auth/login", json={"email": "x@example.com", "password": "password1234"})
             assert r429.status_code == 429
             assert r429.json() == {"error": "rate_limited"}
             assert r429.headers.get("retry-after") is not None
             assert r429.headers.get("cache-control") == "no-store"
             assert r429.headers.get("pragma") == "no-cache"
+
+        # Generic StarletteHTTPException on /auth/* stays strictly inside OpenAPI ErrorResponse.enum
+        from starlette.exceptions import HTTPException as StarletteHTTPException
+        from app.main import http_exception_handler
+        import yaml
+
+        spec = yaml.safe_load((Path(__file__).resolve().parents[1] / "openapi.yaml").read_text("utf-8"))
+        allowed_errors = set(spec["components"]["schemas"]["ErrorResponse"]["properties"]["error"]["enum"])
+
+        async def _check_http_exc() -> None:
+            class _Req:
+                def __init__(self, path: str) -> None:
+                    self.url = type("U", (), {"path": path})()
+
+            for code in (400, 401, 403, 404, 405, 409, 413, 422, 429, 502, 503):
+                resp = await http_exception_handler(_Req("/auth/login"), StarletteHTTPException(status_code=code))
+                payload = json.loads(resp.body)
+                assert payload["error"] in allowed_errors, (code, payload)
+                assert resp.headers.get("cache-control") == "no-store"
+                assert resp.headers.get("pragma") == "no-cache"
+
+        asyncio.run(_check_http_exc())
+
+        # Unhandled /auth/* 500 -> ErrorResponse {"error": "internal_error"} + no-store + Pragma
+        async def _boom(*_args, **_kwargs):
+            raise RuntimeError("unexpected auth failure")
+
+        monkeypatch.setattr(_ar, "get_user_by_email", _boom)
+        no_limit = BoundedSlidingWindowRateLimiter(
+            window_seconds=60,
+            ip_max_requests=50,
+            user_max_requests=50,
+            auth_ip_max_requests=50,
+            auth_email_max_requests=50,
+            max_buckets=100,
+        )
+        app.dependency_overrides[routes.get_rate_limiter] = lambda: no_limit
+        with TestClient(app, raise_server_exceptions=False) as err_client:
+            r500 = err_client.post(
+                "/auth/login",
+                json={"email": "boom@example.com", "password": "password1234"},
+            )
+            assert r500.status_code == 500
+            assert r500.json() == {"error": "internal_error"}
+            assert r500.headers.get("cache-control") == "no-store"
+            assert r500.headers.get("pragma") == "no-cache"
     finally:
         _teardown_overrides(pool)

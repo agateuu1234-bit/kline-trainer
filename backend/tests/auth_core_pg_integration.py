@@ -29,7 +29,7 @@ from app.rate_limit import BoundedSlidingWindowRateLimiter
 from app.scrypt_pool import BoundedScryptPool, hash_password_sync
 
 
-_SAFE_TEST_DB_RE = re.compile(r"^(?:kt_auth_int(?:_[a-z0-9_]+)?|test_wp_b1_[a-z0-9_]+)$")
+_SAFE_TEST_DB_RE = re.compile(r"\A(?:kt_auth_int(?:_[a-z0-9_]+)?|test_wp_b1_[a-z0-9_]+)\Z")
 
 
 def _db_url() -> str:
@@ -40,7 +40,7 @@ def _db_url() -> str:
             "(DATABASE_URL fallback is prohibited)."
         )
     db_name = urlparse(url).path.lstrip("/")
-    if not _SAFE_TEST_DB_RE.match(db_name):
+    if not _SAFE_TEST_DB_RE.fullmatch(db_name):
         raise RuntimeError(
             f"Refusing to run destructive auth integration suite against non-test database {db_name!r}"
         )
@@ -53,7 +53,7 @@ async def _reset_all(pool: asyncpg.Pool) -> None:
             "SELECT current_database() AS db_name, to_regclass('public.pilot_meta') AS pilot_meta"
         )
         db_name = info["db_name"] if info is not None else ""
-        if not _SAFE_TEST_DB_RE.match(db_name) or (info is not None and info["pilot_meta"] is not None):
+        if not _SAFE_TEST_DB_RE.fullmatch(db_name) or (info is not None and info["pilot_meta"] is not None):
             raise RuntimeError(
                 f"Refusing TRUNCATE CASCADE on unsafe/non-disposable database db={db_name!r}"
             )
@@ -434,7 +434,7 @@ def test_pg_concurrent_delete_vs_leases_reclaim_and_intervening_disable() -> Non
                 del_statuses = sorted([results[0].status_code, results[1].status_code])
                 assert del_statuses == [204, 401]
                 assert results[2].status_code in (200, 401)
-                assert results[3].status_code in (200, 401, 409)
+                assert results[3].status_code in (200, 401)
                 async with pool.acquire() as conn:
                     assert await conn.fetchval("SELECT COUNT(*) FROM public.users WHERE user_id = $1", uc.user_id) == 0
                     assert await conn.fetchval("SELECT COUNT(*) FROM public.refresh_tokens WHERE user_id = $1", uc.user_id) == 0
@@ -479,6 +479,110 @@ def test_pg_legacy_compat_non_regression() -> None:
                 ).status_code == 200
         finally:
             app.dependency_overrides.clear()
+            await pool.close()
+
+    asyncio.run(scenario())
+
+
+def test_pg_refresh_waits_on_family_lock_rejects_intervening_disable_and_preserves_reuse_first() -> None:
+    async def scenario() -> None:
+        pool = await asyncpg.create_pool(_db_url())
+        scrypt_pool: BoundedScryptPool | None = None
+        try:
+            await _reset_all(pool)
+            auth_repo, _lease_repo, scrypt_pool, _settings = _wire_pg_app(pool)
+
+            now_dt = datetime.now(timezone.utc)
+            u_ref, rt_ref, fam_ref, _exp_ref = await auth_repo.create_user_with_refresh_session(
+                email="ref_disable@example.com",
+                password_hash=hash_password_sync("Password123!"),
+                display_name=None,
+                now=now_dt,
+                refresh_ttl_seconds=3600,
+            )
+            u_reuse, rt_reuse_1, fam_reuse, _exp_reuse = await auth_repo.create_user_with_refresh_session(
+                email="reuse_disable@example.com",
+                password_hash=hash_password_sync("Password123!"),
+                display_name=None,
+                now=now_dt,
+                refresh_ttl_seconds=3600,
+            )
+
+            transport = httpx.ASGITransport(app=app)
+            async with httpx.AsyncClient(transport=transport, base_url="http://pg-test") as ac:
+                # 1. Hold rtfam advisory lock, block /auth/refresh waiting on it, commit status='disabled'
+                # while waiting (allowed by FOR KEY SHARE), release lock -> refresh must return 401 and mint nothing.
+                async with pool.acquire() as conn_lock:
+                    async with conn_lock.transaction():
+                        await conn_lock.execute(
+                            "SELECT pg_advisory_xact_lock(hashtextextended('rtfam:' || $1::text, 0))",
+                            str(fam_ref),
+                        )
+                        refresh_task = asyncio.create_task(
+                            ac.post("/auth/refresh", json={"refresh_token": rt_ref})
+                        )
+
+                        # Wait until PG genuinely blocks refresh_task on the rtfam advisory lock
+                        deadline = time.monotonic() + 5.0
+                        waiter_seen = False
+                        while time.monotonic() < deadline:
+                            async with pool.acquire() as conn_obs:
+                                cnt_wait = await conn_obs.fetchval(
+                                    """
+                                    SELECT COUNT(*)
+                                    FROM pg_locks l
+                                    JOIN pg_stat_activity a ON a.pid = l.pid
+                                    WHERE l.locktype = 'advisory'
+                                      AND NOT l.granted
+                                      AND a.query LIKE '%rtfam:%'
+                                    """
+                                )
+                                if cnt_wait and cnt_wait >= 1:
+                                    waiter_seen = True
+                                    break
+                            await asyncio.sleep(0.01)
+                        assert waiter_seen, "refresh_task did not block on rtfam advisory lock"
+
+                        async with pool.acquire() as conn_admin:
+                            await conn_admin.execute(
+                                "UPDATE public.users SET status = 'disabled' WHERE user_id = $1",
+                                u_ref.user_id,
+                            )
+
+                    r_blocked = await asyncio.wait_for(refresh_task, timeout=5.0)
+
+                assert r_blocked.status_code == 401
+                assert r_blocked.json() == {"error": "unauthorized"}
+                async with pool.acquire() as conn:
+                    assert (
+                        await conn.fetchval(
+                            "SELECT COUNT(*) FROM public.refresh_tokens WHERE family_id = $1",
+                            fam_ref,
+                        )
+                        == 1
+                    )
+
+                # 2. Reuse-before-inactive: rotate rt_reuse_1 -> rt_reuse_2, disable u_reuse, replay rt_reuse_1 ->
+                # entire family (including rt_reuse_2) must be revoked in DB.
+                r_rot = await ac.post("/auth/refresh", json={"refresh_token": rt_reuse_1})
+                assert r_rot.status_code == 200
+                async with pool.acquire() as conn:
+                    await conn.execute(
+                        "UPDATE public.users SET status = 'disabled' WHERE user_id = $1",
+                        u_reuse.user_id,
+                    )
+                r_replay = await ac.post("/auth/refresh", json={"refresh_token": rt_reuse_1})
+                assert r_replay.status_code == 401
+                async with pool.acquire() as conn:
+                    unrevoked = await conn.fetchval(
+                        "SELECT COUNT(*) FROM public.refresh_tokens WHERE family_id = $1 AND revoked_at IS NULL",
+                        fam_reuse,
+                    )
+                    assert unrevoked == 0
+        finally:
+            app.dependency_overrides.clear()
+            if scrypt_pool is not None:
+                scrypt_pool.shutdown(wait=True)
             await pool.close()
 
     asyncio.run(scenario())

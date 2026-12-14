@@ -178,6 +178,8 @@ def test_asyncpg_auth_repo_lock_order_and_reuse_commit_contracts() -> None:
             tx_events.append("rollback" if exc_type is not None else "commit")
             return False
 
+    lock_state = {"target_locked": False}
+
     class _FakeConn:
         def __init__(self, mode: str) -> None:
             self._mode = mode
@@ -196,6 +198,7 @@ def test_asyncpg_auth_repo_lock_order_and_reuse_commit_contracts() -> None:
         async def fetchrow(self, sql, *args):
             sql_log.append(("fetchrow", sql, args))
             if "FROM public.refresh_tokens" in sql and "FOR UPDATE" in sql:
+                lock_state["target_locked"] = True
                 if self._mode == "reuse":
                     return {
                         "token_hash": hash_refresh_token("reused-tok"),
@@ -239,6 +242,8 @@ def test_asyncpg_auth_repo_lock_order_and_reuse_commit_contracts() -> None:
             sql_log.append(("fetchval", sql, args))
             if "DELETE FROM public.users" in sql:
                 return uid
+            if "SELECT status FROM public.users" in sql:
+                return "disabled" if self._mode in ("reuse", "disabled_after_lock") else "active"
             return None
 
     class _FakeAcq:
@@ -277,16 +282,27 @@ def test_asyncpg_auth_repo_lock_order_and_reuse_commit_contracts() -> None:
     idx_revoke = next(i for i, s in enumerate(op_sqls) if "UPDATE public.refresh_tokens" in s and "family_id = $1" in s)
     assert idx_pre_tx < idx_users_lock < idx_rtfam < idx_rt_lock < idx_revoke
 
-    # 1a. Post-lock expiry check: now_fn sampled AFTER lock rejects an active token that expired while waiting
+    # 1a. Post-lock expiry & status checks:
+    # now_fn only crosses expires_at AFTER WHERE token_hash = $1 FOR UPDATE runs
     sql_log.clear()
+    lock_state["target_locked"] = False
     expiring_repo = AsyncpgAuthRepository(_FakePool("active"))
     with pytest.raises(InvalidRefreshTokenError, match="expired"):
         asyncio.run(
             expiring_repo.rotate_refresh_token(
                 "active-tok",
-                now_fn=lambda: NOW + timedelta(minutes=31),
+                now_fn=lambda: NOW + timedelta(minutes=31 if lock_state["target_locked"] else 5),
             )
         )
+
+    # Intervening status='disabled' read post-wait rejects rotation and commits cleanly without minting
+    sql_log.clear()
+    tx_events.clear()
+    disabled_repo = AsyncpgAuthRepository(_FakePool("disabled_after_lock"))
+    with pytest.raises(InvalidRefreshTokenError, match="inactive"):
+        asyncio.run(disabled_repo.rotate_refresh_token("active-tok", now=NOW + timedelta(minutes=5)))
+    assert tx_events == ["begin", "commit"]
+    assert not any("INSERT INTO public.refresh_tokens" in s for _op, s, _args in sql_log)
 
     # 1b. get_user_by_email uses lower(email) = $1
     sql_log.clear()

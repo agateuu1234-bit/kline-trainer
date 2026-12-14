@@ -553,7 +553,14 @@ class AsyncpgAuthRepository(AuthRepository):
                 ):
                     raise InvalidRefreshTokenError("refresh token not found")
 
-                # Sample effective_now AFTER acquiring all locks so expiry checks post-wait time.
+                # Re-read status AFTER waiting on rtfam:/token_hash locks (FOR KEY SHARE does
+                # not block status='disabled' updates); reuse check below still runs first.
+                live_status = await conn.fetchval(
+                    "SELECT status FROM public.users WHERE user_id = $1",
+                    user_id,
+                )
+
+                # Sample effective_now AFTER acquiring all locks/status so expiry checks post-wait time.
                 effective_now = (
                     now
                     if now is not None
@@ -572,7 +579,7 @@ class AsyncpgAuthRepository(AuthRepository):
                         effective_now,
                     )
                     reused = True
-                elif user_row["status"] != "active":
+                elif live_status != "active":
                     inactive = True
                 elif target["expires_at"] <= effective_now:
                     expired = True

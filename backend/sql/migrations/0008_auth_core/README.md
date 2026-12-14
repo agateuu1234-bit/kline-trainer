@@ -12,7 +12,7 @@
 - 外部 `P0-2` JWT 签发方严禁签发 `sub` 匹配 `\Ausr_[0-9a-f]{32}\Z` 的 Token；若历史库中 `public.user_training_sets.user_id` 已存在匹配 `^usr_[0-9a-f]{32}$` 的记录，必须在执行 `forward.sql` 前完成存量迁移。
 - `forward.sql` 会 fail-closed 核验：
   1. `public.users` 与 `public.refresh_tokens` 均不存在（不使用 `IF NOT EXISTS`）；
-  2. `public.training_sets` 与 `public.user_training_sets` 严格符合 `0007` 基线（8 列、6 条约束、3 条索引）；
+  2. `public.training_sets` 存在；`public.user_training_sets` 严格符合 `0007` 基线（8 列、6 条经校验的约束、4 条 valid/ready/live 索引，含主键索引 `user_training_sets_pkey`）；
   3. `public.user_training_sets` 中不存在任何匹配 `^usr_[0-9a-f]{32}$` 的行。
 
 ## 2. 应急回滚操作契约与锁表顺序
