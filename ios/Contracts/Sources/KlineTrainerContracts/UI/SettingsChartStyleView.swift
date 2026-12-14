@@ -185,7 +185,6 @@ public final class ChartStyleSelectionController {
         sharedControllers = sharedControllers.filter { $0.value.store != nil }
         let key = ObjectIdentifier(settings)
         if let existing = sharedControllers[key], existing.store === settings {
-            existing.controller.syncFromStore(settings.settings.candleGlyphStyle)
             return existing.controller
         }
         let controller = ChartStyleSelectionController(settings: settings)

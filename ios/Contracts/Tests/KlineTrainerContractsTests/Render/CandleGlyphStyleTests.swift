@@ -192,6 +192,16 @@ struct CandleGlyphStyleTests {
         // NaN 断档前后必须拆成 2 条独立折线 run，避免跨坏点连线
         #expect(nanStepRibbon.stepRuns.count == 2)
         #expect(nanStepRibbon.stepRuns.allSatisfy { $0.count == 2 })
+
+        let narrowVolSeries = [
+            Self.makeCandle(index: 0, open: 10.0, high: 11.0, low: 9.5, close: 10.6, volume: 100),
+            Self.makeCandle(index: 1, open: 10.6, high: 12.0, low: 10.2, close: 11.5, volume: 5000)
+        ]
+        let narrowVolMapper = Self.makeMapper(candles: narrowVolSeries[...], step: 1.5, width: 1.0, gap: 0.5)
+        let narrowBubbles = CandleGlyphLayout.ellipseBubbleGlyphs(for: narrowVolSeries[...], mapper: narrowVolMapper)
+        #expect(narrowBubbles.count == 2)
+        #expect(narrowBubbles[1].rect.width > narrowBubbles[0].rect.width)
+        #expect(narrowBubbles[0].rect.maxX <= narrowBubbles[1].rect.minX + 1e-6)
     }
 
     private func assertAllLayoutsValid(candles: ArraySlice<KLineCandle>, mapper: CoordinateMapper, expectedCount: Int) {

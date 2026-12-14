@@ -699,7 +699,7 @@ expect 1 total-baseline-above-delta.log  "高于上限" \
 #   新增 `CandleGlyphStyleTests`（+5：含 +1 UIKit `UIKit 12 种 K 线形态与浅深双色渲染像素差异校验`）、`HeikinAshiIsolationTests`（+8）、`SettingsChartStyleViewTests`（+6）与 Persistence（由 host swift test 执行），实得 2929 / uikit 247。pass-main-current.log 与 all-passed.tests.json 已用本轮真 Mac Catalyst 构建同步重裁。
 out=$(env -u UIKIT_EXPECTED_TESTS_SCRIPT -u CATALYST_TOTAL_BASELINE_FILE bash "$GATE" "$FIX/pass-main-current.log" 2>&1)
 got=$?
-if [ "$got" -eq 0 ] && grep -qF "GATE PASS" <<<"$out" && grep -qF "2929" <<<"$out"; then
+if [ "$got" -eq 0 ] && grep -qF "GATE PASS" <<<"$out" && grep -qF "Test run with 2929 tests" <<<"$out"; then
     echo "  ok   — 活基线覆盖：代表当前分支的真日志经活基线（uikit 247 / total 2929）→ GATE PASS 且回显 2929 (exit=$got)"
     PASSED=$((PASSED + 1))
 else

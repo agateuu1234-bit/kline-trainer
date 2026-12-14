@@ -180,14 +180,16 @@ public enum CandleGlyphLayout {
             guard c.open.isFinite, c.high.isFinite, c.low.isFinite, c.close.isFinite else { return current }
             return max(current, max(0.0, Double(c.volume)))
         }
-        let baseRx = max(1.5, width * 0.52)
+        let maxRx = max(0.5, step * 0.46)
+        let baseRx = min(maxRx, max(0.5, width * 0.52))
+        let minRx = min(1.0, maxRx * 0.55)
 
         for index in candles.indices {
             guard let m = mapBodyCandle(candles[index], index: index, mapper: mapper) else { continue }
             let volRatio: CGFloat = maxVolume > 0
                 ? CGFloat(0.55 + (max(0.0, Double(m.volume)) / maxVolume) * 0.65)
                 : 0.85
-            let rx = max(1.0, min(step * 0.46, baseRx * volRatio))
+            let rx = min(maxRx, max(minRx, baseRx * volRatio))
             let ry = max(2.0, abs(m.yClose - m.yOpen) * 0.5)
             let cy = (m.yOpen + m.yClose) * 0.5
             let rect = CGRect(x: m.cx - rx, y: cy - ry, width: rx * 2, height: ry * 2)
