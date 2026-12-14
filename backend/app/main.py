@@ -129,7 +129,7 @@ async def lifespan(app: FastAPI):
                 auth_routes.set_default_apple_auth_service(None)
 
 
-app = FastAPI(title="Kline Trainer API", version="1.6", lifespan=lifespan)
+app = FastAPI(title="Kline Trainer API", version="1.7", lifespan=lifespan)
 
 # 默认 repo：无 DATABASE_URL 时用 InMemory（本地 dev / 测试基线）；
 # 有 DSN 时 lifespan startup 覆盖为 Asyncpg*Repository(pool)。

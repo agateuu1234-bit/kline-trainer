@@ -6,7 +6,8 @@ from datetime import datetime, timedelta, timezone
 import json
 import re
 import time
-from typing import Any, Optional
+from typing import Any, Literal, Optional
+from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
@@ -14,10 +15,19 @@ from pydantic import BaseModel, ConfigDict, field_validator
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app import routes as lease_routes
-from app.apple_auth import AppleAuthService
+from app.apple_auth import (
+    AppleAuthService,
+    AppleTokenExchangeAuthError,
+    AppleTokenInvalidError,
+    AppleUpstreamUnavailableError,
+)
+from app.apple_outbox import deliver_outbox_items
 from app.auth import AuthError, TenantIdentity, is_managed_user_id, mint_access_token
 from app.auth_repo import (
     AccountInactiveError,
+    AppleIdentityConflictError,
+    AppleOutboxHandoffCommittedError,
+    ApplePasswordRequiredError,
     AsyncpgAuthRepository,
     AuthRepository,
     EmailAlreadyExistsError,
@@ -256,6 +266,75 @@ class LogoutRequest(BaseModel):
         return _validate_refresh_token(v)
 
 
+def _validate_nonempty_token(
+    value: Any, *, field_name: str, max_len: int
+) -> str:
+    if not isinstance(value, str) or _has_control_chars(value):
+        raise ValueError(f"invalid {field_name}")
+    trimmed = value.strip()
+    if not trimmed or len(trimmed) > max_len:
+        raise ValueError(f"invalid {field_name}")
+    return trimmed
+
+
+class AppleChallengeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    purpose: Literal["login", "link"]
+
+
+class AppleAuthRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    identity_token: str
+    authorization_code: Optional[str] = None
+    display_name: Optional[str] = None
+    device_info: Optional[str] = None
+
+    @field_validator("identity_token")
+    @classmethod
+    def _v_identity_token(cls, v: Any) -> str:
+        return _validate_nonempty_token(v, field_name="identity_token", max_len=16384)
+
+    @field_validator("authorization_code")
+    @classmethod
+    def _v_auth_code(cls, v: Any) -> Optional[str]:
+        return _normalize_optional_text(v, max_chars=2048, max_utf8_bytes=2048)
+
+    @field_validator("display_name")
+    @classmethod
+    def _v_display_name(cls, v: Any) -> Optional[str]:
+        return _normalize_optional_text(v, max_chars=64, max_utf8_bytes=256)
+
+    @field_validator("device_info")
+    @classmethod
+    def _v_device_info(cls, v: Any) -> Optional[str]:
+        return _normalize_optional_text(v, max_chars=256, max_utf8_bytes=512)
+
+
+class AppleLinkRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    password: str
+    identity_token: str
+    authorization_code: str
+
+    @field_validator("password")
+    @classmethod
+    def _v_password(cls, v: Any) -> str:
+        return _validate_password_bounds(v, min_len=1)
+
+    @field_validator("identity_token")
+    @classmethod
+    def _v_identity_token(cls, v: Any) -> str:
+        return _validate_nonempty_token(v, field_name="identity_token", max_len=16384)
+
+    @field_validator("authorization_code")
+    @classmethod
+    def _v_auth_code(cls, v: Any) -> str:
+        return _validate_nonempty_token(v, field_name="authorization_code", max_len=2048)
+
+
 def _user_profile_dict(user: UserRecord) -> dict[str, Any]:
     return {
         "user_id": user.user_id,
@@ -263,6 +342,7 @@ def _user_profile_dict(user: UserRecord) -> dict[str, Any]:
         "display_name": user.display_name,
         "status": user.status,
         "created_at": _format_utc_z(user.created_at),
+        "linked_providers": list(user.linked_providers),
     }
 
 
@@ -497,7 +577,7 @@ async def auth_login(
             return _service_unavailable_response()
         raise
 
-    if user is None:
+    if user is None or user.password_hash is None:
         try:
             await scrypt_pool.verify_dummy_password(body.password)
         except ScryptPoolSaturatedError:
@@ -649,6 +729,318 @@ async def auth_me(
     return _no_store_json(200, {"user": _user_profile_dict(user)})
 
 
+def _unauthorized_no_store() -> JSONResponse:
+    return _no_store_json(
+        401,
+        {"error": "unauthorized"},
+        {"WWW-Authenticate": "Bearer"},
+    )
+
+
+async def _best_effort_deliver_handoff(
+    auth_repo: AuthRepository,
+    apple_auth_service: AppleAuthService,
+    settings: AppSettings,
+    outbox_id: UUID,
+) -> None:
+    try:
+        await deliver_outbox_items(
+            auth_repo,
+            apple_auth_service,
+            outbox_ids=[outbox_id],
+            enabled=settings.apple_auth_enabled,
+            lease_seconds=settings.apple_revocation_lease_seconds,
+            max_attempts=settings.apple_revocation_max_attempts,
+            now_fn=_utc_now,
+        )
+    except Exception:  # noqa: BLE001
+        return
+
+
+@router.post("/auth/apple/challenge")
+async def auth_apple_challenge(
+    request: Request,
+    body: AppleChallengeRequest,
+    settings: AppSettings = Depends(lease_routes.get_settings),
+    limiter: Optional[Any] = Depends(lease_routes.get_rate_limiter),
+    auth_repo: AuthRepository = Depends(get_auth_repository),
+    apple_auth_service: Optional[AppleAuthService] = Depends(get_apple_auth_service),
+):
+    target_user_id: Optional[str] = None
+    if body.purpose == "link":
+        tenant, settings, _user = await _require_managed_user(
+            request, settings, limiter, auth_repo
+        )
+        target_user_id = tenant.user_id
+    else:
+        rl_resp = _check_auth_rate_limits(request, limiter)
+        if rl_resp is not None:
+            return rl_resp
+
+    if not settings.apple_auth_enabled or apple_auth_service is None:
+        return _service_unavailable_response()
+
+    now_dt = _utc_now()
+    expires_at = now_dt + timedelta(seconds=settings.apple_challenge_ttl_seconds)
+    try:
+        nonce = await auth_repo.create_apple_challenge(
+            purpose=body.purpose,
+            user_id=target_user_id,
+            expires_at=expires_at,
+            now=now_dt,
+        )
+    except Exception as exc:
+        if is_db_unavailable_error(exc):
+            return _service_unavailable_response()
+        raise
+
+    return _no_store_json(
+        200,
+        {
+            "nonce": nonce,
+            "purpose": body.purpose,
+            "expires_at": _format_utc_z(expires_at),
+        },
+    )
+
+
+@router.post("/auth/apple")
+async def auth_apple(
+    request: Request,
+    body: AppleAuthRequest,
+    settings: AppSettings = Depends(lease_routes.get_settings),
+    limiter: Optional[Any] = Depends(lease_routes.get_rate_limiter),
+    auth_repo: AuthRepository = Depends(get_auth_repository),
+    apple_auth_service: Optional[AppleAuthService] = Depends(get_apple_auth_service),
+):
+    rl_resp = _check_auth_rate_limits(request, limiter)
+    if rl_resp is not None:
+        return rl_resp
+
+    if (
+        settings.auth_jwt_secret is None
+        or not settings.apple_auth_enabled
+        or apple_auth_service is None
+    ):
+        return _service_unavailable_response()
+
+    try:
+        verified = await apple_auth_service.verify_identity_token(body.identity_token)
+    except (AppleTokenInvalidError, AppleTokenExchangeAuthError):
+        return _unauthorized_no_store()
+    except AppleUpstreamUnavailableError:
+        return _service_unavailable_response()
+
+    now_dt = _utc_now()
+    try:
+        consumed = await auth_repo.consume_apple_challenge(
+            verified.nonce,
+            purpose="login",
+            user_id=None,
+            now=now_dt,
+        )
+        if not consumed:
+            return _unauthorized_no_store()
+        existing_user = await auth_repo.get_user_by_apple_subject(verified.subject)
+    except Exception as exc:
+        if is_db_unavailable_error(exc):
+            return _service_unavailable_response()
+        raise
+
+    if existing_user is not None and existing_user.status != "active":
+        return _unauthorized_no_store()
+    if existing_user is None and not body.authorization_code:
+        return _no_store_json(422, {"error": "validation_error"})
+
+    candidate_new_user_id = (
+        None if existing_user is not None else f"usr_{uuid4().hex}"
+    )
+    target_user_id = (
+        existing_user.user_id
+        if existing_user is not None
+        else candidate_new_user_id
+    )
+    assert target_user_id is not None
+
+    encrypted_ct: Optional[str] = None
+    resolved_email = verified.email
+    reencrypt_fn = None
+
+    if body.authorization_code is not None:
+        try:
+            ex = await apple_auth_service.exchange_authorization_code(
+                body.authorization_code,
+                client_id=verified.audience,
+                expected_subject=verified.subject,
+                expected_nonce=verified.nonce,
+            )
+        except (AppleTokenInvalidError, AppleTokenExchangeAuthError):
+            return _unauthorized_no_store()
+        except AppleUpstreamUnavailableError:
+            return _service_unavailable_response()
+
+        encrypted_ct = apple_auth_service.cipher.encrypt(
+            ex.refresh_token,
+            user_id=target_user_id,
+            apple_client_id=verified.audience,
+        )
+        if ex.email is not None:
+            resolved_email = ex.email
+        reencrypt_fn = lambda win_uid, rt=ex.refresh_token, aud=verified.audience: (
+            apple_auth_service.cipher.encrypt(
+                rt,
+                user_id=win_uid,
+                apple_client_id=aud,
+            )
+        )
+
+    persist_now = _utc_now()
+    try:
+        auth_res = await auth_repo.authenticate_or_create_apple_user(
+            provider_subject=verified.subject,
+            apple_client_id=verified.audience,
+            email=resolved_email,
+            display_name=body.display_name,
+            known_user_id=existing_user.user_id if existing_user is not None else None,
+            candidate_new_user_id=candidate_new_user_id,
+            encrypted_refresh_token=encrypted_ct,
+            now=persist_now,
+            refresh_ttl_seconds=settings.auth_refresh_token_ttl_seconds,
+            device_info=body.device_info,
+            reencrypt_for_user=reencrypt_fn,
+        )
+    except AppleOutboxHandoffCommittedError as exc:
+        await _best_effort_deliver_handoff(
+            auth_repo, apple_auth_service, settings, exc.outbox_id
+        )
+        return _unauthorized_no_store()
+    except (UserNotFoundError, AccountInactiveError):
+        return _unauthorized_no_store()
+    except Exception as exc:
+        if is_db_unavailable_error(exc):
+            return _service_unavailable_response()
+        raise
+
+    now_unix = int(auth_res.auth_time.timestamp())
+    return _no_store_json(
+        200,
+        _session_payload(
+            settings=settings,
+            user=auth_res.user,
+            refresh_token=auth_res.raw_refresh_token,
+            auth_time_unix=now_unix,
+            now_unix=now_unix,
+        ),
+    )
+
+
+@router.post("/auth/apple/link")
+async def auth_apple_link(
+    request: Request,
+    body: AppleLinkRequest,
+    ctx: tuple[TenantIdentity, AppSettings, UserRecord] = Depends(_require_managed_user),
+    limiter: Optional[Any] = Depends(lease_routes.get_rate_limiter),
+    auth_repo: AuthRepository = Depends(get_auth_repository),
+    scrypt_pool: BoundedScryptPool = Depends(get_scrypt_pool),
+    apple_auth_service: Optional[AppleAuthService] = Depends(get_apple_auth_service),
+):
+    tenant, settings, user = ctx
+    rl_resp = _check_auth_rate_limits(request, limiter)
+    if rl_resp is not None:
+        return rl_resp
+
+    if not settings.apple_auth_enabled or apple_auth_service is None:
+        return _service_unavailable_response()
+
+    if user.password_hash is None:
+        try:
+            await scrypt_pool.verify_dummy_password(body.password)
+        except ScryptPoolSaturatedError:
+            return _no_store_json(
+                503,
+                {"error": "service_unavailable"},
+                {"Retry-After": "1"},
+            )
+        return _no_store_json(401, {"error": "invalid_credentials"})
+
+    try:
+        verified_pw = await scrypt_pool.verify_password(body.password, user.password_hash)
+    except ScryptPoolSaturatedError:
+        return _no_store_json(
+            503,
+            {"error": "service_unavailable"},
+            {"Retry-After": "1"},
+        )
+    if not verified_pw:
+        return _no_store_json(401, {"error": "invalid_credentials"})
+
+    try:
+        verified = await apple_auth_service.verify_identity_token(body.identity_token)
+    except (AppleTokenInvalidError, AppleTokenExchangeAuthError):
+        return _unauthorized_no_store()
+    except AppleUpstreamUnavailableError:
+        return _service_unavailable_response()
+
+    now_dt = _utc_now()
+    try:
+        consumed = await auth_repo.consume_apple_challenge(
+            verified.nonce,
+            purpose="link",
+            user_id=tenant.user_id,
+            now=now_dt,
+        )
+    except Exception as exc:
+        if is_db_unavailable_error(exc):
+            return _service_unavailable_response()
+        raise
+    if not consumed:
+        return _unauthorized_no_store()
+
+    try:
+        ex = await apple_auth_service.exchange_authorization_code(
+            body.authorization_code,
+            client_id=verified.audience,
+            expected_subject=verified.subject,
+            expected_nonce=verified.nonce,
+        )
+    except (AppleTokenInvalidError, AppleTokenExchangeAuthError):
+        return _unauthorized_no_store()
+    except AppleUpstreamUnavailableError:
+        return _service_unavailable_response()
+
+    encrypted_ct = apple_auth_service.cipher.encrypt(
+        ex.refresh_token,
+        user_id=tenant.user_id,
+        apple_client_id=verified.audience,
+    )
+    resolved_email = ex.email if ex.email is not None else verified.email
+
+    try:
+        updated_user = await auth_repo.link_apple_identity(
+            user_id=tenant.user_id,
+            provider_subject=verified.subject,
+            apple_client_id=verified.audience,
+            email=resolved_email,
+            encrypted_refresh_token=encrypted_ct,
+            now=_utc_now(),
+        )
+    except AppleOutboxHandoffCommittedError as exc:
+        await _best_effort_deliver_handoff(
+            auth_repo, apple_auth_service, settings, exc.outbox_id
+        )
+        return _unauthorized_no_store()
+    except AppleIdentityConflictError:
+        return _no_store_json(409, {"error": "apple_identity_conflict"})
+    except (UserNotFoundError, AccountInactiveError, ApplePasswordRequiredError):
+        return _unauthorized_no_store()
+    except Exception as exc:
+        if is_db_unavailable_error(exc):
+            return _service_unavailable_response()
+        raise
+
+    return _no_store_json(200, {"user": _user_profile_dict(updated_user)})
+
+
 @router.delete("/auth/account")
 async def auth_delete_account(
     x_confirm_account_deletion: Optional[str] = Header(
@@ -656,6 +1048,7 @@ async def auth_delete_account(
     ),
     ctx: tuple[TenantIdentity, AppSettings, UserRecord] = Depends(_require_managed_user),
     auth_repo: AuthRepository = Depends(get_auth_repository),
+    apple_auth_service: Optional[AppleAuthService] = Depends(get_apple_auth_service),
 ):
     tenant, settings, _user = ctx
     if x_confirm_account_deletion != "DELETE":
@@ -666,7 +1059,10 @@ async def auth_delete_account(
         return _no_store_json(403, {"error": "reauth_required"})
 
     try:
-        await auth_repo.delete_account_atomic(tenant.user_id)
+        outbox_ids = await auth_repo.delete_user_account_and_enqueue_apple_revocations(
+            tenant.user_id,
+            now=_utc_now(),
+        )
     except (UserNotFoundError, AccountInactiveError):
         raise AuthError("auth_user_inactive") from None
     except Exception as exc:
@@ -674,7 +1070,62 @@ async def auth_delete_account(
             return _service_unavailable_response()
         raise
 
-    return Response(status_code=204, headers=_NO_STORE_HEADERS)
+    if not outbox_ids:
+        return Response(status_code=204, headers=_NO_STORE_HEADERS)
+
+    if settings.apple_auth_enabled and apple_auth_service is not None:
+        try:
+            await deliver_outbox_items(
+                auth_repo,
+                apple_auth_service,
+                outbox_ids=outbox_ids,
+                enabled=True,
+                lease_seconds=settings.apple_revocation_lease_seconds,
+                max_attempts=settings.apple_revocation_max_attempts,
+                now_fn=_utc_now,
+            )
+        except Exception as exc:
+            if not is_db_unavailable_error(exc):
+                raise
+
+    id_strs = [str(oid) for oid in outbox_ids]
+    try:
+        statuses_map = await auth_repo.get_apple_revocation_outbox_statuses(outbox_ids)
+    except Exception as exc:
+        if is_db_unavailable_error(exc):
+            return _no_store_json(
+                202,
+                {
+                    "account_deleted": True,
+                    "revocation_status": "pending_retry",
+                    "outbox_ids": id_strs,
+                },
+            )
+        raise
+
+    statuses = [
+        statuses_map[oid].status if oid in statuses_map else "pending_retry"
+        for oid in outbox_ids
+    ]
+    if all(s == "succeeded" for s in statuses):
+        return Response(status_code=204, headers=_NO_STORE_HEADERS)
+    if any(s == "pending_retry" for s in statuses):
+        return _no_store_json(
+            202,
+            {
+                "account_deleted": True,
+                "revocation_status": "pending_retry",
+                "outbox_ids": id_strs,
+            },
+        )
+    return _no_store_json(
+        200,
+        {
+            "account_deleted": True,
+            "revocation_status": "dead_letter",
+            "outbox_ids": id_strs,
+        },
+    )
 
 
 def resolve_auth_repo_for_request(

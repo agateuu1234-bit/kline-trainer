@@ -1,13 +1,13 @@
 openapi: 3.0.3
 info:
   title: Kline Trainer API
-  version: "1.6"
+  version: "1.7"
   description: >
-    Kline Trainer 后端 REST API（OpenAPI v1.6 纯后端账号核心与多租户云就绪契约）。
-    详见 docs/superpowers/specs/2026-12-14-wp-b1-auth-core-design.md。
+    Kline Trainer 后端 REST API（OpenAPI v1.7 纯后端账号核心、Sign in with Apple 与多租户云就绪契约）。
+    详见 docs/superpowers/specs/2026-12-14-wp-b2-apple-auth-and-outbox-design.md。
 
-    账号认证流程支持 `/auth/{register,login,refresh,logout,me,account}`（HS256 Bearer Access Token、
-    Refresh Token 家族轮换与复用吊销、bodyless 原子删号）。
+    账号认证流程支持 `/auth/{register,login,refresh,logout,me,account}` 与 `/auth/apple/{challenge,link}` & `/auth/apple`
+    （HS256 Bearer Access Token、RS256 Apple JWKS 验签、Refresh Token 家族轮换与复用吊销、加密持久化 Apple 吊销 Outbox）。
     主业务流程采用 Bearer JWT 认证、`POST /training-sets/meta` 批量预占、
     `GET /training-set/{id}/download` 强制 `lease_id` 归属校验（支持 Local 流式/JSON 与 S3 307/JSON）、
     以及 `POST /training-set/{id}/confirm` 幂等确认。
@@ -331,8 +331,34 @@ paths:
             enum: [DELETE]
           description: 必须显式传值 DELETE 完成二次确认
       responses:
+        '200':
+          description: 账号已原子删除，剩余未成功 Apple 吊销凭证已进入 dead_letter
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+            Pragma:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AccountDeletionDeadLetterResponse'
+        '202':
+          description: 账号已原子删除，至少存在一条待后台重试的 Apple 吊销任务
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+            Pragma:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AccountDeletionPendingResponse'
         '204':
-          description: 账号、refresh 家族及该用户租约已原子删除
+          description: 账号、refresh 家族及该用户租约已原子删除（且无待处理或死信 Apple 吊销任务）
           headers:
             Cache-Control:
               schema:
@@ -380,6 +406,203 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
           description: 数据库不可用
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /auth/apple/challenge:
+    post:
+      summary: 签发一次性 Sign in with Apple 防重放 Challenge Nonce
+      operationId: authAppleChallenge
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AppleChallengeRequest'
+      responses:
+        '200':
+          description: Challenge 签发成功
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+            Pragma:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AppleChallengeResponse'
+        '401':
+          description: link 用途缺少有效登录态或匿名 compat 回退被拒绝
+          headers:
+            WWW-Authenticate:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '413':
+          description: 请求体超过 64 KiB 上限
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: 请求体校验失败
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: 触发限流
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: Apple 登录未启用或数据库不可用
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /auth/apple:
+    post:
+      summary: 使用 Sign in with Apple identity_token 与授权码注册或登录
+      operationId: authApple
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AppleAuthRequest'
+      responses:
+        '200':
+          description: Apple 登录/首次注册成功并签发会话令牌对
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+            Pragma:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthSessionResponse'
+        '401':
+          description: RS256 验签、Challenge 核销、授权码交换失败或账号已停用
+          headers:
+            WWW-Authenticate:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '413':
+          description: 请求体超过 64 KiB 上限
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: 请求参数无效或首次 Apple 注册缺少 authorization_code
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: 触发限流
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: Apple 上游或数据库不可用
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /auth/apple/link:
+    post:
+      summary: 已登录密码账号核验密码并绑定 Apple 身份
+      operationId: authAppleLink
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AppleLinkRequest'
+      responses:
+        '200':
+          description: Apple 身份绑定成功（支持同 sub 幂等合并新 aud 凭证）
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+            Pragma:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserMeResponse'
+        '401':
+          description: 未认证、密码错误、RS256/Challenge/授权码验证失败
+          headers:
+            WWW-Authenticate:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: 同用户已绑定其他 Apple sub，或该 Apple sub 已被其他账号绑定
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '413':
+          description: 请求体超过 64 KiB 上限
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: 请求参数无效或缺少必需字段
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: 触发限流
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: Apple 上游、scrypt 池或数据库不可用
           content:
             application/json:
               schema:
@@ -852,7 +1075,7 @@ components:
 
     UserProfile:
       type: object
-      required: [user_id, email, display_name, status, created_at]
+      required: [user_id, email, display_name, status, created_at, linked_providers]
       properties:
         user_id:
           type: string
@@ -860,6 +1083,7 @@ components:
         email:
           type: string
           format: email
+          nullable: true
         display_name:
           type: string
           nullable: true
@@ -869,6 +1093,105 @@ components:
         created_at:
           type: string
           format: date-time
+        linked_providers:
+          type: array
+          items:
+            type: string
+            enum: [apple]
+
+    AppleChallengeRequest:
+      type: object
+      additionalProperties: false
+      required: [purpose]
+      properties:
+        purpose:
+          type: string
+          enum: [login, link]
+
+    AppleChallengeResponse:
+      type: object
+      required: [nonce, purpose, expires_at]
+      properties:
+        nonce:
+          type: string
+        purpose:
+          type: string
+          enum: [login, link]
+        expires_at:
+          type: string
+          format: date-time
+
+    AppleAuthRequest:
+      type: object
+      additionalProperties: false
+      required: [identity_token]
+      properties:
+        identity_token:
+          type: string
+          minLength: 1
+          maxLength: 16384
+        authorization_code:
+          type: string
+          nullable: true
+          maxLength: 2048
+        display_name:
+          type: string
+          nullable: true
+          maxLength: 64
+        device_info:
+          type: string
+          nullable: true
+          maxLength: 256
+
+    AppleLinkRequest:
+      type: object
+      additionalProperties: false
+      required: [password, identity_token, authorization_code]
+      properties:
+        password:
+          type: string
+          minLength: 1
+          maxLength: 128
+        identity_token:
+          type: string
+          minLength: 1
+          maxLength: 16384
+        authorization_code:
+          type: string
+          minLength: 1
+          maxLength: 2048
+
+    AccountDeletionPendingResponse:
+      type: object
+      required: [account_deleted, revocation_status, outbox_ids]
+      properties:
+        account_deleted:
+          type: boolean
+          enum: [true]
+        revocation_status:
+          type: string
+          enum: [pending_retry]
+        outbox_ids:
+          type: array
+          items:
+            type: string
+            format: uuid
+
+    AccountDeletionDeadLetterResponse:
+      type: object
+      required: [account_deleted, revocation_status, outbox_ids]
+      properties:
+        account_deleted:
+          type: boolean
+          enum: [true]
+        revocation_status:
+          type: string
+          enum: [dead_letter]
+        outbox_ids:
+          type: array
+          items:
+            type: string
+            format: uuid
 
     TokenPair:
       type: object
@@ -1000,3 +1323,4 @@ components:
             - reauth_required
             - payload_too_large
             - service_unavailable
+            - apple_identity_conflict
