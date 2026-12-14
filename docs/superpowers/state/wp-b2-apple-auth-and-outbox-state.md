@@ -1,0 +1,83 @@
+# WP-B2 Durable State (`wp-b2-apple-auth-and-outbox`)
+
+## 1. Metadata & Provenance
+- **Task ID**: `wp-b2-apple-auth-and-outbox`
+- **Package**: `WP-B2` (Track 2, Sign in with Apple RS256 verification, single-use anti-replay challenges, password-verified account linking, and encrypted persistent Apple revocation outbox + background retry worker)
+- **Branch**: `feat/wp-b2-apple-auth-and-outbox`
+- **Base Commit (`origin/main`)**: `4ca6040aacaaa7c1f7eecfed39a51b3057db5749` (includes PR #288 `WP-B1` @ `a145a51e`, `CONTRACT_VERSION = "1.21"`, `0008_auth_core`)
+- **Workflow Level**: `W3 — Full` (`workflow-routing` V1.1.1)
+- **Review Tier**: `L3 — Flagship` (`review-routing` V1.8.2; 3 soft / 6 hard rounds per gate)
+- **Current Stage**: `spec_and_review`
+- **Authoritative Spec**: `docs/superpowers/specs/2026-12-14-wp-b2-apple-auth-and-outbox-design.md` (pending L3 Spec Review)
+- **Authoritative Plan**: `docs/superpowers/plans/2026-12-14-wp-b2-apple-auth-and-outbox.md` (pending Spec PASS)
+- **AGC Snapshot (local untracked, NEVER commit)**: `.agc/tasks/wp-b2-apple-auth-and-outbox.json`
+  - **SHA-256**: `ae4e85a4ca3b1fe2eecc1b742d792cdfef48ba7601e2bc0a0ac8b7b96bf58a4a`
+  - **Mode**: `legacy_v1`, `STATUS: RESOLVED` (`work_class: development`, `domains: [backend, security, database]`, `harness: agy`)
+
+## 2. Requirements & Strict Scope Boundaries (`WP-B2`)
+- **In Scope**:
+  1. Database migration `0009_apple_auth_and_outbox` (strictly 3 new tables: `public.user_identities`, `public.apple_auth_challenges`, `public.apple_revocation_outbox`; 1 new owned sequence `public.user_identities_id_seq`; relax `public.users.email` and `public.users.password_hash` to `NULL` with paired check & partial `uq_users_email_lower`).
+  2. Sole new runtime dependency `cryptography==51.0.1` (7 controlled packages in `backend/requirements-api.txt`, synced with `requirements.txt`, `requirements-test.txt`, `test_requirements_api.py`; `pandas-ta` remains forbidden).
+  3. Single-origin pinning & HTTPS-before-redirect transport (`backend/app/apple_auth.py`) using stdlib `http.client.HTTPSConnection` (zero `httpx` runtime dependency), unified across `APPLE_JWKS_URL`, `APPLE_TOKEN_URL`, `APPLE_REVOKE_URL` in all modes; no static JWKS env var injection.
+  4. Envelope encryption (HKDF-SHA256 + AES-256-GCM) with independent rotatable keyring (`APPLE_TOKEN_ENCRYPTION_KEYS` / `APPLE_TOKEN_ENCRYPTION_ACTIVE_KEY_ID`, never `AUTH_JWT_SECRET`).
+  5. Auth endpoints + OpenAPI `1.7`: `POST /auth/apple/challenge`, `POST /auth/apple`, `POST /auth/apple/link`, and extended `DELETE /auth/account` (single `users`-first tx asserting 1 deleted `users` row before outbox enqueue; single claim + `lease_token` fencing protocol; `204` / `202 pending_retry` / `200 dead_letter`; never noop).
+  6. Supervised outbox drain + challenge cleanup worker in `backend/app/scheduler_main.py` (exception-safe `finally` never bypassing `pool.close()`).
+  7. Full DDL snapshot chain (`schema.sql`, `pilot_init.sh`, `qmt_pilot_db.py` `1.22`, `publish_manifest.py`, `business_catalog_fingerprint.txt`, `2026-08-24-qmt-nas-p6b-schema-shape-check.sql`), `0008/rehearse.sh` & `.github/workflows/schema-smoke.yml` pinned to `a145a51e` for post-`0008`, M0.1 Solution B (`"1.21" -> "1.22"`, strictly 7 allowlisted iOS files), local `docker-compose.yml` & `.env.example`, and local PG 15.12 + self-signed TLS HTTPS verification.
+- **Explicit Non-Goals (Hard Red Lines)**:
+  - **NO** `sync_*` tables, `sync_settled_seq`, `sync_state_seq`, or `/sync/*` endpoints (`WP-B3`/`WP-B4`).
+  - **NEVER** edit `backend/docker-compose.prod.yml`, `backend/DEPLOY_CLOUD.md`, `docs/runbooks/2026-08-24-qmt-nas-deployment.md`, or production/NAS test sections (`WP-B5`).
+  - **ZERO** new cash spend; zero calls to live Apple servers.
+  - **ZERO** conflict with Track 1 (`WP-A2`): **NEVER** edit iOS UI, rendering, theme, `.github/scripts/catalyst-*-baseline.txt`, or `project.pbxproj`; edit **ONLY** the 7 fixed M0.1 Solution B files on iOS.
+
+## 3. Stage Checklist
+- [x] Branch `feat/wp-b2-apple-auth-and-outbox` off `origin/main` (`4ca6040a`), AGC snapshot persisted, `cryptography==51.0.1` verified in `.venv` and `python:3.11.14-slim`
+- [x] Write formal Design Spec (`2026-12-14-wp-b2-apple-auth-and-outbox-design.md`) & pass L3 Spec Review (`PASS` Round 5)
+- [x] Write formal Implementation Plan (`2026-12-14-wp-b2-apple-auth-and-outbox.md`) & pass L3 Plan Review (`PASS` Round 4)
+- [ ] Implement Tasks 1–8 with TDD
+- [ ] Run full verification (`pytest`, `0008/rehearse.sh`, `0009/rehearse.sh`, live PG 15.12 integration suites, Compose smoke, iOS `swift test`, `engineering-quality`)
+- [ ] Pass L3 Pre-PR Review & open PR with disclaimer + non-dev Chinese acceptance checklist
+
+## 4. Independent Review Records (L3 — Flagship)
+- **OMP Preflight (`2026-12-14`)**: `omp/19.1.1` verified at `/opt/homebrew/bin/omp`; paid API env vars (`OPENAI_API_KEY`, `MOONSHOT_API_KEY`, `KIMI_API_KEY`, `KIMI_CODE_API_KEY`, `OPENCODE_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`) all unset. Primary L3 candidate: `codex_sol_high` (`openai-codex/gpt-6.2-sol`, `effort=high`); standby fallback: `kimi_k31_pro_max`; exceptional escalation: `codex_astra_max`.
+
+### 4.1 Spec Review
+- Reviewer: `codex_sol_high` (`omp` CLI, `openai-codex/gpt-6.2-sol`, `effort=high`, read-only)
+- Budget: `3 soft / 6 hard` (explicit Round 4 extension `4 / 4 / 6` authorized to close 3 remaining Round 3 Major findings: first-signup conflict vs deletion fallback & outbox cardinality, bounded DNS semaphore + resolved-IP dial, and two-phase `WP-B1 -> WP-B2` forward cutover).
+- Rounds:
+  - Round 1 (Draft v1): `CHANGES_REQUIRED` — 10 findings (closed in Draft v2).
+  - Round 2 (Draft v2): `CHANGES_REQUIRED` — 8 findings (6 closed in Draft v3; 2 partially refined).
+  - Round 3 (Draft v3): `CHANGES_REQUIRED` — 3 remaining Major findings (closed in Draft v4):
+    1. First-signup race vs simultaneous winner deletion (`loser_user_id` outbox fallback & non-unique `(user_id, apple_client_id)` outbox rows).
+    2. Bounded DNS resolver semaphore & direct resolved-IP dialing (`server_hostname=original_host`).
+    3. Explicit two-phase `WP-B1 -> WP-B2` forward cutover (`APPLE_AUTH_ENABLED=false` -> drain `WP-B1` delete handlers -> enable).
+  - Round 4 (Draft v4): `CHANGES_REQUIRED` — 2 of 3 closed (`signup/delete race`, `DNS capacity`); 1 remaining Major finding (`scheduler_main.py` singleton `SCHEDULER_LOCK_KEY` requires stopping `WP-B1` scheduler & confirming `WP-B2` scheduler startup before enabling `APPLE_AUTH_ENABLED=true`).
+  - Round 5 (Draft v5): `PASS` — Round 4 finding closed (`scheduler_main.py` singleton `SCHEDULER_LOCK_KEY` stop/start sequencing before enabling Apple auth). No unresolved blockers.
+- Runtime observed: `openai-codex/gpt-6.2-sol` (`read`/`grep` activity, `ERRORS: []`, temporary raw JSONL/stderr/prompt captures deleted).
+- Status: `PASS` (`5 / 5 / 6`)
+
+### 4.2 Plan Review
+- Reviewer: `codex_sol_high` (`omp` CLI, `openai-codex/gpt-6.2-sol`, `effort=high`, read-only)
+- Rounds:
+  - Round 1 (Plan v1): `CHANGES_REQUIRED` — 6 findings (all resolved in Plan v2):
+    1. Restored exact 19 Spec §3.1 config variables (`APPLE_ALLOWED_AUDIENCES`, `APPLE_TOKEN_ENCRYPTION_KEYS` + `APPLE_TOKEN_ENCRYPTION_ACTIVE_KEY_ID`, `DATABASE_URL`/`AUTH_JWT_SECRET` startup guards, JWT-secret keyring reuse guard in both modes).
+    2. Corrected `/auth/apple/link` field `password` & unconditional `authorization_code`, added shared `UserProfile.linked_providers` + nullable `email` coverage across existing session/profile routes, and assigned `AppleAuthService` lifecycle wiring to `main.py` lifespan.
+    3. Moved `.github/workflows/schema-smoke.yml` `apple_auth_pg_integration.py` wiring to Task 8, pinned all 4 `0008/rehearse.sh` inputs (`qmt_pilot_db.py`, `SCHEMA_SQL`, `P6B_SQL`, `CATALOG_FIXTURE`) to `a145a51e`, and added explicit RED runs for Tasks 4–7.
+    4. Specified `SSL_CERT_FILE` TLS trust for `scheduler_main` integration test, separate total-HTTP vs DNS capacity saturation tests, capacity-bounded claims, late-exchange pre-`401` commits, worker-win & mixed-status deletion checks, and bounded worker drain check.
+    5. Added active `user_identities` grant revocation on Apple auth discontinuation (`0009/README.md`) and email+password lease preservation verification (`0009/rehearse.sh`).
+    6. Explicitly included PG migration ID `0008_auth_core -> 0009_apple_auth_and_outbox` in M0.1 contract/matrix guards plus added-line content diff audit.
+  - Round 2 (Plan v2): `CHANGES_REQUIRED` — 5 precision/dependency fixes applied in Plan v3:
+    1. Merged M0.1 Solution B (`"1.21" -> "1.22"` + `0009` + 7 iOS files) into Task 2 so `test_frozen_contract_texts.py:569` stays green on every commit.
+    2. Moved `set_default_apple_auth_service` / `get_apple_auth_service` registration API into Task 6 ahead of `main.py` lifespan wiring.
+    3. Corrected auth-mode wording: Task 3 Apple origin/HTTPS validation runs unconditionally at startup in both `strict` and `legacy_compat`; Task 7 `_require_managed_user` rejects anonymous `legacy_compat` fallback while accepting valid managed Bearer tokens.
+    4. Added explicit `cryptography` install check from `requirements-api.txt` alongside `requirements-test.txt` in `.github/workflows/schema-smoke.yml` (`auth-core-pg-integration` job) in Task 8.
+    5. Expanded diff boundary check to inspect both `+` and `-` changed hunks (prod/NAS deletions/edits + real vs negative-guard `/sync/` references).
+  - Round 3 (Plan v3): `CHANGES_REQUIRED` — 4 of 5 closed (`atomic 1.22/0009 bump`, `registration order`, `CI cryptography pin`, `bidirectional diff audit`); 1 remaining item: Task 3 missing explicit `APPLE_ALLOWED_ORIGIN` no-path/no-query RED cases in both modes with `APPLE_AUTH_ENABLED=false` (+ line 13 pointer `Task 8 -> Task 2`).
+  - Round 4 (Plan v4): `PASS` — line 13 pointer & Task 3 unconditional `APPLE_ALLOWED_ORIGIN` path/query/fragment/userinfo validation closed. No unresolved blockers.
+- Runtime observed: `openai-codex/gpt-6.2-sol` (`grep`/`read` activity, `ERRORS: []`, temporary raw JSONL/stderr/prompt captures deleted).
+- Status: `PASS` (`4 / 4 / 6`)
+
+### 4.3 Pre-PR Review
+- Status: `PENDING`
+
+## 5. Verification Evidence Log
+- `cryptography==51.0.1` wheel preflight (`2026-12-14`): installed in `.venv` (`Python 3.11.15`) and verified in `python:3.11.14-slim@sha256:c8271b1f627d0068857dce5b53e14a9558603b527e46f1f901722f935b786a39` (`--no-cache-dir --only-binary=:all:`) with `PyJWT==2.10.1` (`RS256` JWKS + `ES256` signing + `HKDF` + `AESGCM`).
