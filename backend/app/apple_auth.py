@@ -45,6 +45,11 @@ _DEFAULT_LEEWAY_SECONDS = 30
 _MAX_RETRY_AFTER_SECONDS = 3600
 _MAX_CHUNK_LINE_BYTES = 8192
 _MAX_TRAILER_LINES = 64
+_MAX_HEADER_LINE_BYTES = 8192
+_MAX_HEADER_COUNT = 100
+_MAX_HEADER_TOTAL_BYTES = 64 * 1024
+_HTTP_HEADER_NAME_RE = re.compile(rb"\A[!#$%&'*+\-.^_`|~0-9A-Za-z]+\Z")
+_HTTP_STATUS_LINE_RE = re.compile(r"\AHTTP/1\.[01] ([0-9]{3})(?: [^\r\n]*)?\Z")
 
 
 class AppleAuthError(Exception):
@@ -492,6 +497,7 @@ class SingleOriginHttpsClient:
                 active_sock_ref=active_sock_ref,
                 sock_lock=sock_lock,
             )
+            fp: Any = None
             try:
                 conn.connect()
                 if abort_event.is_set():
@@ -522,105 +528,22 @@ class SingleOriginHttpsClient:
                         "Non-ASCII HTTP request target or header"
                     ) from exc
 
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise TimeoutError("Timed out waiting for Apple HTTP headers")
-                if conn.sock is not None:
-                    conn.sock.settimeout(remaining)
-                resp = conn.getresponse()
-                if not (100 <= resp.status <= 599):
-                    raise AppleTransportError(
-                        f"Out-of-range HTTP status code: {resp.status}"
-                    )
-
-                headers: dict[str, str] = {}
-                for raw_name, raw_val in resp.headers.items():
-                    key = raw_name.strip().lower()
-                    val = raw_val.strip()
-                    if key in headers:
-                        headers[key] = f"{headers[key]}, {val}"
-                    else:
-                        headers[key] = val
-
-                if resp.status in (204, 304):
-                    if "transfer-encoding" in headers:
-                        raise AppleTransportError(
-                            f"Invalid Transfer-Encoding on HTTP {resp.status}"
-                        )
-                    if "content-length" in headers:
-                        try:
-                            content_len = _parse_strict_nonneg_int(headers["content-length"])
-                        except ValueError as exc:
-                            raise AppleTransportError("Invalid Content-Length header") from exc
-                        if resp.status == 204 and content_len != 0:
-                            raise AppleTransportError(
-                                f"Invalid non-zero Content-Length {content_len} on HTTP 204"
-                            )
-                    return HttpResponse(status=resp.status, headers=headers, body=b"")
-
-                expected_content_length: Optional[int] = None
-                if "transfer-encoding" in headers:
-                    if "content-length" in headers:
-                        raise AppleTransportError(
-                            "Ambiguous Transfer-Encoding and Content-Length headers"
-                        )
-                    transfer_encoding = headers["transfer-encoding"].lower()
-                    if not resp.chunked or transfer_encoding != "chunked":
-                        raise AppleTransportError(
-                            f"Unsupported Transfer-Encoding header: {transfer_encoding}"
-                        )
-                    if resp.fp is None:
-                        raise AppleTransportError("Missing response stream for chunked body")
-                    chunked_body = _read_chunked_body_strict(
-                        resp.fp,
-                        sock=conn.sock,
-                        deadline=deadline,
-                        abort_event=abort_event,
-                        max_bytes=max_bytes,
-                    )
-                    return HttpResponse(status=resp.status, headers=headers, body=chunked_body)
-                else:
-                    if resp.chunked:
-                        raise AppleTransportError("Inconsistent chunked response framing")
-                    if "content-length" in headers:
-                        try:
-                            content_len = _parse_strict_nonneg_int(headers["content-length"])
-                        except ValueError as exc:
-                            raise AppleTransportError("Invalid Content-Length header") from exc
-                        if content_len < 0 or content_len > max_bytes:
-                            raise AppleTransportError(
-                                f"Content-Length {content_len} exceeds {max_bytes} byte cap"
-                            )
-                        if resp.length != content_len:
-                            raise AppleTransportError("Inconsistent Content-Length framing")
-                        expected_content_length = content_len
-
-                body_buf = bytearray()
-                while True:
-                    if abort_event.is_set():
-                        raise AppleTransportTimeoutError("Apple HTTPS request aborted on deadline")
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0:
-                        raise TimeoutError("Timed out reading Apple HTTP body")
-                    if conn.sock is not None:
-                        conn.sock.settimeout(remaining)
-                    chunk_cap = min(16384, max_bytes - len(body_buf) + 1)
-                    piece = resp.read(chunk_cap)
-                    if not piece:
-                        break
-                    body_buf.extend(piece)
-                    if len(body_buf) > max_bytes:
-                        raise AppleTransportError(
-                            f"Response body exceeded {max_bytes} byte cap"
-                        )
-                if resp.chunked and not resp.isclosed():
-                    raise AppleTransportError("Incomplete chunked Apple HTTP response")
-                if expected_content_length is not None and len(body_buf) != expected_content_length:
-                    raise AppleTransportError(
-                        f"Truncated Apple HTTP response: expected {expected_content_length} bytes, got {len(body_buf)}"
-                    )
-                return HttpResponse(status=resp.status, headers=headers, body=bytes(body_buf))
+                if conn.sock is None:
+                    raise AppleTransportError("Apple TLS socket missing after send")
+                fp = conn.sock.makefile("rb")
+                return _read_http_response_strict(
+                    fp,
+                    sock=conn.sock,
+                    deadline=deadline,
+                    abort_event=abort_event,
+                    max_bytes=max_bytes,
+                )
             finally:
+                if fp is not None:
+                    try:
+                        fp.close()
+                    except OSError:
+                        pass
                 with sock_lock:
                     sock = active_sock_ref[0]
                     active_sock_ref[0] = None
@@ -722,6 +645,10 @@ class SingleOriginHttpsClient:
                         location = resp.headers.get("location")
                         if not location:
                             raise AppleTransportRedirectError("Redirect response missing Location")
+                        if not all(0x21 <= ord(ch) <= 0x7E for ch in location):
+                            raise AppleTransportRedirectError(
+                                f"Malformed redirect Location: {location!r}"
+                            )
                         try:
                             next_url = urljoin(current_url, location)
                         except ValueError as exc:
@@ -860,7 +787,178 @@ class AppleJwksCache:
 def _parse_strict_nonneg_int(raw: str) -> int:
     if not raw or not raw.isascii() or not raw.isdigit():
         raise ValueError(f"Invalid ASCII non-negative integer: {raw!r}")
-    return int(raw, 10)
+    normalized = raw.lstrip("0") or "0"
+    if len(normalized) > 18:
+        raise ValueError(f"ASCII non-negative integer exceeds digit cap: {len(normalized)}")
+    return int(normalized, 10)
+
+
+def _apply_http_deadline(
+    *,
+    sock: Any,
+    deadline: float,
+    abort_event: threading.Event,
+    phase: str,
+) -> None:
+    if abort_event.is_set():
+        raise AppleTransportTimeoutError("Apple HTTPS request aborted on deadline")
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError(f"Timed out {phase}")
+    if sock is not None:
+        sock.settimeout(remaining)
+
+
+def _parse_http_header_line(raw_line: bytes) -> tuple[str, str]:
+    body = raw_line[:-2]
+    if b"\r" in body or b"\n" in body:
+        raise AppleTransportError("Bare CR/LF inside HTTP header line")
+    if body.startswith((b" ", b"\t")):
+        raise AppleTransportError("Unsupported obsolete HTTP header folding")
+    colon_idx = body.find(b":")
+    if colon_idx <= 0:
+        raise AppleTransportError("Malformed HTTP header line")
+    name_bytes = body[:colon_idx]
+    val_bytes = body[colon_idx + 1 :]
+    if not _HTTP_HEADER_NAME_RE.match(name_bytes):
+        raise AppleTransportError("Invalid HTTP header name")
+    for b in val_bytes:
+        if (b < 0x20 and b != 0x09) or b == 0x7F:
+            raise AppleTransportError("Invalid control character in HTTP header value")
+    return name_bytes.decode("ascii").lower(), val_bytes.decode("latin-1").strip(" \t")
+
+
+def _read_http_response_strict(
+    fp: Any,
+    *,
+    sock: Any,
+    deadline: float,
+    abort_event: threading.Event,
+    max_bytes: int,
+) -> HttpResponse:
+    """Strictly parse HTTP/1.x status line, CRLF-terminated headers, and bounded body framing."""
+    _apply_http_deadline(
+        sock=sock,
+        deadline=deadline,
+        abort_event=abort_event,
+        phase="waiting for Apple HTTP status line",
+    )
+    status_line = fp.readline(_MAX_HEADER_LINE_BYTES + 1)
+    if (
+        not status_line
+        or len(status_line) > _MAX_HEADER_LINE_BYTES
+        or not status_line.endswith(b"\r\n")
+    ):
+        raise AppleTransportError("Incomplete or malformed HTTP status line")
+    status_text = status_line[:-2].decode("latin-1")
+    match = _HTTP_STATUS_LINE_RE.match(status_text)
+    if match is None:
+        raise AppleTransportError(f"Malformed HTTP status line: {status_text!r}")
+    status = int(match.group(1), 10)
+    if not (200 <= status <= 599):
+        raise AppleTransportError(f"Unsupported HTTP status code: {status}")
+
+    headers: dict[str, str] = {}
+    total_header_bytes = 0
+    terminated = False
+    for _ in range(_MAX_HEADER_COUNT + 1):
+        _apply_http_deadline(
+            sock=sock,
+            deadline=deadline,
+            abort_event=abort_event,
+            phase="waiting for Apple HTTP headers",
+        )
+        line = fp.readline(_MAX_HEADER_LINE_BYTES + 1)
+        if not line or len(line) > _MAX_HEADER_LINE_BYTES or not line.endswith(b"\r\n"):
+            raise AppleTransportError("Incomplete or malformed HTTP response headers")
+        total_header_bytes += len(line)
+        if total_header_bytes > _MAX_HEADER_TOTAL_BYTES:
+            raise AppleTransportError("HTTP response headers exceeded size cap")
+        if line == b"\r\n":
+            terminated = True
+            break
+        key, val = _parse_http_header_line(line)
+        if key in headers:
+            headers[key] = f"{headers[key]}, {val}"
+        else:
+            headers[key] = val
+    if not terminated:
+        raise AppleTransportError("Too many HTTP response headers")
+
+    if status in (204, 304):
+        if "transfer-encoding" in headers:
+            raise AppleTransportError(f"Invalid Transfer-Encoding on HTTP {status}")
+        if "content-length" in headers:
+            try:
+                content_len = _parse_strict_nonneg_int(headers["content-length"])
+            except ValueError as exc:
+                raise AppleTransportError("Invalid Content-Length header") from exc
+            if status == 204 and content_len != 0:
+                raise AppleTransportError(
+                    f"Invalid non-zero Content-Length {content_len} on HTTP 204"
+                )
+        return HttpResponse(status=status, headers=headers, body=b"")
+
+    if "transfer-encoding" in headers:
+        if "content-length" in headers:
+            raise AppleTransportError(
+                "Ambiguous Transfer-Encoding and Content-Length headers"
+            )
+        transfer_encoding = headers["transfer-encoding"].lower()
+        if transfer_encoding != "chunked":
+            raise AppleTransportError(
+                f"Unsupported Transfer-Encoding header: {transfer_encoding}"
+            )
+        chunked_body = _read_chunked_body_strict(
+            fp,
+            sock=sock,
+            deadline=deadline,
+            abort_event=abort_event,
+            max_bytes=max_bytes,
+        )
+        return HttpResponse(status=status, headers=headers, body=chunked_body)
+
+    if "content-length" in headers:
+        try:
+            content_len = _parse_strict_nonneg_int(headers["content-length"])
+        except ValueError as exc:
+            raise AppleTransportError("Invalid Content-Length header") from exc
+        if content_len > max_bytes:
+            raise AppleTransportError(
+                f"Content-Length {content_len} exceeds {max_bytes} byte cap"
+            )
+        body_buf = bytearray()
+        while len(body_buf) < content_len:
+            _apply_http_deadline(
+                sock=sock,
+                deadline=deadline,
+                abort_event=abort_event,
+                phase="reading Apple HTTP body",
+            )
+            piece = fp.read(min(16384, content_len - len(body_buf)))
+            if not piece:
+                raise AppleTransportError(
+                    f"Truncated Apple HTTP response: expected {content_len} bytes, got {len(body_buf)}"
+                )
+            body_buf.extend(piece)
+        return HttpResponse(status=status, headers=headers, body=bytes(body_buf))
+
+    body_buf = bytearray()
+    while True:
+        _apply_http_deadline(
+            sock=sock,
+            deadline=deadline,
+            abort_event=abort_event,
+            phase="reading Apple HTTP body",
+        )
+        chunk_cap = min(16384, max_bytes - len(body_buf) + 1)
+        piece = fp.read(chunk_cap)
+        if not piece:
+            break
+        body_buf.extend(piece)
+        if len(body_buf) > max_bytes:
+            raise AppleTransportError(f"Response body exceeded {max_bytes} byte cap")
+    return HttpResponse(status=status, headers=headers, body=bytes(body_buf))
 
 
 def _sanitize_error_code(raw: str, *, fallback: str) -> str:
@@ -881,41 +979,50 @@ def _read_chunked_body_strict(
     abort_event: threading.Event,
     max_bytes: int,
 ) -> bytes:
-    """Strictly parse HTTP/1.1 chunked framing including complete chunk trailer CRLF termination."""
-
-    def _apply_deadline() -> None:
-        if abort_event.is_set():
-            raise AppleTransportTimeoutError("Apple HTTPS request aborted on deadline")
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            raise TimeoutError("Timed out reading Apple chunked HTTP body")
-        if sock is not None:
-            sock.settimeout(remaining)
-
+    """Strictly parse HTTP/1.1 chunked framing including complete RFC 9110 chunk trailers."""
     body_buf = bytearray()
     while True:
-        _apply_deadline()
+        _apply_http_deadline(
+            sock=sock,
+            deadline=deadline,
+            abort_event=abort_event,
+            phase="reading Apple chunked HTTP body",
+        )
         line = fp.readline(_MAX_CHUNK_LINE_BYTES + 1)
         if not line or len(line) > _MAX_CHUNK_LINE_BYTES or not line.endswith(b"\r\n"):
             raise AppleTransportError("Incomplete or oversized chunk size line")
         size_token = line[:-2].split(b";", 1)[0].strip(b" \t")
         if not size_token or not all(b in b"0123456789abcdefABCDEF" for b in size_token):
             raise AppleTransportError("Invalid chunk size syntax")
-        chunk_size = int(size_token, 16)
+        norm_hex = size_token.lstrip(b"0") or b"0"
+        if len(norm_hex) > 16:
+            raise AppleTransportError("Oversized chunk size")
+        chunk_size = int(norm_hex, 16)
         if chunk_size == 0:
             for _ in range(_MAX_TRAILER_LINES + 1):
-                _apply_deadline()
+                _apply_http_deadline(
+                    sock=sock,
+                    deadline=deadline,
+                    abort_event=abort_event,
+                    phase="reading Apple chunked HTTP body",
+                )
                 tline = fp.readline(_MAX_CHUNK_LINE_BYTES + 1)
                 if not tline or len(tline) > _MAX_CHUNK_LINE_BYTES or not tline.endswith(b"\r\n"):
                     raise AppleTransportError("Incomplete or oversized chunked trailer section")
                 if tline == b"\r\n":
                     return bytes(body_buf)
+                _parse_http_header_line(tline)
             raise AppleTransportError("Too many chunked trailer lines")
         if len(body_buf) + chunk_size > max_bytes:
             raise AppleTransportError(f"Response body exceeded {max_bytes} byte cap")
         rem = chunk_size
         while rem > 0:
-            _apply_deadline()
+            _apply_http_deadline(
+                sock=sock,
+                deadline=deadline,
+                abort_event=abort_event,
+                phase="reading Apple chunked HTTP body",
+            )
             piece = fp.read(min(16384, rem))
             if not piece:
                 raise AppleTransportError("Truncated chunked HTTP data")
@@ -923,7 +1030,12 @@ def _read_chunked_body_strict(
             rem -= len(piece)
         crlf = bytearray()
         while len(crlf) < 2:
-            _apply_deadline()
+            _apply_http_deadline(
+                sock=sock,
+                deadline=deadline,
+                abort_event=abort_event,
+                phase="reading Apple chunked HTTP body",
+            )
             part = fp.read(2 - len(crlf))
             if not part:
                 raise AppleTransportError("Missing CRLF terminator after chunk data")
@@ -944,9 +1056,12 @@ def _normalize_optional_email(raw: Any) -> Optional[str]:
 def _parse_retry_after(header_value: Optional[str]) -> Optional[int]:
     if not header_value:
         return None
-    trimmed = header_value.strip()
-    if trimmed.isascii() and trimmed.isdigit():
-        return max(1, min(int(trimmed, 10), _MAX_RETRY_AFTER_SECONDS))
+    trimmed = header_value.strip(" \t")
+    if trimmed and trimmed.isascii() and trimmed.isdigit():
+        normalized = trimmed.lstrip("0") or "0"
+        if len(normalized) > 10:
+            return _MAX_RETRY_AFTER_SECONDS
+        return max(1, min(int(normalized, 10), _MAX_RETRY_AFTER_SECONDS))
     try:
         dt = parsedate_to_datetime(trimmed)
         if dt.tzinfo is None:

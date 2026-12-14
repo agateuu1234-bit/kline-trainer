@@ -629,6 +629,12 @@ def test_schema_smoke_wires_0008_0009_and_auth_core_pg_integration() -> None:
 
     assert "auth-core-pg-integration" in jobs
     auth_steps = jobs["auth-core-pg-integration"].get("steps") or []
+    auth_checkouts = [
+        s for s in auth_steps
+        if s.get("uses") == "actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683"
+    ]
+    assert len(auth_checkouts) == 1
+    assert (auth_checkouts[0].get("with") or {}).get("fetch-depth") == 0
     _assert_standard_python_job_setup(auth_steps)
     _assert_deps_installed(auth_steps, ("pytest==", "uvicorn==", "asyncpg=="))
     _assert_junit_zero_skip_step(auth_steps, "backend/tests/auth_core_pg_integration.py")

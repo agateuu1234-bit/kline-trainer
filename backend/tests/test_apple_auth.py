@@ -1272,6 +1272,22 @@ def _run_raw_tls_outbox_sequence(
             True,
             id="out_of_range_http_777",
         ),
+        pytest.param(
+            b"HTTP/1.1 204 No Content\r\nConnection: close\r\n",
+            True,
+            id="truncated_204_headers_eof_without_blank_crlf",
+        ),
+        pytest.param(
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+            b"4\r\ntest\r\n0\r\nnot-a-header\r\n\r\n",
+            True,
+            id="malformed_chunked_trailer_line",
+        ),
+        pytest.param(
+            b"HTTP/1.1 200 OK\r\nConnection: close\r\n X-Folded: obs\r\nContent-Length: 0\r\n\r\n",
+            True,
+            id="obs_fold_response_header",
+        ),
     ],
 )
 def test_truncated_and_invalid_framing_responses_stay_pending_retry_with_ciphertext(
@@ -1417,3 +1433,83 @@ def test_malformed_retry_after_and_nul_error_code_sanitized_in_revoke(
     assert row_400.last_http_status == 400
     assert row_400.last_error_code == "http_400"
     assert row_400.token_ciphertext is not None
+
+
+def test_parse_retry_after_oversized_digits_and_nbsp_safe() -> None:
+    from app.apple_auth import _MAX_RETRY_AFTER_SECONDS, _parse_retry_after
+
+    assert _parse_retry_after("9" * 4500) == _MAX_RETRY_AFTER_SECONDS
+    assert _parse_retry_after(("0" * 4500) + "5") == 5
+    assert _parse_retry_after("120\xa0") is None
+
+
+def test_oversized_retry_after_and_whitespace_location_preserve_batch_siblings(
+    tmp_path: Path,
+) -> None:
+    oversized_retry = b"9" * 4500
+    leading_zero_retry = (b"0" * 4500) + b"45"
+    expected_specs = [
+        ("com.kline.app.0", "rt-huge-retry", "pending_retry", "http_429", 429),
+        ("com.kline.app.1", "rt-zero-retry", "pending_retry", "http_429", 429),
+        ("com.kline.app.2", "rt-nbsp-loc", "dead_letter", "unsafe_redirect", None),
+        ("com.kline.app.3", "rt-tab-loc", "dead_letter", "unsafe_redirect", None),
+        ("com.kline.app.4", "rt-healthy-sibling", "succeeded", None, 200),
+    ]
+    results, rows, cipher = _run_raw_tls_outbox_sequence(
+        tmp_path,
+        responses=[
+            lambda _p: (
+                b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: "
+                + oversized_retry
+                + b"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                True,
+            ),
+            lambda _p: (
+                b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: "
+                + leading_zero_retry
+                + b"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                True,
+            ),
+            lambda _p: (
+                b"HTTP/1.1 307 Temporary Redirect\r\nLocation: /auth/revoke\xa0\r\n"
+                b"Content-Length: 0\r\nConnection: close\r\n\r\n",
+                True,
+            ),
+            lambda _p: (
+                b"HTTP/1.1 307 Temporary Redirect\r\nLocation: /auth/\trevoke\r\n"
+                b"Content-Length: 0\r\nConnection: close\r\n\r\n",
+                True,
+            ),
+            lambda _p: (
+                b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                True,
+            ),
+        ],
+        tokens=[spec[1] for spec in expected_specs],
+    )
+    by_client = {rows[r.outbox_id].apple_client_id: (r, rows[r.outbox_id]) for r in results}
+    for client_id, tok, exp_status, exp_err, exp_http in expected_specs:
+        res, row = by_client[client_id]
+        assert res.final_status == exp_status
+        assert res.error_code == exp_err
+        assert res.http_status == exp_http
+        assert row.status == exp_status
+        assert row.last_http_status == exp_http
+        if exp_status == "succeeded":
+            assert row.token_ciphertext is None
+        else:
+            assert row.token_ciphertext is not None
+            assert (
+                cipher.decrypt(
+                    row.token_ciphertext,
+                    user_id=row.user_id,
+                    apple_client_id=client_id,
+                )
+                == tok
+            )
+    assert by_client["com.kline.app.0"][1].next_retry_at == (
+        datetime(2026, 12, 14, 16, 5, 0, tzinfo=timezone.utc) + timedelta(seconds=3600)
+    )
+    assert by_client["com.kline.app.1"][1].next_retry_at == (
+        datetime(2026, 12, 14, 16, 5, 0, tzinfo=timezone.utc) + timedelta(seconds=45)
+    )
