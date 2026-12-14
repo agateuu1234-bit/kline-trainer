@@ -617,12 +617,10 @@ public struct TrainingView: View {
         .onChange(of: DrawingEditRouter.isReadOnlySelection(engine: engine)) { _, _ in
             syncPanelShields()
         }
-        .onChange(of: engine.paneMode) { _, newMode in
+        .onChange(of: engine.paneMode) { _, _ in
             tradeStrip = nil
             drawingSettingsPresented = false
-            if newMode != .dual {
-                clearAllCrosshairs()
-            }
+            clearAllCrosshairs()
             lifecycle.autosave(immediate: true)
         }
         .onChange(of: engine.periodStateRevision) { _, _ in

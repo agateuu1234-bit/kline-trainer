@@ -127,6 +127,7 @@ public struct ChartContainerView: UIViewRepresentable {
         /// WP-A4：本面板作为联动屏时的实时对齐目标（主控时为 nil）。
         private var syncedCrosshairTarget: SyncedCrosshairTarget?
         private var lastSyncedPeriod: Period?
+        private var lastSyncedPaneMode: PaneDisplayMode?
         private var lastPublishedSyncState: CrosshairSyncState?
         var syncedCrosshairTargetForTesting: SyncedCrosshairTarget? { syncedCrosshairTarget }
         /// D1：面板顶条切换单/双屏与点击切红框回调。
@@ -694,13 +695,14 @@ public struct ChartContainerView: UIViewRepresentable {
             drawing: Bool
         ) {
             let currentPeriod = (panel == .upper) ? engine.upperPanel.period : engine.lowerPanel.period
-            if let prevPeriod = lastSyncedPeriod, prevPeriod != currentPeriod {
-                if crosshairActive || syncedCrosshairTarget != nil {
-                    demotePrimaryCrosshair(clearSyncedTarget: true)
-                    scheduleAsyncBridgeClear()
-                }
-            }
+            let periodChanged = lastSyncedPeriod != nil && lastSyncedPeriod != currentPeriod
+            let paneModeChanged = lastSyncedPaneMode != nil && lastSyncedPaneMode != engine.paneMode
             lastSyncedPeriod = currentPeriod
+            lastSyncedPaneMode = engine.paneMode
+            if (periodChanged || paneModeChanged) && (crosshairActive || syncedCrosshairTarget != nil) {
+                demotePrimaryCrosshair(clearSyncedTarget: true)
+                scheduleAsyncBridgeClear()
+            }
 
             switch CrosshairTapResolver.resolveSyncExit(
                 incomingOwner: crosshairOwner,

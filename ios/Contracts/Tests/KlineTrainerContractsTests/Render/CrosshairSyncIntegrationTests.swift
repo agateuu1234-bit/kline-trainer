@@ -268,7 +268,7 @@ struct ChartContainerViewSyncIntegrationTests {
     }
 
     @Test("WP-A4-3 cleanup: 退出光标、切入画线模式、切单屏与切周期均彻底清空双屏")
-    func exitDrawingSinglePaneAndPeriodSwitchClearBothPanels() {
+    func exitDrawingSinglePaneAndPeriodSwitchClearBothPanels() async {
         let h = SyncedHarness()
         let frame = h.upperView.renderState.viewport.mainChartFrame
         h.upperCoord.enterCrosshairForTesting(at: CGPoint(x: frame.midX, y: frame.midY))
@@ -281,22 +281,41 @@ struct ChartContainerViewSyncIntegrationTests {
         #expect(h.lowerView.renderState.syncedCrosshair == nil)
         #expect(h.bridge.currentState == nil)
 
-        // 切单屏清空联动态
+        // 双屏 -> 单屏：清空主副屏与桥接状态
         h.upperCoord.enterCrosshairForTesting(at: CGPoint(x: frame.midX, y: frame.midY))
         h.syncAll()
         _ = h.engine.togglePaneMode(for: .upper)
         h.syncAll()
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        h.syncAll()
+        #expect(h.upperView.renderState.crosshairPoint == nil)
         #expect(h.lowerView.renderState.syncedCrosshair == nil)
+        #expect(h.bridge.currentState == nil)
+        #expect(h.owner == nil)
 
-        // 切回双屏 + 进画线模式彻底清空
+        // 单屏下唤醒十字光标后切回双屏：不得把单屏遗留光标带入新双屏（R1 Major 回归）
+        h.upperCoord.enterCrosshairForTesting(at: CGPoint(x: frame.midX, y: frame.midY))
+        h.syncAll()
+        #expect(h.upperView.renderState.crosshairPoint != nil)
         _ = h.engine.togglePaneMode(for: .upper)
         h.syncAll()
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        h.syncAll()
+        #expect(h.upperView.renderState.crosshairPoint == nil)
+        #expect(h.lowerView.renderState.syncedCrosshair == nil)
+        #expect(h.bridge.currentState == nil)
+        #expect(h.owner == nil)
+
+        // 进画线模式彻底清空双屏
         h.upperCoord.enterCrosshairForTesting(at: CGPoint(x: frame.midX, y: frame.midY))
         h.syncAll()
         h.engine.toggleDrawingMode()
         h.syncAll()
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        h.syncAll()
         #expect(h.upperView.renderState.crosshairPoint == nil)
         #expect(h.lowerView.renderState.syncedCrosshair == nil)
+        #expect(h.bridge.currentState == nil)
     }
 }
 #endif
