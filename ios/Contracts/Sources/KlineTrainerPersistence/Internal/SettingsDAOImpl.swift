@@ -18,6 +18,7 @@ enum SettingsDAOImpl {
     private static let keyCandleGlyphStyle = "candle_glyph_style"
     private static let keySubChartBarStyle = "sub_chart_bar_style"
     private static let keyChartSkin = "chart_skin"
+    private static let keyCopySanitizationMode = "copy_sanitization_mode"
 
     static func loadSettings(_ db: Database) throws -> AppSettings {
         // R1 修订（codex high-2）：分 missing vs malformed 两路。
@@ -42,6 +43,7 @@ enum SettingsDAOImpl {
         let candleGlyphStyle = CandleGlyphStyle.decodeTolerant(from: dict[keyCandleGlyphStyle])
         let subChartBarStyle = SubChartBarStyle.decodeTolerant(from: dict[keySubChartBarStyle])
         let chartSkin = AppChartSkin.decodeTolerant(from: dict[keyChartSkin])
+        let copySanitizationMode = CopySanitizationMode.decodeTolerant(from: dict[keyCopySanitizationMode])
 
         return AppSettings(commissionRate: commissionRate,
                            minCommissionEnabled: minCommissionEnabled,
@@ -54,7 +56,8 @@ enum SettingsDAOImpl {
                            periodPaneConfig: periodPaneConfig,
                            candleGlyphStyle: candleGlyphStyle,
                            subChartBarStyle: subChartBarStyle,
-                           chartSkin: chartSkin)
+                           chartSkin: chartSkin,
+                           copySanitizationMode: copySanitizationMode)
     }
 
     private static func parseDouble(_ raw: String?, default def: Double) throws -> Double {
@@ -142,7 +145,7 @@ enum SettingsDAOImpl {
             (keyCommissionRate, String(s.commissionRate)),
             (keyMinCommissionEnabled, s.minCommissionEnabled ? "true" : "false"),
             (keyInitialCapital, String(s.initialCapital)),
-            (keyDisplayMode, s.displayMode.rawValue),
+            (keyDisplayMode, s.displayMode.rawValue)
             // R-plan-22-1：不再写 total_capital（单写者经 setTotalCapital / finalize / reset / repairAllToDefaults）
         ]
         for (k, v) in pairs {
@@ -200,6 +203,13 @@ enum SettingsDAOImpl {
             db,
             key: keyChartSkin,
             value: s.chartSkin,
+            defaultValue: .default,
+            encode: { $0.rawValue }
+        )
+        try saveDefaultableJSONSetting(
+            db,
+            key: keyCopySanitizationMode,
+            value: s.copySanitizationMode,
             defaultValue: .default,
             encode: { $0.rawValue }
         )
@@ -286,7 +296,7 @@ enum SettingsDAOImpl {
             (keyMinCommissionEnabled, d.minCommissionEnabled ? "true" : "false"),
             (keyTotalCapital, String(d.totalCapital)),
             (keyInitialCapital, String(d.initialCapital)),
-            (keyDisplayMode, d.displayMode.rawValue),
+            (keyDisplayMode, d.displayMode.rawValue)
         ]
         for (k, v) in pairs {
             try db.execute(sql:
@@ -300,7 +310,8 @@ enum SettingsDAOImpl {
             keyPeriodPaneConfig,
             keyCandleGlyphStyle,
             keySubChartBarStyle,
-            keyChartSkin
+            keyChartSkin,
+            keyCopySanitizationMode
         ])
     }
 

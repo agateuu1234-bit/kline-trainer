@@ -209,6 +209,7 @@ public struct AppRootView: View {
             SettlementView(
                 record: record,
                 chartSkin: settings.settings.chartSkin,
+                copySanitizationMode: settings.settings.copySanitizationMode,
                 onConfirm: { Task { await router.confirmSettlement() } }
             )
                 .interactiveDismissDisabled(true)

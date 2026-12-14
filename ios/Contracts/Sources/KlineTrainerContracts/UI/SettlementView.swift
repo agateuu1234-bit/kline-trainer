@@ -7,14 +7,23 @@ import SwiftUI
 public struct SettlementView: View {
     private let content: SettlementContent
     private let chartSkin: AppChartSkin
+    private let sanitizer: DisplayTextSanitizer
     private let onConfirm: () -> Void
 
     @State private var availableWidth: CGFloat = 0
     @Environment(\.colorScheme) private var colorScheme
 
-    public init(record: TrainingRecord, chartSkin: AppChartSkin = .default, onConfirm: @escaping () -> Void) {
-        self.content = SettlementContent(record: record)
+    public init(record: TrainingRecord,
+                chartSkin: AppChartSkin = .default,
+                copySanitizationMode: CopySanitizationMode = .default,
+                onConfirm: @escaping () -> Void) {
+        self.content = SettlementContent(
+            record: record,
+            chartSkin: chartSkin,
+            copySanitizationMode: copySanitizationMode
+        )
         self.chartSkin = chartSkin
+        self.sanitizer = DisplayTextSanitizer(skin: chartSkin, mode: copySanitizationMode)
         self.onConfirm = onConfirm
     }
 
@@ -60,7 +69,7 @@ public struct SettlementView: View {
 
     private func headerBar(theme t: SettlementTheme) -> some View {
         HStack(spacing: 8) {
-            Text("本局结算")
+            Text(sanitizer.settlementHeaderTitle)
                 .font(.system(size: 20, weight: .heavy))
                 .tracking(-0.4)
                 .foregroundStyle(t.textPrimary)
@@ -135,7 +144,7 @@ public struct SettlementView: View {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 5) {
                     Image(systemName: "eye").font(.system(size: 11, weight: .bold))
-                    Text("本局标的与起始周期已揭晓").font(.system(size: 11, weight: .bold)).tracking(0.2)
+                    Text(sanitizer.settlementHeroRevealCaption).font(.system(size: 11, weight: .bold)).tracking(0.2)
                 }
                 .foregroundStyle(t.accent)
 
@@ -164,7 +173,7 @@ public struct SettlementView: View {
 
     private func heroProfitBlock(theme t: SettlementTheme) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("本局盈亏金额")
+            Text(sanitizer.settlementProfitAmountLabel)
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(t.textSecondary)
 
@@ -207,13 +216,13 @@ public struct SettlementView: View {
     func kpiGrid(theme t: SettlementTheme) -> some View {
         let columns = [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)]
         return LazyVGrid(columns: columns, spacing: 10) {
-            kpiCard(KpiMetric(title: "总收益率", dotColor: t.accent, value: content.returnRate,
+            kpiCard(KpiMetric(title: sanitizer.settlementReturnRateCardTitle, dotColor: t.accent, value: content.returnRate,
                               valueColor: t.directionColor(content.returnRateDirection, flat: t.textPrimary),
                               subtitle: content.returnRateSubtitle), theme: t)
             drawdownKpiCard(theme: t)
-            kpiCard(KpiMetric(title: "买入次数", dotColor: t.profit, value: content.buyCount,
+            kpiCard(KpiMetric(title: sanitizer.settlementBuyCountCardTitle, dotColor: t.profit, value: content.buyCount,
                               valueColor: t.textPrimary, subtitle: content.buyCountSubtitle), theme: t)
-            kpiCard(KpiMetric(title: "卖出次数", dotColor: t.loss, value: content.sellCount,
+            kpiCard(KpiMetric(title: sanitizer.settlementSellCountCardTitle, dotColor: t.loss, value: content.sellCount,
                               valueColor: t.textPrimary, subtitle: content.sellCountSubtitle), theme: t)
         }
     }
@@ -240,7 +249,7 @@ public struct SettlementView: View {
 
     private func drawdownKpiCard(theme t: SettlementTheme) -> some View {
         VStack(alignment: .leading, spacing: 5) {
-            kpiHeader(title: "最大回撤", dotColor: t.warn, theme: t)
+            kpiHeader(title: sanitizer.settlementDrawdownCardTitle, dotColor: t.warn, theme: t)
             Text(content.maxDrawdown)
                 .font(.system(size: 20, weight: .heavy))
                 .monospacedDigit()
@@ -276,14 +285,14 @@ public struct SettlementView: View {
 
     func executionBasisSection(theme t: SettlementTheme) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("本局执行口径")
+            Text(sanitizer.settlementExecutionBasisTitle)
                 .font(.system(size: 12, weight: .bold))
                 .foregroundStyle(t.textSecondary)
                 .padding(.horizontal, 4)
 
             VStack(spacing: 0) {
                 HStack {
-                    Text("推进进度").font(.system(size: 13, weight: .medium)).foregroundStyle(t.textSecondary)
+                    Text(sanitizer.settlementProgressRowLabel).font(.system(size: 13, weight: .medium)).foregroundStyle(t.textSecondary)
                     Spacer()
                     Text(content.progressText).font(.system(size: 13, weight: .semibold)).monospacedDigit().foregroundStyle(t.textPrimary)
                 }
@@ -293,7 +302,7 @@ public struct SettlementView: View {
                 Divider().overlay(t.hairline)
 
                 HStack {
-                    Text("适用佣金").font(.system(size: 13, weight: .medium)).foregroundStyle(t.textSecondary)
+                    Text(sanitizer.settlementCommissionRowLabel).font(.system(size: 13, weight: .medium)).foregroundStyle(t.textSecondary)
                     Spacer()
                     HStack(spacing: 6) {
                         Text(content.commissionRateText)

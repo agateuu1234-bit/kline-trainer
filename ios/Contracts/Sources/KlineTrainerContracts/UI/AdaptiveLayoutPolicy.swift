@@ -70,6 +70,7 @@ public enum AdaptiveSheetKind: Equatable, Sendable {
     case cacheManagement
     case periodQuick
     case indicatorQuick
+    case appearanceQuick
     case settlement
 }
 
@@ -92,6 +93,8 @@ public enum AdaptiveSheetSizing {
             ideal = CGSize(width: 600, height: 620)
         case .indicatorQuick:
             ideal = CGSize(width: 700, height: 680)
+        case .appearanceQuick:
+            ideal = CGSize(width: 660, height: 680)
         case .settlement:
             ideal = CGSize(width: 760, height: 740)
         }

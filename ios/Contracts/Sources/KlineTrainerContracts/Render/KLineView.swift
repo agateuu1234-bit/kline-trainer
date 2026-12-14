@@ -61,6 +61,15 @@ public final class KLineView: UIView {
         }
     }
 
+    public var copySanitizationMode: CopySanitizationMode = .default {
+        didSet {
+            guard copySanitizationMode != oldValue else { return }
+            if renderState.crosshairPoint != nil {
+                setNeedsDisplay()
+            }
+        }
+    }
+
     @discardableResult
     public func scrollHorizontalLegend(by deltaX: CGFloat) -> Bool {
         guard deltaX.isFinite else { return false }

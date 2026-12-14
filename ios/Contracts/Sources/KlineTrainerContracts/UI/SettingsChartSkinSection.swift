@@ -131,7 +131,8 @@ struct SettingsChartStyleEntryRow: View {
             Text(SettingsChartStyleContent.summarySubtitle(
                 candleStyle: settings.settings.candleGlyphStyle,
                 subChartStyle: settings.settings.subChartBarStyle,
-                chartSkin: settings.settings.chartSkin
+                chartSkin: settings.settings.chartSkin,
+                copySanitizationMode: settings.settings.copySanitizationMode
             ))
             .font(.subheadline)
             .foregroundStyle(.secondary)

@@ -701,13 +701,15 @@ expect 1 total-baseline-above-delta.log  "高于上限" \
 #   新增 `NonBarCandleGlyphStyleTests`（+5：含 +1 UIKit `UIKit 7 种非柱状形态在正常与极窄/单根/一字板边界均无崩溃且各异`）、`SubChartBarStyleTests`（+7：含 +1 UIKit `UIKit 7 种副图形态在 VOL 与 MACD 上渲染各自可区分且不遮挡 DIF/DEA 折线`）与 Persistence（由 host swift test 执行），实得 2941 / uikit 249。pass-main-current.log 与 all-passed.tests.json 已用本轮真 Mac Catalyst 构建同步重裁。
 #   【WP-A2 · 4 套主题皮肤全端语义色阶覆盖与零红绿泄露】total 2941→2947（+6），uikit 249→250（+1）：
 #   新增 `StealthSkinTests`（+6：含 +1 UIKit `UIKit 19 主图 × 4 皮肤与 7 副图 × 4 皮肤渲染冒烟`）与 `ChartSkinPersistenceTests`（Persistence 由 host swift test 执行），实得 2947 / uikit 250。pass-main-current.log 与 all-passed.tests.json 已用本轮真 Mac Catalyst 构建同步重裁。
+#   【WP-A3 · 两档文案脱敏与局内快捷外观切换弹窗】total 2947→2957（+10），uikit 250→251（+1）：
+#   新增 `DisplayTextSanitizerTests`（+5）、`TrainingAppearanceQuickSheetTests`（+5：含 +1 UIKit `UIKit 环境可构造弹窗且 KLineView 切换文案档位仅重绘而不丢失十字光标状态`）与 `CopySanitizationPersistenceTests`（Persistence 由 host swift test 执行），实得 2957 / uikit 251。pass-main-current.log 与 all-passed.tests.json 已用本轮真 Mac Catalyst 构建同步重裁。
 out=$(env -u UIKIT_EXPECTED_TESTS_SCRIPT -u CATALYST_TOTAL_BASELINE_FILE bash "$GATE" "$FIX/pass-main-current.log" 2>&1)
 got=$?
-if [ "$got" -eq 0 ] && grep -qF "GATE PASS" <<<"$out" && grep -qF "Test run with 2947 tests" <<<"$out"; then
-    echo "  ok   — 活基线覆盖：代表当前分支的真日志经活基线（uikit 250 / total 2947）→ GATE PASS 且回显 2947 (exit=$got)"
+if [ "$got" -eq 0 ] && grep -qF "GATE PASS" <<<"$out" && grep -qF "Test run with 2957 tests" <<<"$out"; then
+    echo "  ok   — 活基线覆盖：代表当前分支的真日志经活基线（uikit 251 / total 2957）→ GATE PASS 且回显 2957 (exit=$got)"
     PASSED=$((PASSED + 1))
 else
-    echo "  FAIL — 活基线覆盖本该 GATE PASS 且回显 2947，实得 exit=$got, out=$out"
+    echo "  FAIL — 活基线覆盖本该 GATE PASS 且回显 2957，实得 exit=$got, out=$out"
     FAILED=$((FAILED + 1))
 fi
 

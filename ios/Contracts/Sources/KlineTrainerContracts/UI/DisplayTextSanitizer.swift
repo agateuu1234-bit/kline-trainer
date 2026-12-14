@@ -1,0 +1,163 @@
+// Kline Trainer Swift Contracts — 统一界面术语映射词典
+// WP-A3：仅在 `skin != .normal && mode == .neutralTerms` 时启用中性统计术语；`skin == .normal` 恒逐字返回基线文案。
+
+import Foundation
+
+/// 平台无关、只读纯值界面术语映射器（仅 `import Foundation`）。
+public struct DisplayTextSanitizer: Equatable, Hashable, Sendable {
+    public let skin: AppChartSkin
+    public let mode: CopySanitizationMode
+
+    public init(skin: AppChartSkin = .default, mode: CopySanitizationMode = .default) {
+        self.skin = skin
+        self.mode = mode
+    }
+
+    /// 仅当 `skin != .normal && mode == .neutralTerms` 时为 `true`。
+    public var usesNeutralTerms: Bool {
+        mode.isNeutralTermsActive(for: skin)
+    }
+
+    // MARK: - 顶栏与资产概览
+
+    public func targetDisplay(stockName: String?, stockCode: String?) -> String {
+        if let name = stockName, !name.isEmpty, let code = stockCode, !code.isEmpty {
+            return "\(name)（\(code)）"
+        }
+        return usesNeutralTerms ? "样本序列 · 盲测" : "训练标的 · 盲测"
+    }
+
+    public var topBarTotalCapitalLabel: String { usesNeutralTerms ? "累计值" : "总资金" }
+    public var topBarAverageCostLabel: String { usesNeutralTerms ? "基准值" : "成本/股" }
+    public var topBarCompactCostLabel: String { usesNeutralTerms ? "基准值" : "成本" }
+    public var topBarSharesLabel: String { usesNeutralTerms ? "份数" : "股数" }
+    public var topBarPositionLabel: String { usesNeutralTerms ? "权重" : "仓位" }
+    public var topBarSessionPnLLabel: String { usesNeutralTerms ? "净偏" : "本局盈亏" }
+    public var topBarCompactPnLLabel: String { usesNeutralTerms ? "净偏" : "盈亏" }
+
+    public var topBarPeriodAccessibilityLabel: String { usesNeutralTerms ? "当前周期" : "本局周期" }
+    public var topBarEndTrainingAccessibilityLabel: String { usesNeutralTerms ? "结束采样" : "结束本局" }
+    public var topBarEndReviewAccessibilityLabel: String { usesNeutralTerms ? "结束回溯" : "结束复盘" }
+    public var appearanceButtonAccessibilityLabel: String { "外观设置" }
+
+    public func topBarPositionText(tier: Int) -> String {
+        "\(topBarPositionLabel) \(tier)/5"
+    }
+
+    public func formatCurrencyInt(_ groupedBody: String) -> String {
+        usesNeutralTerms ? groupedBody : "¥\(groupedBody)"
+    }
+
+    public func formatSignedCurrencyInt(sign: String, groupedAbsBody: String) -> String {
+        usesNeutralTerms ? "\(sign)\(groupedAbsBody)" : "\(sign)¥\(groupedAbsBody)"
+    }
+
+    // MARK: - 交易动作底栏
+
+    public var buyTitle: String { usesNeutralTerms ? "增配" : "买入" }
+    public var sellTitle: String { usesNeutralTerms ? "减配" : "卖出" }
+    public var holdTitle: String { usesNeutralTerms ? "步进" : "持有" }
+    public var observeTitle: String { usesNeutralTerms ? "观测" : "观察" }
+
+    public func primaryAdvanceTitle(hasPosition: Bool) -> String {
+        hasPosition ? holdTitle : observeTitle
+    }
+
+    public func orderPriceLabel(_ formattedBody: String) -> String {
+        usesNeutralTerms ? "参考价 \(formattedBody)" : "下单价 ¥ \(formattedBody)"
+    }
+
+    // MARK: - 买卖数量框
+
+    public func tradeSheetTitle(isBuy: Bool) -> String {
+        isBuy ? buyTitle : sellTitle
+    }
+
+    public func portraitCurrentPrice(_ formattedPrice: String) -> String {
+        usesNeutralTerms ? "当前 \(formattedPrice)" : "现价 ¥\(formattedPrice)"
+    }
+
+    public func compactCurrentPrice(_ formattedPrice: String) -> String {
+        usesNeutralTerms ? formattedPrice : "¥\(formattedPrice)"
+    }
+
+    public func availableLimitLabel(isBuy: Bool, groupedShares: String) -> String {
+        if usesNeutralTerms {
+            return isBuy ? "可增配 \(groupedShares) 份" : "可释放 \(groupedShares) 份"
+        }
+        return isBuy ? "可买 \(groupedShares) 股" : "可卖 \(groupedShares) 股"
+    }
+
+    public func estimateLabel(_ formattedAmount: String?) -> String {
+        guard let formattedAmount else {
+            return usesNeutralTerms ? "估算 —" : "预估 —"
+        }
+        return usesNeutralTerms ? "估算 \(formattedAmount)" : "预估 ¥ \(formattedAmount)"
+    }
+
+    public func confirmTradeLabel(isBuy: Bool, groupedShares: String) -> String {
+        let verb = isBuy ? buyTitle : sellTitle
+        let unit = usesNeutralTerms ? "份" : "股"
+        return "\(verb) \(groupedShares) \(unit)"
+    }
+
+    public var stepMinus100AccessibilityLabel: String { usesNeutralTerms ? "减100份" : "减100股" }
+    public var stepPlus100AccessibilityLabel: String { usesNeutralTerms ? "加100份" : "加100股" }
+
+    public func tier5Label(isBuy: Bool) -> String {
+        if usesNeutralTerms {
+            return isBuy ? "满配" : "归零"
+        }
+        return isBuy ? "全仓" : "清仓"
+    }
+
+    // MARK: - 局内交易提示、周期与画线设置
+
+    public func sanitizedTradeToast(for error: AppError) -> String {
+        guard error.shouldShowToast else { return error.userMessage }
+        guard usesNeutralTerms, case .trade(let reason) = error else {
+            return error.userMessage
+        }
+        switch reason {
+        case .insufficientCash:    return "可用额度不足"
+        case .insufficientHolding: return "可释放份额不足"
+        case .invalidShareCount:   return "份数无效"
+        case .disabled:            return error.userMessage
+        }
+    }
+
+    public var periodSheetTitle: String { usesNeutralTerms ? "当前周期设置" : "本局周期设置" }
+    public var periodSheetEnabledHeader: String { usesNeutralTerms ? "已启用周期 · 仅当前生效" : "已启用周期 · 仅本局生效" }
+    public var currentSessionOnlyBadge: String { usesNeutralTerms ? "仅当前生效" : "仅本局生效" }
+
+    // MARK: - 十字光标悬浮卡
+
+    public var crosshairOpenLabel: String { usesNeutralTerms ? "起" : "开" }
+    public var crosshairHighLabel: String { usesNeutralTerms ? "峰" : "高" }
+    public var crosshairLowLabel: String { usesNeutralTerms ? "谷" : "低" }
+    public var crosshairCloseLabel: String { usesNeutralTerms ? "终" : "收" }
+    public var crosshairChangeLabel: String { usesNeutralTerms ? "变动" : "涨跌" }
+    public var crosshairChangePctLabel: String { usesNeutralTerms ? "变幅" : "涨跌幅" }
+    public var crosshairAvgPriceLabel: String { usesNeutralTerms ? "均值" : "均价" }
+    public var crosshairVolumeLabel: String { usesNeutralTerms ? "频次" : "成交量" }
+    public var crosshairAmountLabel: String { usesNeutralTerms ? "总额" : "成交额" }
+
+    public func crosshairVolumeValue(_ groupedVolume: String) -> String {
+        usesNeutralTerms ? "\(groupedVolume) 份" : "\(groupedVolume) 股"
+    }
+
+    public func crosshairAmountYuan(_ groupedYuan: String) -> String {
+        usesNeutralTerms ? groupedYuan : "\(groupedYuan) 元"
+    }
+
+    // MARK: - 复盘控制栏
+
+    public var reviewStepButtonTitle: String { usesNeutralTerms ? "下一节点" : "下一根" }
+    public var reviewJumpToEndButtonTitle: String { "快进到结尾" }
+
+    // MARK: - 设置预览示例
+
+    public var settingsPreviewBadgeSummary: String {
+        usesNeutralTerms ? "增配 / 减配 · 累计值 · 偏差率" : "买入 / 卖出 · 总资金 · 收益率"
+    }
+}

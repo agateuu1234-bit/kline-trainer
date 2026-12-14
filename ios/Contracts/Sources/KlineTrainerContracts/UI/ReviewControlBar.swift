@@ -19,9 +19,14 @@ public struct ReviewControlButton: Equatable, Sendable {
 public struct ReviewControlBarContent: Equatable, Sendable {
     public let buttons: [ReviewControlButton]
     public let priceLabel: String
-    public init(showsJumpToEnd: Bool, price: Double) {
-        var b = [ReviewControlButton(action: .step, title: "下一根")]
-        if showsJumpToEnd { b.append(ReviewControlButton(action: .jumpToEnd, title: "快进到结尾")) }
+    public init(showsJumpToEnd: Bool, price: Double,
+                chartSkin: AppChartSkin = .default,
+                copySanitizationMode: CopySanitizationMode = .default) {
+        let sanitizer = DisplayTextSanitizer(skin: chartSkin, mode: copySanitizationMode)
+        var b = [ReviewControlButton(action: .step, title: sanitizer.reviewStepButtonTitle)]
+        if showsJumpToEnd {
+            b.append(ReviewControlButton(action: .jumpToEnd, title: sanitizer.reviewJumpToEndButtonTitle))
+        }
         self.buttons = b
         // 复刻 TradeActionBarContent.init(price:) 的 formatter（sibling-decoupled，项目惯例=复制不共享）。
         let f = NumberFormatter()
@@ -32,7 +37,7 @@ public struct ReviewControlBarContent: Equatable, Sendable {
         f.minimumFractionDigits = 2
         f.maximumFractionDigits = 2
         let body = f.string(from: NSNumber(value: price)) ?? String(format: "%.2f", price)
-        self.priceLabel = "下单价 ¥ \(body)"
+        self.priceLabel = sanitizer.orderPriceLabel(body)
     }
 }
 
@@ -62,6 +67,7 @@ public struct ReviewControlBar: View {
     public init(showsJumpToEnd: Bool, price: Double, upperPeriod: Period, lowerPeriod: Period,
                 activePanel: Binding<PanelId>, paneMode: PaneDisplayMode = .dual,
                 chartSkin: AppChartSkin = .default,
+                copySanitizationMode: CopySanitizationMode = .default,
                 isCompactLandscape: Bool = false,
                 isSpaciousWidth: Bool = false,
                 landscapeHandedness: LandscapeHandedness = .rightHanded,
@@ -70,7 +76,12 @@ public struct ReviewControlBar: View {
                 horizontalSafeTrailing: CGFloat = 0,
                 bottomSafeInset: CGFloat = 0,
                 onAction: @escaping (ReviewControlAction) -> Void) {
-        self.content = ReviewControlBarContent(showsJumpToEnd: showsJumpToEnd, price: price)
+        self.content = ReviewControlBarContent(
+            showsJumpToEnd: showsJumpToEnd,
+            price: price,
+            chartSkin: chartSkin,
+            copySanitizationMode: copySanitizationMode
+        )
         self.upperPeriod = upperPeriod
         self.lowerPeriod = lowerPeriod
         self._activePanel = activePanel

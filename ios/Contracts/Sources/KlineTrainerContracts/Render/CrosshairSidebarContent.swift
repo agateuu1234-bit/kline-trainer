@@ -36,7 +36,10 @@ public struct CrosshairSidebarContent: Equatable, Sendable {
 
     public static func make(candle: KLineCandle, previousClose: Double?, cursorPrice: Double,
                             snappedX: CGFloat, mainChartMidX: CGFloat,
-                            cursorReadingOverride: String? = nil) -> CrosshairSidebarContent {
+                            cursorReadingOverride: String? = nil,
+                            chartSkin: AppChartSkin = .default,
+                            copySanitizationMode: CopySanitizationMode = .default) -> CrosshairSidebarContent {
+        let sanitizer = DisplayTextSanitizer(skin: chartSkin, mode: copySanitizationMode)
         let dock: DockSide = snappedX > mainChartMidX ? .left : .right
 
         let cursorColor: ValueColor = (cursorReadingOverride != nil)
@@ -48,10 +51,10 @@ public struct CrosshairSidebarContent: Equatable, Sendable {
 
         // 所有价格字段（开/高/低/收）按方向上色 = vs 前一根收盘（红高/绿低/白平），对齐主流（文华财经）。
         var rows: [Row] = [
-            Row(label: "开", value: price2(candle.open), color: directionColor(value: candle.open, base: previousClose)),
-            Row(label: "高", value: price2(candle.high), color: directionColor(value: candle.high, base: previousClose)),
-            Row(label: "低", value: price2(candle.low), color: directionColor(value: candle.low, base: previousClose)),
-            Row(label: "收", value: price2(candle.close), color: directionColor(value: candle.close, base: previousClose)),
+            Row(label: sanitizer.crosshairOpenLabel, value: price2(candle.open), color: directionColor(value: candle.open, base: previousClose)),
+            Row(label: sanitizer.crosshairHighLabel, value: price2(candle.high), color: directionColor(value: candle.high, base: previousClose)),
+            Row(label: sanitizer.crosshairLowLabel, value: price2(candle.low), color: directionColor(value: candle.low, base: previousClose)),
+            Row(label: sanitizer.crosshairCloseLabel, value: price2(candle.close), color: directionColor(value: candle.close, base: previousClose)),
         ]
 
         // 涨跌 / 涨跌幅（vs 前收；首根无基准 → 「—」中性白）
@@ -59,27 +62,31 @@ public struct CrosshairSidebarContent: Equatable, Sendable {
             let diff = candle.close - prev
             let pct = diff / prev * 100
             let color: ValueColor = diff > 0 ? .up : (diff < 0 ? .down : .flat)
-            rows.append(Row(label: "涨跌", value: signed2(diff), color: color))
-            rows.append(Row(label: "涨跌幅", value: signedPct2(pct), color: color))
+            rows.append(Row(label: sanitizer.crosshairChangeLabel, value: signed2(diff), color: color))
+            rows.append(Row(label: sanitizer.crosshairChangePctLabel, value: signedPct2(pct), color: color))
         } else {
-            rows.append(Row(label: "涨跌", value: "—", color: .flat))
-            rows.append(Row(label: "涨跌幅", value: "—", color: .flat))
+            rows.append(Row(label: sanitizer.crosshairChangeLabel, value: "—", color: .flat))
+            rows.append(Row(label: sanitizer.crosshairChangePctLabel, value: "—", color: .flat))
         }
 
         // 均价（成交额÷成交量）+ 单位自检（∈ [低,高] 才显）
         if let amount = candle.amount, candle.volume > 0 {
             let avg = amount / Double(candle.volume)
             if avg >= candle.low && avg <= candle.high {
-                rows.append(Row(label: "均价", value: price2(avg), color: directionColor(value: avg, base: previousClose)))
+                rows.append(Row(label: sanitizer.crosshairAvgPriceLabel, value: price2(avg), color: directionColor(value: avg, base: previousClose)))
             }
         }
 
-        // 成交量（千分位 + 股）：importer 约定 amount = close × volume → volume 为 share-count，单位「股」非「手」（codex R3-M）
-        rows.append(Row(label: "成交量", value: groupedInt(candle.volume) + " 股", color: .neutral))
+        // 成交量（千分位 + 股/份）：importer 约定 amount = close × volume → volume 为 share-count
+        rows.append(Row(
+            label: sanitizer.crosshairVolumeLabel,
+            value: sanitizer.crosshairVolumeValue(groupedInt(candle.volume)),
+            color: .neutral
+        ))
 
         // 成交额（amount 非 nil 才显；亿/万 自适应）
         if let amount = candle.amount {
-            rows.append(Row(label: "成交额", value: formatAmount(amount), color: .neutral))
+            rows.append(Row(label: sanitizer.crosshairAmountLabel, value: formatAmount(amount, sanitizer: sanitizer), color: .neutral))
         }
 
         return CrosshairSidebarContent(
@@ -114,11 +121,11 @@ public struct CrosshairSidebarContent: Equatable, Sendable {
         return (neg ? "-" : "") + out
     }
 
-    /// 成交额：≥1亿 显「X.XX 亿」、≥1万 显「X.XX 万」、否则千分位元。
-    static func formatAmount(_ a: Double) -> String {
+    /// 成交额：≥1亿 显「X.XX 亿」、≥1万 显「X.XX 万」、否则千分位元（中性术语省略「元」）。
+    static func formatAmount(_ a: Double, sanitizer: DisplayTextSanitizer = DisplayTextSanitizer()) -> String {
         if a >= 1e8 { return String(format: "%.2f 亿", a / 1e8) }
         if a >= 1e4 { return String(format: "%.2f 万", a / 1e4) }
-        return groupedInt(Int64(a)) + " 元"
+        return sanitizer.crosshairAmountYuan(groupedInt(Int64(a)))
     }
 
     static func isIntraday(_ p: Period) -> Bool {

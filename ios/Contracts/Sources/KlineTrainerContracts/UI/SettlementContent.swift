@@ -54,18 +54,20 @@ public struct SettlementContent: Equatable, Sendable {
     public let isMinCommissionExempt: Bool
 
     private static let posixLocale = Locale(identifier: "en_US_POSIX")
-    private static let replayNotice = "再次训练练习不修改首页总资金，也不计入历史战绩统计"
 
-    public init(record: TrainingRecord) {
+    public init(record: TrainingRecord,
+                chartSkin: AppChartSkin = .default,
+                copySanitizationMode: CopySanitizationMode = .default) {
+        let sanitizer = DisplayTextSanitizer(skin: chartSkin, mode: copySanitizationMode)
         let replay = (record.id == nil)
-        let profitResult = Self.formatUnsignedCurrencyWithDirection(record.profit)
+        let profitResult = Self.formatUnsignedCurrencyWithDirection(record.profit, sanitizer: sanitizer)
         let rateResult = Self.formatUnsignedPercentWithDirection(record.returnRate)
         let drawdownResult = Self.formatDrawdown(record.maxDrawdown)
         let exempt = !record.feeSnapshot.minCommissionEnabled
 
         self.isReplay = replay
-        self.modeBadgeText = replay ? "再次训练练习" : "盲测揭晓"
-        self.replayNoticeText = replay ? Self.replayNotice : nil
+        self.modeBadgeText = replay ? sanitizer.settlementReplayBadgeText : sanitizer.settlementBlindRevealBadgeText
+        self.replayNoticeText = replay ? sanitizer.settlementReplayNoticeText : nil
 
         self.stockName = record.stockName
         self.stockCode = record.stockCode
@@ -74,29 +76,30 @@ public struct SettlementContent: Equatable, Sendable {
 
         self.profitDirection = profitResult.direction
         self.profitAmount = profitResult.text
-        self.outcomeText = Self.outcomeLabel(for: profitResult.direction)
+        self.outcomeText = Self.outcomeLabel(for: profitResult.direction, sanitizer: sanitizer)
 
         self.returnRate = rateResult.text
         self.returnRateDirection = rateResult.direction
-        self.returnRateSubtitle = Self.returnRateNote(for: rateResult.direction)
+        self.returnRateSubtitle = Self.returnRateNote(for: rateResult.direction, sanitizer: sanitizer)
 
         self.totalCapital = Self.formatUnsignedCurrencyWithDirection(
-            Self.resolvedCapitalValue(for: record, isReplay: replay)
+            Self.resolvedCapitalValue(for: record, isReplay: replay),
+            sanitizer: sanitizer
         ).text
-        self.capitalLabel = replay ? "本局起始资金" : "结算后总资金"
+        self.capitalLabel = sanitizer.settlementCapitalLabel(isReplay: replay)
 
         self.maxDrawdown = drawdownResult.text
         self.drawdownBarProgress = drawdownResult.progress
         self.drawdownRiskLevel = drawdownResult.level
 
         self.buyCount = "\(record.buyCount) 次"
-        self.buyCountSubtitle = "建仓 / 加仓成交笔数"
+        self.buyCountSubtitle = sanitizer.settlementBuyCountSubtitle
         self.sellCount = "\(record.sellCount) 次"
-        self.sellCountSubtitle = "包含收盘强平结算"
+        self.sellCountSubtitle = sanitizer.settlementSellCountSubtitle
 
-        self.progressText = Self.formatProgress(finalTick: record.finalTick)
+        self.progressText = sanitizer.settlementProgressText(finalTick: record.finalTick)
         self.commissionRateText = Self.formatCommissionRate(record.feeSnapshot)
-        self.minCommissionBadgeText = exempt ? "免 5" : "最低 5 元"
+        self.minCommissionBadgeText = exempt ? sanitizer.settlementMinCommissionExemptBadge : sanitizer.settlementMinCommissionFloorBadge
         self.isMinCommissionExempt = exempt
     }
 
@@ -108,13 +111,16 @@ public struct SettlementContent: Equatable, Sendable {
     }
 
     /// 格式化无符号金额并判定方向；非有限值或四舍五入后为 0.00 一律归一为 `.flat`。
-    static func formatUnsignedCurrencyWithDirection(_ value: Double) -> (text: String, direction: Direction) {
-        guard value.isFinite else { return ("¥ 0.00", .flat) }
+    static func formatUnsignedCurrencyWithDirection(
+        _ value: Double,
+        sanitizer: DisplayTextSanitizer = DisplayTextSanitizer()
+    ) -> (text: String, direction: Direction) {
+        guard value.isFinite else { return (sanitizer.settlementUnsignedCurrency("0.00"), .flat) }
         let body = formatDecimalTwoPlaces(abs(value))
         if body == "0.00" {
-            return ("¥ 0.00", .flat)
+            return (sanitizer.settlementUnsignedCurrency("0.00"), .flat)
         }
-        return ("¥ \(body)", value > 0 ? .profit : .loss)
+        return (sanitizer.settlementUnsignedCurrency(body), value > 0 ? .profit : .loss)
     }
 
     /// 格式化无符号百分比并判定方向；非有限值或四舍五入后为 0.00 一律归一为 `.flat`。
@@ -151,8 +157,11 @@ public struct SettlementContent: Equatable, Sendable {
         return ("\(body)%", progress, level)
     }
 
-    static func formatProgress(finalTick: Int) -> String {
-        finalTick > 0 ? "共 \(finalTick) 根（已全部走完）" : "共 0 根"
+    static func formatProgress(
+        finalTick: Int,
+        sanitizer: DisplayTextSanitizer = DisplayTextSanitizer()
+    ) -> String {
+        sanitizer.settlementProgressText(finalTick: finalTick)
     }
 
     /// 清洗损坏费率并按"万 X"格式化，消除 IEEE-754 浮点尾差（如万 1.5）。
@@ -183,19 +192,25 @@ public struct SettlementContent: Equatable, Sendable {
         return fmt.string(from: NSNumber(value: absValue)) ?? String(format: "%.2f", locale: posixLocale, absValue)
     }
 
-    private static func outcomeLabel(for direction: Direction) -> String {
+    private static func outcomeLabel(
+        for direction: Direction,
+        sanitizer: DisplayTextSanitizer = DisplayTextSanitizer()
+    ) -> String {
         switch direction {
-        case .profit: return "本局盈利"
-        case .loss:   return "本局亏损"
-        case .flat:   return "持平观望"
+        case .profit: return sanitizer.settlementOutcomeLabel(isProfit: true, isFlat: false)
+        case .loss:   return sanitizer.settlementOutcomeLabel(isProfit: false, isFlat: false)
+        case .flat:   return sanitizer.settlementOutcomeLabel(isProfit: nil, isFlat: true)
         }
     }
 
-    private static func returnRateNote(for direction: Direction) -> String {
+    private static func returnRateNote(
+        for direction: Direction,
+        sanitizer: DisplayTextSanitizer = DisplayTextSanitizer()
+    ) -> String {
         switch direction {
-        case .profit: return "跑赢本局起始资金"
-        case .loss:   return "低于本局起始资金"
-        case .flat:   return "未产生净收益波动"
+        case .profit: return sanitizer.settlementReturnRateSubtitle(isProfit: true, isFlat: false)
+        case .loss:   return sanitizer.settlementReturnRateSubtitle(isProfit: false, isFlat: false)
+        case .flat:   return sanitizer.settlementReturnRateSubtitle(isProfit: nil, isFlat: true)
         }
     }
 }
