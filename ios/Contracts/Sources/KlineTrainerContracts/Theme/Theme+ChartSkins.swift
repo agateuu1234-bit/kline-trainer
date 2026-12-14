@@ -185,7 +185,7 @@ public extension AppPalette {
                     buyButtonTint: upProfit,
                     sellButtonTint: downLoss,
                     destructiveActionTint: downLoss,
-                    snapAccent: AppColorRGBA(hex32: 0x0284C7)
+                    snapAccent: AppColorRGBA(hex32: 0x0369A1)
                 ),
                 markers: MarkerSkinTokens(
                     buyFill: upProfit, buyText: white, buyStroke: nil,

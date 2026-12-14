@@ -230,6 +230,11 @@ struct StealthSkinTests {
             #expect(resolved.gridLine == legacy.gridLine)
             #expect(resolved.text == legacy.text)
             #expect(resolved.skinTokens.candles.usesMonochromeDistinction == false)
+            #expect(resolved.skinTokens.crosshairCard.background == AppColorRGBA(white: 0.0, alpha: 0.82))
+            #expect(resolved.skinTokens.crosshairCard.border == AppColorRGBA(white: 1.0, alpha: 0.25))
+            #expect(resolved.skinTokens.crosshairCard.label == AppColorRGBA(white: 0.55))
+            #expect(resolved.skinTokens.crosshairCard.flat == AppColorRGBA(white: 1.0))
+            #expect(resolved.skinTokens.crosshairCard.neutral == AppColorRGBA(red: 0.94, green: 0.82, blue: 0.23))
         }
     }
 
@@ -285,6 +290,8 @@ struct StealthSkinTests {
             #expect(IndicatorColorPalette.contrastRatio(pal.skinTokens.markers.buyText, pal.skinTokens.markers.buyFill) >= 4.5)
             #expect(IndicatorColorPalette.contrastRatio(pal.skinTokens.markers.sellText, pal.skinTokens.markers.sellFill) >= 4.5)
         }
+        let biSnap = AppPalette.palette(for: .light, skin: .biReport).skinTokens.chrome.snapAccent
+        #expect(IndicatorColorPalette.contrastRatio(biSnap, AppColorRGBA(white: 1.0)) >= 4.5)
     }
 
     // MARK: - 5. 文案中性化与解码容错

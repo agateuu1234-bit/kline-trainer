@@ -115,6 +115,22 @@ private extension SettingsDrawingDefaultsView {
         settings.loadError == nil
     }
 
+    var activePalette: AppPalette {
+        AppPalette.palette(for: effectiveScheme, skin: activeChartSkin)
+    }
+
+    var readOnlyLabelColor: Color {
+        activeChartSkin == .normal
+            ? HomeSurfaceTheme.profitColor(for: colorScheme)
+            : activePalette.skinTokens.chrome.destructiveActionTint.swiftUIColor
+    }
+
+    var snapBadgeColor: Color {
+        activeChartSkin == .normal
+            ? HomeSurfaceTheme.lossColor(for: colorScheme)
+            : activePalette.skinTokens.chrome.snapAccent.swiftUIColor
+    }
+
     var drawingParametersCard: some View {
         let isCustom = draftDefaults.isCustomized(for: selectedTool)
         return VStack(alignment: .leading, spacing: 12) {
@@ -148,7 +164,7 @@ private extension SettingsDrawingDefaultsView {
                 if !isEditingEnabled {
                     Text("只读预览")
                         .font(.system(size: 11.5))
-                        .foregroundStyle(HomeSurfaceTheme.profitColor(for: colorScheme))
+                        .foregroundStyle(readOnlyLabelColor)
                 }
             }
 
@@ -223,7 +239,7 @@ private extension SettingsDrawingDefaultsView {
             HStack(spacing: 10) {
                 SettingsRowBadge(
                     systemName: "magnet",
-                    color: HomeSurfaceTheme.lossColor(for: colorScheme)
+                    color: snapBadgeColor
                 )
                 Text("画线交互与辅助")
                     .font(.system(size: 13.5, weight: .bold))
