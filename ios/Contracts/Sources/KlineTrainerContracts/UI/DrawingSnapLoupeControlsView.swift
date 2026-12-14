@@ -6,7 +6,6 @@ import SwiftUI
 /// 局内「⚙ 画线设置」浮层与首页「画线默认」吸附放大镜卡片共用的纯值视图控件。
 /// 不直连 `TrainingEngine` / `SettingsStore`，全部改动经回调注入。
 struct DrawingSnapLoupeControlsView: View {
-    private static let snapGreen = Color(red: 52.0 / 255.0, green: 199.0 / 255.0, blue: 89.0 / 255.0)
     private static let targetOptions: [(kind: DrawingSnapKind, label: String)] = [
         (.high, "最高 H"),
         (.low, "最低 L"),
@@ -20,6 +19,7 @@ struct DrawingSnapLoupeControlsView: View {
     let magnification: CGFloat
     let previewSource: DrawingSession.LoupePreviewSource?
     let effectiveScheme: AppColorScheme
+    var chartSkin: AppChartSkin = .default
     let isEditingEnabled: Bool
     let onSetContinuousDrawingEnabled: (Bool) -> Void
     let onSetSnapEnabled: (Bool) -> Void
@@ -27,6 +27,14 @@ struct DrawingSnapLoupeControlsView: View {
     let onSetMagnification: (CGFloat) -> Void
 
     @Environment(\.displayScale) private var envDisplayScale
+
+    private var resolvedScheme: AppColorScheme {
+        chartSkin.effectiveColorScheme(for: effectiveScheme)
+    }
+
+    private var snapTint: Color {
+        AppPalette.palette(for: resolvedScheme, skin: chartSkin).snapAccent.swiftUIColor
+    }
 
     private var normalizedMagnification: CGFloat {
         DrawingDragSnap.normalizedLoupeMagnification(magnification)
@@ -43,7 +51,7 @@ struct DrawingSnapLoupeControlsView: View {
                     set: { onSetContinuousDrawingEnabled($0) }
                 ))
                 .labelsHidden()
-                .tint(Self.snapGreen)
+                .tint(snapTint)
                 .accessibilityLabel("连续画线")
                 .disabled(!isEditingEnabled)
             }
@@ -59,7 +67,7 @@ struct DrawingSnapLoupeControlsView: View {
                     set: { onSetSnapEnabled($0) }
                 ))
                 .labelsHidden()
-                .tint(Self.snapGreen)
+                .tint(snapTint)
                 .accessibilityLabel("价格吸附")
                 .disabled(!isEditingEnabled)
             }
@@ -81,16 +89,16 @@ struct DrawingSnapLoupeControlsView: View {
                             .padding(.horizontal, 4)
                             .background(
                                 RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                    .fill(selected ? Self.snapGreen.opacity(0.16) : Color.primary.opacity(0.05))
+                                    .fill(selected ? snapTint.opacity(0.16) : Color.primary.opacity(0.05))
                             )
                             .overlay(
                                 RoundedRectangle(cornerRadius: 8, style: .continuous)
                                     .strokeBorder(
-                                        selected ? Self.snapGreen : Color.primary.opacity(0.14),
+                                        selected ? snapTint : Color.primary.opacity(0.14),
                                         lineWidth: selected ? 1.2 : 1.0
                                     )
                             )
-                            .foregroundStyle(selected ? Self.snapGreen : .secondary)
+                            .foregroundStyle(selected ? snapTint : .secondary)
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(option.label)
@@ -130,7 +138,7 @@ struct DrawingSnapLoupeControlsView: View {
                     ),
                     step: Double(DrawingDragSnap.loupeMagnificationStep)
                 )
-                .tint(Self.snapGreen)
+                .tint(snapTint)
                 .accessibilityLabel("放大镜倍率")
                 .disabled(!isEditingEnabled)
 
@@ -154,11 +162,12 @@ struct DrawingSnapLoupeControlsView: View {
         #if canImport(UIKit)
         DrawingLoupePreviewView(
             state: DrawingLoupeLayout.buildPreviewState(
-                scheme: effectiveScheme,
+                scheme: resolvedScheme,
                 magnification: normalizedMagnification,
                 sourceViewport: previewSource?.viewport,
                 visibleCandles: previewSource?.visibleCandles,
-                displayScale: previewSource?.displayScale ?? envDisplayScale
+                displayScale: previewSource?.displayScale ?? envDisplayScale,
+                chartSkin: chartSkin
             )
         )
         .frame(height: 114)

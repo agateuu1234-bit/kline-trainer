@@ -6,6 +6,7 @@ import UIKit
 struct TrainingCompactLandscapeTopBar: View {
     let content: TrainingTopBarContent
     let colorScheme: ColorScheme
+    var chartSkin: AppChartSkin = .default
     let showsDrawingShell: Bool
     let isDrawingActive: Bool
     let showsTradeButtons: Bool
@@ -66,7 +67,8 @@ struct TrainingCompactLandscapeTopBar: View {
     }
 
     private var metricsCluster: some View {
-        let palette = UIChartPalette.forScheme(colorScheme == .dark ? .dark : .light)
+        let baseScheme: AppColorScheme = colorScheme == .dark ? .dark : .light
+        let palette = UIChartPalette.palette(for: chartSkin.effectiveColorScheme(for: baseScheme), skin: chartSkin)
         let pnlColor: Color = content.sessionPnLSign > 0
             ? Color(uiColor: palette.profitRed)
             : (content.sessionPnLSign < 0 ? Color(uiColor: palette.lossGreen) : .secondary)
@@ -104,6 +106,13 @@ struct TrainingCompactLandscapeTopBar: View {
                 .lineLimit(1)
                 .minimumScaleFactor(0.65)
         }
+    }
+
+    private var endActionTint: Color {
+        guard chartSkin != .normal else { return .red }
+        let baseScheme: AppColorScheme = colorScheme == .dark ? .dark : .light
+        let appPalette = AppPalette.palette(for: chartSkin.effectiveColorScheme(for: baseScheme), skin: chartSkin)
+        return appPalette.skinTokens.chrome.destructiveActionTint.swiftUIColor
     }
 
     private var rightCluster: some View {
@@ -155,7 +164,7 @@ struct TrainingCompactLandscapeTopBar: View {
                         .frame(minHeight: 32)
                         .contentShape(Rectangle())
                 }
-                .tint(.red)
+                .tint(endActionTint)
                 .accessibilityLabel("结束本局")
             } else if isReview {
                 Button(action: onEndSession) {
@@ -165,7 +174,7 @@ struct TrainingCompactLandscapeTopBar: View {
                         .frame(minHeight: 32)
                         .contentShape(Rectangle())
                 }
-                .tint(.red)
+                .tint(endActionTint)
                 .accessibilityLabel("结束复盘")
             }
         }

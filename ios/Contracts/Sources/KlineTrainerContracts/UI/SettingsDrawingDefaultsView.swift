@@ -99,15 +99,36 @@ private extension SettingsDrawingDefaultsView {
         DrawingGlobalDefaults.toolDisplayName(for: selectedTool)
     }
 
+    var activeChartSkin: AppChartSkin {
+        settings.settings.chartSkin
+    }
+
     var effectiveScheme: AppColorScheme {
-        resolveColorScheme(
+        let baseScheme = resolveColorScheme(
             displayMode: settings.settings.displayMode,
             traitIsDark: colorScheme == .dark
         )
+        return activeChartSkin.effectiveColorScheme(for: baseScheme)
     }
 
     var isEditingEnabled: Bool {
         settings.loadError == nil
+    }
+
+    var activePalette: AppPalette {
+        AppPalette.palette(for: effectiveScheme, skin: activeChartSkin)
+    }
+
+    var readOnlyLabelColor: Color {
+        activeChartSkin == .normal
+            ? HomeSurfaceTheme.profitColor(for: colorScheme)
+            : activePalette.skinTokens.chrome.destructiveActionTint.swiftUIColor
+    }
+
+    var snapBadgeColor: Color {
+        activeChartSkin == .normal
+            ? HomeSurfaceTheme.lossColor(for: colorScheme)
+            : activePalette.skinTokens.chrome.snapAccent.swiftUIColor
     }
 
     var drawingParametersCard: some View {
@@ -143,7 +164,7 @@ private extension SettingsDrawingDefaultsView {
                 if !isEditingEnabled {
                     Text("只读预览")
                         .font(.system(size: 11.5))
-                        .foregroundStyle(HomeSurfaceTheme.profitColor(for: colorScheme))
+                        .foregroundStyle(readOnlyLabelColor)
                 }
             }
 
@@ -153,7 +174,8 @@ private extension SettingsDrawingDefaultsView {
                 tool: selectedTool,
                 geometricStyle: draftDefaults.style(for: selectedTool),
                 textStyle: draftDefaults.textStyle,
-                effectiveScheme: effectiveScheme
+                effectiveScheme: effectiveScheme,
+                chartSkin: activeChartSkin
             )
 
             Text(
@@ -169,7 +191,8 @@ private extension SettingsDrawingDefaultsView {
                 DrawingTextStyleParams(
                     style: draftDefaults.textStyle,
                     enabled: isEditingEnabled,
-                    scheme: effectiveScheme
+                    scheme: effectiveScheme,
+                    chartSkin: activeChartSkin
                 ) { mutate in
                     applyDraftChange({ defaults in
                         var textStyle = defaults.textStyle
@@ -182,7 +205,8 @@ private extension SettingsDrawingDefaultsView {
                     style: draftDefaults.style(for: selectedTool),
                     enabled: isEditingEnabled,
                     toolType: selectedTool,
-                    scheme: effectiveScheme
+                    scheme: effectiveScheme,
+                    chartSkin: activeChartSkin
                 ) { mutate in
                     applyDraftChange({ defaults in
                         var style = defaults.style(for: selectedTool)
@@ -215,7 +239,7 @@ private extension SettingsDrawingDefaultsView {
             HStack(spacing: 10) {
                 SettingsRowBadge(
                     systemName: "magnet",
-                    color: HomeSurfaceTheme.lossColor(for: colorScheme)
+                    color: snapBadgeColor
                 )
                 Text("画线交互与辅助")
                     .font(.system(size: 13.5, weight: .bold))
@@ -230,6 +254,7 @@ private extension SettingsDrawingDefaultsView {
                 magnification: draftDefaults.loupeMagnification,
                 previewSource: nil,
                 effectiveScheme: effectiveScheme,
+                chartSkin: activeChartSkin,
                 isEditingEnabled: isEditingEnabled,
                 onSetContinuousDrawingEnabled: { v in
                     applyDraftChange({ $0.continuousDrawingEnabled = v }, debounced: false)

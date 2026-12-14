@@ -7,18 +7,22 @@ import SwiftUI
 public struct TradeBoxView: View {
     private let content: TradeBoxContent
     private let isCompactLandscape: Bool
+    private let chartSkin: AppChartSkin
     @State private var qty: Int
     @FocusState private var qtyFocused: Bool   // R-plan-23-1：失焦规范化数量
+    @Environment(\.colorScheme) private var colorScheme
     private let onConfirm: (Int) -> Void
     private let onCancel: () -> Void
     private let onQtyFocusChanged: ((Bool) -> Void)?
 
     public init(action: TradeAction, price: Double, cash: Double, holding: Int,
                 fees: FeeSnapshot, initialQty: Int, isCompactLandscape: Bool = false,
+                chartSkin: AppChartSkin = .default,
                 onConfirm: @escaping (Int) -> Void, onCancel: @escaping () -> Void,
                 onQtyFocusChanged: ((Bool) -> Void)? = nil) {
         self._qty = State(initialValue: initialQty)
         self.isCompactLandscape = isCompactLandscape
+        self.chartSkin = chartSkin
         self.content = TradeBoxContent(action: action, price: price, cash: cash,
                                        holding: holding, fees: fees, qty: initialQty)
         self.onConfirm = onConfirm
@@ -31,7 +35,17 @@ public struct TradeBoxView: View {
         TradeBoxContent(action: content.action, price: content.price, cash: content.cash,
                         holding: content.holding, fees: content.fees, qty: qty)
     }
-    private var tint: Color { content.action == .buy ? .red : .green }
+    private var tint: Color {
+        guard chartSkin != .normal else {
+            return content.action == .buy ? .red : .green
+        }
+        let baseScheme: AppColorScheme = colorScheme == .dark ? .dark : .light
+        let palette = AppPalette.palette(for: chartSkin.effectiveColorScheme(for: baseScheme), skin: chartSkin)
+        let rgba = content.action == .buy
+            ? palette.skinTokens.chrome.buyButtonTint
+            : palette.skinTokens.chrome.sellButtonTint
+        return rgba.swiftUIColor
+    }
 
     @ViewBuilder
     public var body: some View {

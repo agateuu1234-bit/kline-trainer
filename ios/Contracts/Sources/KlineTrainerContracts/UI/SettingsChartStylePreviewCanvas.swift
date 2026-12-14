@@ -9,22 +9,39 @@ struct CandleGlyphPreviewCanvas: View {
     let style: CandleGlyphStyle
     let subChartStyle: SubChartBarStyle
     let scheme: AppColorScheme
+    let chartSkin: AppChartSkin
 
     init(
         style: CandleGlyphStyle,
         subChartStyle: SubChartBarStyle = .classicBars,
-        scheme: AppColorScheme
+        scheme: AppColorScheme,
+        chartSkin: AppChartSkin = .default
     ) {
         self.style = style
         self.subChartStyle = subChartStyle
         self.scheme = scheme
+        self.chartSkin = chartSkin
+    }
+
+    private var effectiveScheme: AppColorScheme {
+        chartSkin.effectiveColorScheme(for: scheme)
     }
 
     var body: some View {
         #if canImport(UIKit)
-        UIKitCandleGlyphPreviewView(style: style, subChartStyle: subChartStyle, scheme: scheme)
+        UIKitCandleGlyphPreviewView(
+            style: style,
+            subChartStyle: subChartStyle,
+            scheme: effectiveScheme,
+            chartSkin: chartSkin
+        )
         #else
-        HostCandleGlyphPreviewCanvas(style: style, subChartStyle: subChartStyle, scheme: scheme)
+        HostCandleGlyphPreviewCanvas(
+            style: style,
+            subChartStyle: subChartStyle,
+            scheme: effectiveScheme,
+            chartSkin: chartSkin
+        )
         #endif
     }
 }
@@ -34,6 +51,7 @@ private struct UIKitCandleGlyphPreviewView: UIViewRepresentable {
     let style: CandleGlyphStyle
     let subChartStyle: SubChartBarStyle
     let scheme: AppColorScheme
+    let chartSkin: AppChartSkin
 
     func makeUIView(context: Context) -> PreviewUIView {
         let view = PreviewUIView()
@@ -41,14 +59,17 @@ private struct UIKitCandleGlyphPreviewView: UIViewRepresentable {
         view.style = style
         view.subChartStyle = subChartStyle
         view.scheme = scheme
+        view.chartSkin = chartSkin
         return view
     }
 
     func updateUIView(_ uiView: PreviewUIView, context: Context) {
-        if uiView.style != style || uiView.subChartStyle != subChartStyle || uiView.scheme != scheme {
+        if uiView.style != style || uiView.subChartStyle != subChartStyle
+            || uiView.scheme != scheme || uiView.chartSkin != chartSkin {
             uiView.style = style
             uiView.subChartStyle = subChartStyle
             uiView.scheme = scheme
+            uiView.chartSkin = chartSkin
             uiView.setNeedsDisplay()
         }
     }
@@ -57,6 +78,7 @@ private struct UIKitCandleGlyphPreviewView: UIViewRepresentable {
         var style: CandleGlyphStyle = .default
         var subChartStyle: SubChartBarStyle = .default
         var scheme: AppColorScheme = .light
+        var chartSkin: AppChartSkin = .default
 
         override func layoutSubviews() {
             super.layoutSubviews()
@@ -67,7 +89,8 @@ private struct UIKitCandleGlyphPreviewView: UIViewRepresentable {
             guard let ctx = UIGraphicsGetCurrentContext(), bounds.width > 10, bounds.height > 10 else {
                 return
             }
-            let palette = UIChartPalette.forScheme(scheme)
+            let effectiveScheme = chartSkin.effectiveColorScheme(for: scheme)
+            let palette = UIChartPalette.palette(for: effectiveScheme, skin: chartSkin)
             palette.background.setFill()
             ctx.fill(bounds)
 
@@ -127,7 +150,8 @@ private struct UIKitCandleGlyphPreviewView: UIViewRepresentable {
                 slot: slot,
                 style: subChartStyle,
                 palette: palette,
-                scheme: scheme,
+                scheme: chartSkin.effectiveColorScheme(for: scheme),
+                skin: chartSkin,
                 displayScale: scale
             )
             drawPolylines(ctx: ctx, polylines: slot.polylines)
@@ -135,10 +159,11 @@ private struct UIKitCandleGlyphPreviewView: UIViewRepresentable {
         }
 
         private func drawPolylines(ctx: CGContext, polylines: [SubChartPolyline]) {
+            let effectiveScheme = chartSkin.effectiveColorScheme(for: scheme)
             ctx.setLineCap(.round)
             ctx.setLineJoin(.round)
             for line in polylines {
-                let fg = IndicatorColorPalette.uiColor(line.resolvedColor(for: scheme)).cgColor
+                let fg = IndicatorColorPalette.uiColor(line.resolvedColor(for: effectiveScheme, skin: chartSkin)).cgColor
                 ctx.setStrokeColor(fg)
                 ctx.setLineWidth(line.lineWidth)
                 for seg in line.segments where seg.count >= 2 {

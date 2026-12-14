@@ -109,6 +109,7 @@ private extension ChartIndicatorsOverviewContent {
             config: draftConfig,
             mainDescriptors: IndicatorRegistry.mainDescriptors,
             isEditingEnabled: isEditingEnabled,
+            chartSkin: engine?.chartSkin ?? settings.settings.chartSkin,
             onMutate: { updateConfig($0) }
         )
     }
@@ -118,6 +119,7 @@ private extension ChartIndicatorsOverviewContent {
             config: draftConfig,
             subDescriptors: IndicatorRegistry.subChartDescriptors,
             isEditingEnabled: isEditingEnabled,
+            chartSkin: engine?.chartSkin ?? settings.settings.chartSkin,
             onMutate: { updateConfig($0) }
         )
     }

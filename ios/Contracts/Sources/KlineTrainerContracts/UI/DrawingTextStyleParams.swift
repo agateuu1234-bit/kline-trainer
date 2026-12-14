@@ -8,6 +8,7 @@ struct DrawingTextStyleParams: View {
     let style: DrawingTextDefaultStyle
     let enabled: Bool
     let scheme: AppColorScheme
+    var chartSkin: AppChartSkin = .default
     let onChange: (@escaping (inout DrawingTextDefaultStyle) -> Void) -> Void
     var isCompactLandscape: Bool = false
 
@@ -130,7 +131,7 @@ struct DrawingTextStyleParams: View {
     }
 
     private func filledBadgeTextColor() -> Color {
-        let resolved = TextTool.filledForegroundRGBA(token: style.textColorToken, scheme: scheme)
+        let resolved = TextTool.filledForegroundRGBA(token: style.textColorToken, scheme: scheme, skin: chartSkin)
         return Color(red: resolved.red, green: resolved.green, blue: resolved.blue)
     }
 
@@ -143,7 +144,7 @@ struct DrawingTextStyleParams: View {
     }
 
     private func swatchColor(_ token: DrawingColorToken) -> Color {
-        let c = DrawingColorResolver.resolve(token, scheme: scheme)
+        let c = DrawingColorResolver.resolve(token, scheme: scheme, skin: chartSkin)
         return Color(red: c.red, green: c.green, blue: c.blue)
     }
 

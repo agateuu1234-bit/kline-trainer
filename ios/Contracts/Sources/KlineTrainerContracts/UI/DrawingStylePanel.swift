@@ -9,6 +9,7 @@ import SwiftUI
 struct DrawingStylePanel: View {
     let session: DrawingSession
     let scheme: AppColorScheme
+    var chartSkin: AppChartSkin = .default
     let position: DrawingStylePanelPosition
     let style: DrawingDefaultStyle          // D49 派生值（调用方算）
     let styleEnabled: Bool                  // D65「改样式可用」
@@ -30,11 +31,11 @@ struct DrawingStylePanel: View {
     private var paramsContent: some View {
         if toolType == .text {
             DrawingTextStyleParams(style: textStyle, enabled: styleEnabled,
-                                   scheme: scheme, onChange: onTextStyleChange,
+                                   scheme: scheme, chartSkin: chartSkin, onChange: onTextStyleChange,
                                    isCompactLandscape: isCompactLandscape)
         } else {
             DrawingStyleParams(style: style, enabled: styleEnabled, toolType: toolType,
-                               scheme: scheme, onChange: onStyleChange,
+                               scheme: scheme, chartSkin: chartSkin, onChange: onStyleChange,
                                isCompactLandscape: isCompactLandscape)
         }
     }

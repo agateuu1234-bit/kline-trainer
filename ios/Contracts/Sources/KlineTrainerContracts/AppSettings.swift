@@ -40,6 +40,7 @@ public struct AppSettings: Equatable, Sendable {
     public var periodPaneConfig: PeriodPaneConfig
     public var candleGlyphStyle: CandleGlyphStyle
     public var subChartBarStyle: SubChartBarStyle
+    public var chartSkin: AppChartSkin
 
     public init(commissionRate: Double,
                 minCommissionEnabled: Bool,
@@ -51,7 +52,8 @@ public struct AppSettings: Equatable, Sendable {
                 chartIndicatorConfig: ChartIndicatorConfig = .default,
                 periodPaneConfig: PeriodPaneConfig = .default,
                 candleGlyphStyle: CandleGlyphStyle = .default,
-                subChartBarStyle: SubChartBarStyle = .default) {
+                subChartBarStyle: SubChartBarStyle = .default,
+                chartSkin: AppChartSkin = .default) {
         self.commissionRate = commissionRate
         self.minCommissionEnabled = minCommissionEnabled
         self.totalCapital = totalCapital
@@ -63,6 +65,7 @@ public struct AppSettings: Equatable, Sendable {
         self.periodPaneConfig = periodPaneConfig.normalized()
         self.candleGlyphStyle = candleGlyphStyle
         self.subChartBarStyle = subChartBarStyle
+        self.chartSkin = chartSkin
     }
 }
 

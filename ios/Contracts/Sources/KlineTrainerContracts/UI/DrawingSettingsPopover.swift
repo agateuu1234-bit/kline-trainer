@@ -12,6 +12,7 @@ struct DrawingSettingsPopover: View {
     let magnification: CGFloat
     let previewSource: DrawingSession.LoupePreviewSource?
     let effectiveScheme: AppColorScheme
+    var chartSkin: AppChartSkin = .default
     let onSetContinuousDrawingEnabled: (Bool) -> Void
     let onSetSnapEnabled: (Bool) -> Void
     let onSetSnapTargets: (DrawingSnapTargets) -> Void
@@ -76,6 +77,7 @@ struct DrawingSettingsPopover: View {
                 magnification: magnification,
                 previewSource: previewSource,
                 effectiveScheme: effectiveScheme,
+                chartSkin: chartSkin,
                 isEditingEnabled: true,
                 onSetContinuousDrawingEnabled: onSetContinuousDrawingEnabled,
                 onSetSnapEnabled: onSetSnapEnabled,

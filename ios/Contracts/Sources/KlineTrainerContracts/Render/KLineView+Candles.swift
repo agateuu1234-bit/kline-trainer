@@ -90,6 +90,7 @@ extension KLineView {
         ctx: CGContext,
         overlayData: MainChartOverlayData,
         scheme: AppColorScheme,
+        skin: AppChartSkin = .default,
         scale: CGFloat,
         clipRect: CGRect? = nil
     ) {
@@ -107,7 +108,7 @@ extension KLineView {
         ctx.setLineCap(.round)
         ctx.setLineJoin(.round)
         for polyline in allLines {
-            let rgba = polyline.resolvedColor(for: scheme)
+            let rgba = polyline.resolvedColor(for: scheme, skin: skin)
             let color = IndicatorColorPalette.uiColor(rgba).cgColor
             let width = (polyline.lineWidthPt.isFinite && polyline.lineWidthPt > 0) ? polyline.lineWidthPt : 1.5
             let dash = polyline.dashPattern ?? []
@@ -135,13 +136,14 @@ extension KLineView {
             }
         }
         ctx.setLineDash(phase: 0, lengths: [])
-        drawScatterGroups(ctx: ctx, groups: overlayData.scatterGroups, scheme: scheme)
+        drawScatterGroups(ctx: ctx, groups: overlayData.scatterGroups, scheme: scheme, skin: skin)
     }
 
     private static func drawScatterGroups(
         ctx: CGContext,
         groups: [MainOverlayScatterGroup],
-        scheme: AppColorScheme
+        scheme: AppColorScheme,
+        skin: AppChartSkin
     ) {
         var resolvedByRole: [IndicatorColorRole: CGColor] = [:]
         for group in groups where group.radiusPt.isFinite && group.radiusPt > 0 {
@@ -152,7 +154,7 @@ extension KLineView {
                 if let cached = resolvedByRole[point.colorRole] {
                     fg = cached
                 } else {
-                    let rgba = point.resolvedColor(for: scheme)
+                    let rgba = point.resolvedColor(for: scheme, skin: skin)
                     fg = IndicatorColorPalette.uiColor(rgba).cgColor
                     resolvedByRole[point.colorRole] = fg
                 }

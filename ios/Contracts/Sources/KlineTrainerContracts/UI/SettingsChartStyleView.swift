@@ -14,6 +14,7 @@ public enum SettingsChartStyleContent {
     public static let entryTitle = "K 线形态"
     public static let mainSectionTabTitle = "主图形态"
     public static let subChartSectionTitle = "副图柱图形态"
+    public static let skinSectionTitle = "图表主题皮肤"
     public static let heikinAshiNote =
         "仅切换主图视觉形态；平均 K 线模式下技术指标、画线吸附、十字光标读数与撮合价格仍严格使用真实 K 线价格。"
 
@@ -35,9 +36,13 @@ public enum SettingsChartStyleContent {
 
     public static func summarySubtitle(
         candleStyle: CandleGlyphStyle,
-        subChartStyle: SubChartBarStyle
+        subChartStyle: SubChartBarStyle,
+        chartSkin: AppChartSkin = .default
     ) -> String {
-        "\(candleStyle.displayName) · \(subChartStyle.displayName)"
+        if chartSkin == .normal {
+            return "\(candleStyle.displayName) · \(subChartStyle.displayName)"
+        }
+        return "\(chartSkin.shortName) · \(candleStyle.displayName) · \(subChartStyle.displayName)"
     }
 
     private struct PreviewBarSpec {
@@ -288,32 +293,6 @@ public enum SettingsChartStyleContent {
     }
 }
 
-// MARK: - 入口行
-
-struct SettingsChartStyleEntryRow: View {
-    let settings: SettingsStore
-    @Environment(\.colorScheme) private var colorScheme
-
-    var body: some View {
-        HStack(spacing: 10) {
-            SettingsRowBadge(
-                systemName: "chart.bar.xaxis",
-                color: HomeSurfaceTheme.accentColor(for: colorScheme)
-            )
-            Text(SettingsChartStyleContent.entryTitle)
-            Spacer()
-            Text(SettingsChartStyleContent.summarySubtitle(
-                candleStyle: settings.settings.candleGlyphStyle,
-                subChartStyle: settings.settings.subChartBarStyle
-            ))
-            .font(.subheadline)
-            .foregroundStyle(.secondary)
-            .lineLimit(1)
-            .truncationMode(.tail)
-        }
-    }
-}
-
 // MARK: - 主设置页
 
 public struct SettingsChartStyleView: View {
@@ -343,6 +322,7 @@ public struct SettingsChartStyleView: View {
             if verticalSizeClass == .compact {
                 Form {
                     Section("实时联动预览") { previewCardContent(height: 176) }
+                    skinPickerSection
                     scopePickerSection
                     styleListSections
                 }
@@ -352,6 +332,7 @@ public struct SettingsChartStyleView: View {
                         .padding(.horizontal, 16)
                         .padding(.vertical, 10)
                     Form {
+                        skinPickerSection
                         scopePickerSection
                         styleListSections
                     }
@@ -363,6 +344,7 @@ public struct SettingsChartStyleView: View {
         .onAppear {
             controller.syncFromStore(settings.settings.candleGlyphStyle)
             controller.syncSubChartFromStore(settings.settings.subChartBarStyle)
+            controller.syncChartSkinFromStore(settings.settings.chartSkin)
         }
         .onChange(of: settings.settings.candleGlyphStyle) { _, storeStyle in
             controller.syncFromStore(storeStyle)
@@ -370,11 +352,22 @@ public struct SettingsChartStyleView: View {
         .onChange(of: settings.settings.subChartBarStyle) { _, storeStyle in
             controller.syncSubChartFromStore(storeStyle)
         }
+        .onChange(of: settings.settings.chartSkin) { _, storeSkin in
+            controller.syncChartSkinFromStore(storeSkin)
+        }
         .onChange(of: controller.failureSequence) { _, _ in
             if let msg = controller.lastFailureMessage {
                 presentToast(msg)
             }
         }
+    }
+
+    private var skinPickerSection: some View {
+        SettingsChartSkinSection(
+            selectedSkin: controller.selectedChartSkin,
+            baseScheme: effectiveScheme,
+            onSelect: { controller.selectChartSkin($0) }
+        )
     }
 
     private var scopePickerSection: some View {
@@ -404,7 +397,8 @@ public struct SettingsChartStyleView: View {
             HStack(alignment: .firstTextBaseline) {
                 Text(SettingsChartStyleContent.summarySubtitle(
                     candleStyle: controller.selectedStyle,
-                    subChartStyle: controller.selectedSubChartStyle
+                    subChartStyle: controller.selectedSubChartStyle,
+                    chartSkin: controller.selectedChartSkin
                 ))
                 .font(.subheadline.weight(.semibold))
                 Spacer()
@@ -415,7 +409,8 @@ public struct SettingsChartStyleView: View {
             CandleGlyphPreviewCanvas(
                 style: controller.selectedStyle,
                 subChartStyle: controller.selectedSubChartStyle,
-                scheme: effectiveScheme
+                scheme: effectiveScheme,
+                chartSkin: controller.selectedChartSkin
             )
             .frame(height: height)
             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))

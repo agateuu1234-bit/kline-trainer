@@ -86,6 +86,8 @@ public struct KLineRenderState: Equatable, Sendable {
     public let visualCandles: ArraySlice<KLineCandle>?
     /// WP-A1b：当前生效的副图柱状/连续形态样式。
     public let subChartBarStyle: SubChartBarStyle
+    /// WP-A2：当前生效的图表主题皮肤。
+    public let chartSkin: AppChartSkin
 
     public init(panel: PanelViewState,
                 frames: ChartPanelFrames,
@@ -113,7 +115,8 @@ public struct KLineRenderState: Equatable, Sendable {
                 selectedDrawingIsReadOnly: Bool = false,
                 candleGlyphStyle: CandleGlyphStyle = .default,
                 visualCandles: ArraySlice<KLineCandle>? = nil,
-                subChartBarStyle: SubChartBarStyle = .default) {
+                subChartBarStyle: SubChartBarStyle = .default,
+                chartSkin: AppChartSkin = .default) {
         self.panel = panel
         self.frames = frames
         self.viewport = viewport
@@ -141,6 +144,7 @@ public struct KLineRenderState: Equatable, Sendable {
         self.candleGlyphStyle = candleGlyphStyle
         self.visualCandles = visualCandles
         self.subChartBarStyle = subChartBarStyle
+        self.chartSkin = chartSkin
     }
 
     public static let empty: KLineRenderState = .init(

@@ -217,8 +217,17 @@ public struct TextTool: DrawingTool {
     /// 形式 ② `.borderFilled` 前景文字颜色：7 彩色恒白，自适应 `.black`/`.white` 按昼夜反色。
     nonisolated public static func filledForegroundRGBA(
         token: DrawingColorToken,
-        scheme: AppColorScheme
+        scheme: AppColorScheme,
+        skin: AppChartSkin = .default
     ) -> AppColorRGBA {
+        guard skin == .normal else {
+            let background = DrawingColorResolver.resolve(token, scheme: scheme, skin: skin)
+            let white = AppColorRGBA(red: 1, green: 1, blue: 1)
+            let black = AppColorRGBA(red: 0, green: 0, blue: 0)
+            let whiteContrast = IndicatorColorPalette.contrastRatio(white, background)
+            let blackContrast = IndicatorColorPalette.contrastRatio(black, background)
+            return whiteContrast >= blackContrast ? white : black
+        }
         switch token {
         case .black, .white:
             return scheme == .dark
@@ -278,6 +287,7 @@ public struct TextTool: DrawingTool {
         mapper: CoordinateMapper,
         drawing: DrawingObject,
         scheme: AppColorScheme,
+        skin: AppChartSkin = .default,
         isSelected: Bool,
         allowEmptyPlaceholder: Bool
     ) {
@@ -291,7 +301,7 @@ public struct TextTool: DrawingTool {
         defer { ctx.restoreGState() }
         ctx.clip(to: mapper.viewport.mainChartFrame)
 
-        let baseRGBA = DrawingColorResolver.resolve(drawing.textColorToken, scheme: scheme)
+        let baseRGBA = DrawingColorResolver.resolve(drawing.textColorToken, scheme: scheme, skin: skin)
         let style = Self.layoutStyle(for: drawing.textForm)
         let textAlphaMultiplier: CGFloat = geom.isPlaceholder ? 0.55 : 1.0
 
@@ -334,7 +344,7 @@ public struct TextTool: DrawingTool {
             ctx.setLineJoin(.round)
             ctx.addPath(path)
             ctx.strokePath()
-            textRGBA = Self.filledForegroundRGBA(token: drawing.textColorToken, scheme: scheme)
+            textRGBA = Self.filledForegroundRGBA(token: drawing.textColorToken, scheme: scheme, skin: skin)
 
         case .plain:
             if isSelected {
@@ -369,11 +379,23 @@ public struct TextTool: DrawingTool {
         scheme: AppColorScheme,
         isSelected: Bool
     ) {
+        render(ctx: ctx, mapper: mapper, drawing: drawing, scheme: scheme, skin: .default, isSelected: isSelected)
+    }
+
+    public func render(
+        ctx: CGContext,
+        mapper: CoordinateMapper,
+        drawing: DrawingObject,
+        scheme: AppColorScheme,
+        skin: AppChartSkin,
+        isSelected: Bool
+    ) {
         render(
             ctx: ctx,
             mapper: mapper,
             drawing: drawing,
             scheme: scheme,
+            skin: skin,
             isSelected: isSelected,
             allowEmptyPlaceholder: false
         )

@@ -6,7 +6,8 @@ extension KLineView {
 
     func drawSubCharts(ctx: CGContext, subCharts: [SubChartRenderData], scheme: AppColorScheme) {
         let scale = max(1, traitCollection.displayScale)
-        let palette = UIChartPalette.forScheme(scheme)
+        let skin = renderState.chartSkin
+        let palette = currentPalette
         for slot in subCharts where slot.frame.width > 0 && slot.frame.height > 0 {
             ctx.saveGState()
             defer { ctx.restoreGState() }
@@ -23,9 +24,10 @@ extension KLineView {
                     style: renderState.subChartBarStyle,
                     palette: palette,
                     scheme: scheme,
+                    skin: skin,
                     displayScale: scale
                 )
-                drawSubChartPolylines(ctx: ctx, polylines: slot.polylines, scheme: scheme)
+                drawSubChartPolylines(ctx: ctx, polylines: slot.polylines, scheme: scheme, skin: skin)
                 ctx.restoreGState()
             }
             drawSubChartLabels(ctx: ctx, labels: slot.axisLabels)
@@ -76,12 +78,13 @@ extension KLineView {
     private func drawSubChartPolylines(
         ctx: CGContext,
         polylines: [SubChartPolyline],
-        scheme: AppColorScheme
+        scheme: AppColorScheme,
+        skin: AppChartSkin
     ) {
         ctx.setLineCap(.round)
         ctx.setLineJoin(.round)
         for line in polylines {
-            let rgba = line.resolvedColor(for: scheme)
+            let rgba = line.resolvedColor(for: scheme, skin: skin)
             let fgColor = IndicatorColorPalette.uiColor(rgba).cgColor
             let width = (line.lineWidth.isFinite && line.lineWidth > 0) ? line.lineWidth : 1.25
             ctx.setLineDash(phase: 0, lengths: line.dashPattern ?? [])
