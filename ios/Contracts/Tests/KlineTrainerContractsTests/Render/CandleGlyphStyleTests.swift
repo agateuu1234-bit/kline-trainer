@@ -83,15 +83,23 @@ struct CandleGlyphStyleTests {
         let encoder = JSONEncoder()
         let decoder = JSONDecoder()
         for style in CandleGlyphStyle.allCases {
-            let data = try encoder.encode(style)
-            let roundTripped = try decoder.decode(CandleGlyphStyle.self, from: data)
-            #expect(roundTripped == style)
-            #expect(CandleGlyphStyle.decodeTolerant(from: style.rawValue) == style)
-            #expect(!style.displayName.isEmpty)
-            #expect(!style.shortDescription.isEmpty)
+            try assertCodableAndMetadata(style, encoder: encoder, decoder: decoder)
         }
         #expect(CandleGlyphStyle.decodeTolerant(from: nil) == .allSolid)
         #expect(CandleGlyphStyle.decodeTolerant(from: "unknown_future_style") == .allSolid)
+    }
+
+    private func assertCodableAndMetadata(
+        _ style: CandleGlyphStyle,
+        encoder: JSONEncoder,
+        decoder: JSONDecoder
+    ) throws {
+        let data = try encoder.encode(style)
+        let roundTripped = try decoder.decode(CandleGlyphStyle.self, from: data)
+        #expect(roundTripped == style)
+        #expect(CandleGlyphStyle.decodeTolerant(from: style.rawValue) == style)
+        #expect(!style.displayName.isEmpty)
+        #expect(!style.shortDescription.isEmpty)
     }
 
     // MARK: - 12 种形态纯几何断言
@@ -102,8 +110,7 @@ struct CandleGlyphStyleTests {
         let mapper = Self.makeMapper(candles: slice, step: 12, width: 8, gap: 4)
 
         let solid = CandleGlyphLayout.classicGlyphs(for: slice, mapper: mapper, style: .allSolid)
-        #expect(solid.count == 5)
-        #expect(solid.allSatisfy { !$0.isHollow && $0.showsWick && $0.fullWick != nil })
+        assertClassicGlyphs(solid, expectedCount: 5, allHollow: false, showsWick: true, hasFullWick: true)
 
         let hollowUp = CandleGlyphLayout.classicGlyphs(for: slice, mapper: mapper, style: .hollowUpSolidDown)
         #expect(hollowUp.count == 5)
@@ -111,10 +118,11 @@ struct CandleGlyphStyleTests {
         #expect(!hollowUp[1].isUp && !hollowUp[1].isHollow)
 
         let allHollow = CandleGlyphLayout.classicGlyphs(for: slice, mapper: mapper, style: .allHollow)
-        #expect(allHollow.allSatisfy { $0.isHollow && $0.showsWick && $0.fullWick == nil })
+        assertClassicGlyphs(allHollow, expectedCount: 5, allHollow: true, showsWick: true, hasFullWick: false)
 
         let noWick = CandleGlyphLayout.classicGlyphs(for: slice, mapper: mapper, style: .bodyOnlyNoWick)
-        #expect(noWick.allSatisfy { !$0.showsWick && $0.fullWick == nil && $0.upperWick == nil && $0.lowerWick == nil })
+        assertClassicGlyphs(noWick, expectedCount: 5, allHollow: false, showsWick: false, hasFullWick: false)
+        #expect(noWick.allSatisfy { $0.upperWick == nil && $0.lowerWick == nil })
 
         let bars = CandleGlyphLayout.ohlcBarGlyphs(for: slice, mapper: mapper)
         #expect(bars.count == 5)
@@ -124,6 +132,19 @@ struct CandleGlyphStyleTests {
             #expect(bar.closeTick.start.x == bar.spine.start.x)
             #expect(bar.closeTick.start.x < bar.closeTick.end.x)
         }
+    }
+
+    private func assertClassicGlyphs(
+        _ glyphs: [ClassicCandleGlyph],
+        expectedCount: Int,
+        allHollow: Bool,
+        showsWick: Bool,
+        hasFullWick: Bool
+    ) {
+        #expect(glyphs.count == expectedCount)
+        #expect(glyphs.allSatisfy { $0.isHollow == allHollow })
+        #expect(glyphs.allSatisfy { $0.showsWick == showsWick })
+        #expect(glyphs.allSatisfy { ($0.fullWick != nil) == hasFullWick })
     }
 
     @Test("极简 6 种形态几何语义：瀑布块紧贴 / 胶囊包含 / 哑铃 / 椭圆量能调宽 / 3D 圆柱 / 阶梯带")

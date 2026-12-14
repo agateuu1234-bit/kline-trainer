@@ -6,6 +6,28 @@ import CoreGraphics
 import UIKit
 
 enum CandleGlyphUIKitRenderer {
+    fileprivate struct RenderContext {
+        let ctx: CGContext
+        let mapper: CoordinateMapper
+        let candles: ArraySlice<KLineCandle>
+        let palette: UIChartPalette
+        let upStroke: CGColor
+        let downStroke: CGColor
+        let upFill: CGColor
+        let fillDiffersUp: Bool
+
+        init(ctx: CGContext, mapper: CoordinateMapper, candles: ArraySlice<KLineCandle>, palette: UIChartPalette) {
+            self.ctx = ctx
+            self.mapper = mapper
+            self.candles = candles
+            self.palette = palette
+            self.upStroke = palette.candleUpStroke.cgColor
+            self.downStroke = palette.candleDownStroke.cgColor
+            self.upFill = palette.candleUpFill.cgColor
+            self.fillDiffersUp = palette.candleUpFill != palette.candleUpStroke
+        }
+    }
+
     static func draw(
         ctx: CGContext,
         mapper: CoordinateMapper,
@@ -16,36 +38,28 @@ enum CandleGlyphUIKitRenderer {
         guard !candles.isEmpty else { return }
         ctx.saveGState()
         defer { ctx.restoreGState() }
+        let rc = RenderContext(ctx: ctx, mapper: mapper, candles: candles, palette: palette)
 
         switch style {
         case .allSolid, .hollowUpSolidDown, .allHollow, .bodyOnlyNoWick, .heikinAshi:
-            drawClassic(ctx: ctx, mapper: mapper, candles: candles, palette: palette, style: style)
+            drawClassic(rc, style: style)
         case .ohlcBar:
-            drawOHLCBars(ctx: ctx, mapper: mapper, candles: candles, palette: palette)
+            drawOHLCBars(rc)
         case .tightWaterfallBlocks, .roundedCapsule, .dumbbell, .ellipseBubble, .soft3DCylinder, .stepRibbonBlocks:
-            drawMinimalGeometric(ctx: ctx, mapper: mapper, candles: candles, palette: palette, style: style)
+            drawMinimalGeometric(rc, style: style)
         }
     }
 
-    private static func drawClassic(
-        ctx: CGContext,
-        mapper: CoordinateMapper,
-        candles: ArraySlice<KLineCandle>,
-        palette: UIChartPalette,
-        style: CandleGlyphStyle
-    ) {
-        let upStroke = palette.candleUpStroke.cgColor
-        let downStroke = palette.candleDownStroke.cgColor
-        let upFill = palette.candleUpFill.cgColor
-        let downFill = palette.candleDownFill.cgColor
-        let fillDiffersUp = palette.candleUpFill != palette.candleUpStroke
-        let fillDiffersDown = palette.candleDownFill != palette.candleDownStroke
+    private static func drawClassic(_ rc: RenderContext, style: CandleGlyphStyle) {
+        let ctx = rc.ctx
+        let downFill = rc.palette.candleDownFill.cgColor
+        let fillDiffersDown = rc.palette.candleDownFill != rc.palette.candleDownStroke
 
         ctx.setLineWidth(MainChartLayout.wickLineWidthPt)
-        CandleGlyphLayout.forEachClassicGlyph(for: candles, mapper: mapper, style: style) { glyph in
-            let strokeColor = glyph.isUp ? upStroke : downStroke
-            let fillColor = glyph.isUp ? upFill : downFill
-            let fillDiffers = glyph.isUp ? fillDiffersUp : fillDiffersDown
+        CandleGlyphLayout.forEachClassicGlyph(for: rc.candles, mapper: rc.mapper, style: style) { glyph in
+            let strokeColor = glyph.isUp ? rc.upStroke : rc.downStroke
+            let fillColor = glyph.isUp ? rc.upFill : downFill
+            let fillDiffers = glyph.isUp ? rc.fillDiffersUp : fillDiffersDown
 
             if let full = glyph.fullWick {
                 ctx.setStrokeColor(strokeColor)
@@ -103,17 +117,11 @@ enum CandleGlyphUIKitRenderer {
         }
     }
 
-    private static func drawOHLCBars(
-        ctx: CGContext,
-        mapper: CoordinateMapper,
-        candles: ArraySlice<KLineCandle>,
-        palette: UIChartPalette
-    ) {
-        let upStroke = palette.candleUpStroke.cgColor
-        let downStroke = palette.candleDownStroke.cgColor
+    private static func drawOHLCBars(_ rc: RenderContext) {
+        let ctx = rc.ctx
         ctx.setLineCap(.round)
-        CandleGlyphLayout.forEachOHLCBarGlyph(for: candles, mapper: mapper) { glyph in
-            ctx.setStrokeColor(glyph.isUp ? upStroke : downStroke)
+        CandleGlyphLayout.forEachOHLCBarGlyph(for: rc.candles, mapper: rc.mapper) { glyph in
+            ctx.setStrokeColor(glyph.isUp ? rc.upStroke : rc.downStroke)
             ctx.setLineWidth(glyph.lineWidth)
             ctx.move(to: glyph.spine.start)
             ctx.addLine(to: glyph.spine.end)
@@ -129,46 +137,31 @@ enum CandleGlyphUIKitRenderer {
 // MARK: - 极简去特征几何绘制
 
 private extension CandleGlyphUIKitRenderer {
-    static func drawMinimalGeometric(
-        ctx: CGContext,
-        mapper: CoordinateMapper,
-        candles: ArraySlice<KLineCandle>,
-        palette: UIChartPalette,
-        style: CandleGlyphStyle
-    ) {
+    static func drawMinimalGeometric(_ rc: RenderContext, style: CandleGlyphStyle) {
         switch style {
         case .tightWaterfallBlocks:
-            drawWaterfallBlocks(ctx: ctx, mapper: mapper, candles: candles, palette: palette)
+            drawWaterfallBlocks(rc)
         case .roundedCapsule:
-            drawCapsules(ctx: ctx, mapper: mapper, candles: candles, palette: palette)
+            drawCapsules(rc)
         case .dumbbell:
-            drawDumbbells(ctx: ctx, mapper: mapper, candles: candles, palette: palette)
+            drawDumbbells(rc)
         case .ellipseBubble:
-            drawEllipseBubbles(ctx: ctx, mapper: mapper, candles: candles, palette: palette)
+            drawEllipseBubbles(rc)
         case .soft3DCylinder:
-            drawSoftCylinders(ctx: ctx, mapper: mapper, candles: candles, palette: palette)
+            drawSoftCylinders(rc)
         case .stepRibbonBlocks:
-            drawStepRibbon(ctx: ctx, mapper: mapper, candles: candles, palette: palette)
+            drawStepRibbon(rc)
         default:
             break
         }
     }
 
-    static func drawWaterfallBlocks(
-        ctx: CGContext,
-        mapper: CoordinateMapper,
-        candles: ArraySlice<KLineCandle>,
-        palette: UIChartPalette
-    ) {
-        let upStroke = palette.candleUpStroke.cgColor
-        let downStroke = palette.candleDownStroke.cgColor
-        let upFill = palette.candleUpFill.cgColor
-        let fillDiffersUp = palette.candleUpFill != palette.candleUpStroke
-
-        CandleGlyphLayout.forEachWaterfallBlockGlyph(for: candles, mapper: mapper) { glyph in
-            let strokeColor = glyph.isUp ? upStroke : downStroke
-            if glyph.isUp && fillDiffersUp && glyph.rect.width >= 2.0 {
-                ctx.setFillColor(upFill)
+    static func drawWaterfallBlocks(_ rc: RenderContext) {
+        let ctx = rc.ctx
+        CandleGlyphLayout.forEachWaterfallBlockGlyph(for: rc.candles, mapper: rc.mapper) { glyph in
+            let strokeColor = glyph.isUp ? rc.upStroke : rc.downStroke
+            if glyph.isUp && rc.fillDiffersUp && glyph.rect.width >= 2.0 {
+                ctx.setFillColor(rc.upFill)
                 ctx.fill(glyph.rect)
                 ctx.setStrokeColor(strokeColor)
                 ctx.setLineWidth(1.1)
@@ -180,20 +173,12 @@ private extension CandleGlyphUIKitRenderer {
         }
     }
 
-    private static func drawCapsules(
-        ctx: CGContext,
-        mapper: CoordinateMapper,
-        candles: ArraySlice<KLineCandle>,
-        palette: UIChartPalette
-    ) {
-        let upStroke = palette.candleUpStroke.cgColor
-        let downStroke = palette.candleDownStroke.cgColor
-        let upFill = palette.candleUpFill.cgColor
-        let upOuter = palette.candleUpStroke.withAlphaComponent(UIChartPalette.candleCapsuleOuterAlpha).cgColor
-        let downOuter = palette.candleDownStroke.withAlphaComponent(UIChartPalette.candleCapsuleOuterAlpha).cgColor
-        let fillDiffersUp = palette.candleUpFill != palette.candleUpStroke
+    private static func drawCapsules(_ rc: RenderContext) {
+        let ctx = rc.ctx
+        let upOuter = rc.palette.candleUpStroke.withAlphaComponent(UIChartPalette.candleCapsuleOuterAlpha).cgColor
+        let downOuter = rc.palette.candleDownStroke.withAlphaComponent(UIChartPalette.candleCapsuleOuterAlpha).cgColor
 
-        CandleGlyphLayout.forEachCapsuleGlyph(for: candles, mapper: mapper) { glyph in
+        CandleGlyphLayout.forEachCapsuleGlyph(for: rc.candles, mapper: rc.mapper) { glyph in
             ctx.setFillColor(glyph.isUp ? upOuter : downOuter)
             let outerPath = CGPath(
                 roundedRect: glyph.outerRect,
@@ -210,9 +195,9 @@ private extension CandleGlyphUIKitRenderer {
                 cornerHeight: glyph.cornerRadius,
                 transform: nil
             )
-            let strokeColor = glyph.isUp ? upStroke : downStroke
-            if glyph.isUp && fillDiffersUp && glyph.innerRect.width >= 2.0 {
-                ctx.setFillColor(upFill)
+            let strokeColor = glyph.isUp ? rc.upStroke : rc.downStroke
+            if glyph.isUp && rc.fillDiffersUp && glyph.innerRect.width >= 2.0 {
+                ctx.setFillColor(rc.upFill)
                 ctx.addPath(innerPath)
                 ctx.fillPath()
                 ctx.setStrokeColor(strokeColor)
@@ -227,22 +212,14 @@ private extension CandleGlyphUIKitRenderer {
         }
     }
 
-    private static func drawDumbbells(
-        ctx: CGContext,
-        mapper: CoordinateMapper,
-        candles: ArraySlice<KLineCandle>,
-        palette: UIChartPalette
-    ) {
-        let upStroke = palette.candleUpStroke.cgColor
-        let downStroke = palette.candleDownStroke.cgColor
-        let upFill = palette.candleUpFill.cgColor
-        let upSpine = palette.candleUpStroke.withAlphaComponent(UIChartPalette.candleDumbbellSpineAlpha).cgColor
-        let downSpine = palette.candleDownStroke.withAlphaComponent(UIChartPalette.candleDumbbellSpineAlpha).cgColor
-        let fillDiffersUp = palette.candleUpFill != palette.candleUpStroke
+    private static func drawDumbbells(_ rc: RenderContext) {
+        let ctx = rc.ctx
+        let upSpine = rc.palette.candleUpStroke.withAlphaComponent(UIChartPalette.candleDumbbellSpineAlpha).cgColor
+        let downSpine = rc.palette.candleDownStroke.withAlphaComponent(UIChartPalette.candleDumbbellSpineAlpha).cgColor
 
         ctx.setLineCap(.round)
-        CandleGlyphLayout.forEachDumbbellGlyph(for: candles, mapper: mapper) { glyph in
-            let strokeColor = glyph.isUp ? upStroke : downStroke
+        CandleGlyphLayout.forEachDumbbellGlyph(for: rc.candles, mapper: rc.mapper) { glyph in
+            let strokeColor = glyph.isUp ? rc.upStroke : rc.downStroke
             ctx.setStrokeColor(glyph.isUp ? upSpine : downSpine)
             ctx.setLineWidth(1.0)
             ctx.move(to: glyph.spine.start)
@@ -261,8 +238,8 @@ private extension CandleGlyphUIKitRenderer {
                 width: glyph.closeRadius * 2,
                 height: glyph.closeRadius * 2
             )
-            if glyph.isUp && fillDiffersUp {
-                ctx.setFillColor(upFill)
+            if glyph.isUp && rc.fillDiffersUp {
+                ctx.setFillColor(rc.upFill)
                 ctx.fillEllipse(in: closeRect)
                 ctx.setStrokeColor(strokeColor)
                 ctx.setLineWidth(1.4)
@@ -283,23 +260,16 @@ private extension CandleGlyphUIKitRenderer {
         }
     }
 
-    private static func drawEllipseBubbles(
-        ctx: CGContext,
-        mapper: CoordinateMapper,
-        candles: ArraySlice<KLineCandle>,
-        palette: UIChartPalette
-    ) {
-        let upStroke = palette.candleUpStroke.cgColor
-        let upFill = palette.candleUpFill.cgColor
-        let upAlphaFill = palette.candleUpStroke.withAlphaComponent(UIChartPalette.candleEllipseFillAlpha).cgColor
-        let downAlphaFill = palette.candleDownStroke.withAlphaComponent(UIChartPalette.candleEllipseFillAlpha).cgColor
-        let fillDiffersUp = palette.candleUpFill != palette.candleUpStroke
+    private static func drawEllipseBubbles(_ rc: RenderContext) {
+        let ctx = rc.ctx
+        let upAlphaFill = rc.palette.candleUpStroke.withAlphaComponent(UIChartPalette.candleEllipseFillAlpha).cgColor
+        let downAlphaFill = rc.palette.candleDownStroke.withAlphaComponent(UIChartPalette.candleEllipseFillAlpha).cgColor
 
-        CandleGlyphLayout.forEachEllipseBubbleGlyph(for: candles, mapper: mapper) { glyph in
-            if glyph.isUp && fillDiffersUp {
-                ctx.setFillColor(upFill)
+        CandleGlyphLayout.forEachEllipseBubbleGlyph(for: rc.candles, mapper: rc.mapper) { glyph in
+            if glyph.isUp && rc.fillDiffersUp {
+                ctx.setFillColor(rc.upFill)
                 ctx.fillEllipse(in: glyph.rect)
-                ctx.setStrokeColor(upStroke)
+                ctx.setStrokeColor(rc.upStroke)
                 ctx.setLineWidth(1.2)
                 ctx.strokeEllipse(in: glyph.rect)
             } else {
@@ -309,27 +279,21 @@ private extension CandleGlyphUIKitRenderer {
         }
     }
 
-    private static func drawSoftCylinders(
-        ctx: CGContext,
-        mapper: CoordinateMapper,
-        candles: ArraySlice<KLineCandle>,
-        palette: UIChartPalette
-    ) {
+    private static func drawSoftCylinders(_ rc: RenderContext) {
+        let ctx = rc.ctx
         let colorSpace = CGColorSpaceCreateDeviceRGB()
         let upGradient = makeCylinderGradient(
-            base: palette.candleUpStroke,
-            highlight: palette.candleUpCylinderHighlight,
+            base: rc.palette.candleUpStroke,
+            highlight: rc.palette.candleUpCylinderHighlight,
             colorSpace: colorSpace
         )
         let downGradient = makeCylinderGradient(
-            base: palette.candleDownStroke,
-            highlight: palette.candleDownCylinderHighlight,
+            base: rc.palette.candleDownStroke,
+            highlight: rc.palette.candleDownCylinderHighlight,
             colorSpace: colorSpace
         )
-        let upFallback = palette.candleUpStroke.cgColor
-        let downFallback = palette.candleDownStroke.cgColor
 
-        CandleGlyphLayout.forEachCylinderGlyph(for: candles, mapper: mapper) { glyph in
+        CandleGlyphLayout.forEachCylinderGlyph(for: rc.candles, mapper: rc.mapper) { glyph in
             let gradient = glyph.isUp ? upGradient : downGradient
             let path = CGPath(
                 roundedRect: glyph.rect,
@@ -348,7 +312,7 @@ private extension CandleGlyphUIKitRenderer {
                     options: []
                 )
             } else {
-                ctx.setFillColor(glyph.isUp ? upFallback : downFallback)
+                ctx.setFillColor(glyph.isUp ? rc.upStroke : rc.downStroke)
                 ctx.fill(glyph.rect)
             }
             ctx.restoreGState()
@@ -365,18 +329,14 @@ private extension CandleGlyphUIKitRenderer {
         return CGGradient(colorsSpace: colorSpace, colors: colors, locations: locations)
     }
 
-    private static func drawStepRibbon(
-        ctx: CGContext,
-        mapper: CoordinateMapper,
-        candles: ArraySlice<KLineCandle>,
-        palette: UIChartPalette
-    ) {
-        let upBlockColor = palette.candleUpStroke.withAlphaComponent(UIChartPalette.candleStepUpBlockAlpha).cgColor
-        let downBlockColor = palette.candleDownStroke.withAlphaComponent(UIChartPalette.candleStepDownBlockAlpha).cgColor
+    private static func drawStepRibbon(_ rc: RenderContext) {
+        let ctx = rc.ctx
+        let upBlockColor = rc.palette.candleUpStroke.withAlphaComponent(UIChartPalette.candleStepUpBlockAlpha).cgColor
+        let downBlockColor = rc.palette.candleDownStroke.withAlphaComponent(UIChartPalette.candleStepDownBlockAlpha).cgColor
         var hasStepPath = false
         let path = CGMutablePath()
 
-        CandleGlyphLayout.forEachStepRibbonItem(for: candles, mapper: mapper) { item in
+        CandleGlyphLayout.forEachStepRibbonItem(for: rc.candles, mapper: rc.mapper) { item in
             ctx.setFillColor(item.block.isUp ? upBlockColor : downBlockColor)
             ctx.fill(item.block.rect)
             if item.startsNewRun {
@@ -389,7 +349,7 @@ private extension CandleGlyphUIKitRenderer {
         }
 
         guard hasStepPath else { return }
-        ctx.setStrokeColor(palette.candleStepLine.cgColor)
+        ctx.setStrokeColor(rc.palette.candleStepLine.cgColor)
         ctx.setLineWidth(1.9)
         ctx.setLineCap(.round)
         ctx.setLineJoin(.round)

@@ -17,8 +17,8 @@ public enum CandleGlyphLayout {
         style: CandleGlyphStyle,
         _ body: (ClassicCandleGlyph) -> Void
     ) {
-        guard hasValidGeometry(candles: candles, mapper: mapper) else { return }
-        let width = safeCandleWidth(mapper: mapper)
+        guard let metrics = validatedMetrics(candles: candles, mapper: mapper) else { return }
+        let width = metrics.width
         let showsWick = style != .bodyOnlyNoWick
         let wantsHollowAll = style == .allHollow
         let wantsHollowUp = style == .hollowUpSolidDown
@@ -67,11 +67,9 @@ public enum CandleGlyphLayout {
         mapper: CoordinateMapper,
         _ body: (OHLCBarGlyph) -> Void
     ) {
-        guard hasValidGeometry(candles: candles, mapper: mapper) else { return }
-        let step = mapper.viewport.geometry.candleStep
-        let width = safeCandleWidth(mapper: mapper)
-        let tickHalf = max(0.5, min(width * 0.5, step * 0.45))
-        let lineWidth = max(1.0, min(1.5, width * 0.28))
+        guard let metrics = validatedMetrics(candles: candles, mapper: mapper) else { return }
+        let tickHalf = max(0.5, min(metrics.width * 0.5, metrics.step * 0.45))
+        let lineWidth = max(1.0, min(1.5, metrics.width * 0.28))
 
         for index in candles.indices {
             guard let m = mapFullCandle(candles[index], index: index, mapper: mapper) else { continue }
@@ -112,10 +110,8 @@ public enum CandleGlyphLayout {
         mapper: CoordinateMapper,
         _ body: (CapsuleGlyph) -> Void
     ) {
-        guard hasValidGeometry(candles: candles, mapper: mapper) else { return }
-        let step = mapper.viewport.geometry.candleStep
-        let width = safeCandleWidth(mapper: mapper)
-        let pillWidth = min(step * 0.92, max(1.0, width * 0.92))
+        guard let metrics = validatedMetrics(candles: candles, mapper: mapper) else { return }
+        let pillWidth = min(metrics.step * 0.92, max(1.0, metrics.width * 0.92))
         let radius = pillWidth * 0.5
 
         for index in candles.indices {
@@ -146,12 +142,10 @@ public enum CandleGlyphLayout {
         mapper: CoordinateMapper,
         _ body: (DumbbellGlyph) -> Void
     ) {
-        guard hasValidGeometry(candles: candles, mapper: mapper) else { return }
-        let step = mapper.viewport.geometry.candleStep
-        let width = safeCandleWidth(mapper: mapper)
-        let closeRadius = min(step * 0.42, max(1.2, min(4.2, width * 0.44)))
-        let openRadius = min(closeRadius * 0.6, max(0.8, min(1.8, width * 0.22)))
-        let stemLineWidth = min(max(1.0, width * 0.25), 1.8)
+        guard let metrics = validatedMetrics(candles: candles, mapper: mapper) else { return }
+        let closeRadius = min(metrics.step * 0.42, max(1.2, min(4.2, metrics.width * 0.44)))
+        let openRadius = min(closeRadius * 0.6, max(0.8, min(1.8, metrics.width * 0.22)))
+        let stemLineWidth = min(max(1.0, metrics.width * 0.25), 1.8)
 
         for index in candles.indices {
             guard let m = mapFullCandle(candles[index], index: index, mapper: mapper) else { continue }
@@ -173,15 +167,13 @@ public enum CandleGlyphLayout {
         mapper: CoordinateMapper,
         _ body: (EllipseBubbleGlyph) -> Void
     ) {
-        guard hasValidGeometry(candles: candles, mapper: mapper) else { return }
-        let step = mapper.viewport.geometry.candleStep
-        let width = safeCandleWidth(mapper: mapper)
+        guard let metrics = validatedMetrics(candles: candles, mapper: mapper) else { return }
         let maxVolume = candles.reduce(Double(0)) { current, c in
             guard c.open.isFinite, c.high.isFinite, c.low.isFinite, c.close.isFinite else { return current }
             return max(current, max(0.0, Double(c.volume)))
         }
-        let maxRx = max(0.5, step * 0.46)
-        let baseRx = min(maxRx, max(0.5, width * 0.52))
+        let maxRx = max(0.5, metrics.step * 0.46)
+        let baseRx = min(maxRx, max(0.5, metrics.width * 0.52))
         let minRx = min(1.0, maxRx * 0.55)
 
         for index in candles.indices {
@@ -202,10 +194,8 @@ public enum CandleGlyphLayout {
         mapper: CoordinateMapper,
         _ body: (CylinderGlyph) -> Void
     ) {
-        guard hasValidGeometry(candles: candles, mapper: mapper) else { return }
-        let step = mapper.viewport.geometry.candleStep
-        let width = safeCandleWidth(mapper: mapper)
-        let columnWidth = min(step * 0.90, max(1.5, width * 0.92))
+        guard let metrics = validatedMetrics(candles: candles, mapper: mapper) else { return }
+        let columnWidth = min(metrics.step * 0.90, max(1.5, metrics.width * 0.92))
 
         for index in candles.indices {
             guard let m = mapBodyCandle(candles[index], index: index, mapper: mapper) else { continue }
@@ -270,6 +260,11 @@ private extension CandleGlyphLayout {
         let yClose: CGFloat
         let isUp: Bool
         let volume: Int64
+    }
+
+    static func validatedMetrics(candles: ArraySlice<KLineCandle>, mapper: CoordinateMapper) -> (step: CGFloat, width: CGFloat)? {
+        guard hasValidGeometry(candles: candles, mapper: mapper) else { return nil }
+        return (mapper.viewport.geometry.candleStep, safeCandleWidth(mapper: mapper))
     }
 
     static func hasValidGeometry(candles: ArraySlice<KLineCandle>, mapper: CoordinateMapper) -> Bool {

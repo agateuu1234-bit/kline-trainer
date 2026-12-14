@@ -24,11 +24,7 @@ final class CandleGlyphStylePersistenceTests: XCTestCase {
         XCTAssertEqual(loaded.candleGlyphStyle, .allSolid)
 
         try db.saveSettings(loaded)
-        let queue = try AppDBFixture.openRaw(at: dbURL)
-        let rowCount: Int = try queue.read { rawDB in
-            try Int.fetchOne(rawDB, sql: "SELECT COUNT(*) FROM settings WHERE key = 'candle_glyph_style'") ?? -1
-        }
-        XCTAssertEqual(rowCount, 0)
+        XCTAssertEqual(try glyphStyleRowCount(), 0)
     }
 
     func test_roundTripAllNonDefaultStylesAndResetToDefaultDeletesKey() throws {
@@ -45,45 +41,63 @@ final class CandleGlyphStylePersistenceTests: XCTestCase {
         }
 
         try db.saveSettings(AppSettings.default)
-        let queue = try AppDBFixture.openRaw(at: dbURL)
-        let rowCount: Int = try queue.read { rawDB in
-            try Int.fetchOne(rawDB, sql: "SELECT COUNT(*) FROM settings WHERE key = 'candle_glyph_style'") ?? -1
-        }
-        XCTAssertEqual(rowCount, 0)
+        XCTAssertEqual(try glyphStyleRowCount(), 0)
         XCTAssertEqual(try db.loadSettings().candleGlyphStyle, .allSolid)
     }
 
     func test_unknownOrCorruptRawValueFallsBackLosslesslyToDefault() throws {
-        let queue = try AppDBFixture.openRaw(at: dbURL)
-        try queue.write { rawDB in
-            try rawDB.execute(
-                sql: "INSERT OR REPLACE INTO settings(key, value) VALUES (?, ?)",
-                arguments: ["candle_glyph_style", "\"future_unknown_glyph_v99\""]
-            )
-            try rawDB.execute(
-                sql: "INSERT OR REPLACE INTO settings(key, value) VALUES (?, ?)",
-                arguments: ["commission_rate", "0.0003"]
-            )
-        }
+        try insertRawSettings([
+            ("candle_glyph_style", "\"future_unknown_glyph_v99\""),
+            ("commission_rate", "0.0003")
+        ])
         let loaded = try db.loadSettings()
         XCTAssertEqual(loaded.commissionRate, 0.0003, accuracy: 1e-9)
         XCTAssertEqual(loaded.candleGlyphStyle, .allSolid)
     }
 
     func test_repairAllToDefaultsClearsCandleGlyphStyleKey() throws {
-        try db.saveSettings(AppSettings(
+        let customSettings = makeNonDefaultSettings(.roundedCapsule, mode: .dark)
+        try db.saveSettings(customSettings)
+        try db.repairAllToDefaults()
+        let remainingRows = try glyphStyleRowCount()
+        let reloaded = try db.loadSettings()
+        XCTAssertEqual(remainingRows, 0)
+        XCTAssertEqual(reloaded.candleGlyphStyle, .allSolid)
+    }
+
+    private func makeNonDefaultSettings(
+        _ style: CandleGlyphStyle,
+        mode: DisplayMode = .system
+    ) -> AppSettings {
+        AppSettings(
             commissionRate: 0.0001,
             minCommissionEnabled: false,
             totalCapital: 1_000_000,
-            displayMode: .dark,
-            candleGlyphStyle: .roundedCapsule
-        ))
-        try db.repairAllToDefaults()
+            displayMode: mode,
+            candleGlyphStyle: style
+        )
+    }
+
+    private func glyphStyleRowCount() throws -> Int {
         let queue = try AppDBFixture.openRaw(at: dbURL)
-        let rowCount: Int = try queue.read { rawDB in
+        return try queue.read { rawDB in
             try Int.fetchOne(rawDB, sql: "SELECT COUNT(*) FROM settings WHERE key = 'candle_glyph_style'") ?? -1
         }
-        XCTAssertEqual(rowCount, 0)
-        XCTAssertEqual(try db.loadSettings().candleGlyphStyle, .allSolid)
+    }
+
+    private func insertRawSettings(_ rows: [(String, String)]) throws {
+        let queue = try AppDBFixture.openRaw(at: dbURL)
+        try queue.write { rawDB in
+            try writeRawRows(rows, into: rawDB)
+        }
+    }
+
+    private func writeRawRows(_ rows: [(String, String)], into rawDB: Database) throws {
+        for (key, value) in rows {
+            try rawDB.execute(
+                sql: "INSERT OR REPLACE INTO settings(key, value) VALUES (?, ?)",
+                arguments: [key, value]
+            )
+        }
     }
 }

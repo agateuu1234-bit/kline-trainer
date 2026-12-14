@@ -229,19 +229,28 @@ private struct HostCandleGlyphPreviewCanvas: View {
         let downSpine = swiftUIColor(palette.candleDown, alphaScale: CandleGlyphAlpha.dumbbellSpine)
         CandleGlyphLayout.forEachDumbbellGlyph(for: candles, mapper: mapper) { glyph in
             let color = glyph.isUp ? up : down
-            context.stroke(
-                linePath(from: glyph.spine.start, to: glyph.spine.end),
-                with: .color(glyph.isUp ? upSpine : downSpine),
-                lineWidth: 1.0
-            )
-            context.stroke(
-                linePath(from: glyph.stem.start, to: glyph.stem.end),
-                with: .color(color),
-                lineWidth: glyph.stemLineWidth
-            )
-            context.fill(Path(ellipseIn: circleRect(center: glyph.closeCenter, radius: glyph.closeRadius)), with: .color(color))
-            context.fill(Path(ellipseIn: circleRect(center: glyph.openCenter, radius: glyph.openRadius)), with: .color(color))
+            let spineColor = glyph.isUp ? upSpine : downSpine
+            drawDumbbell(glyph, in: &context, color: color, spineColor: spineColor)
         }
+    }
+
+    private func drawDumbbell(
+        _ glyph: DumbbellGlyph,
+        in context: inout GraphicsContext,
+        color: Color,
+        spineColor: Color
+    ) {
+        let spinePath = linePath(from: glyph.spine.start, to: glyph.spine.end)
+        let stemPath = linePath(from: glyph.stem.start, to: glyph.stem.end)
+        context.stroke(spinePath, with: .color(spineColor), lineWidth: 1.0)
+        context.stroke(stemPath, with: .color(color), lineWidth: glyph.stemLineWidth)
+        let closeRect = circleRect(center: glyph.closeCenter, radius: glyph.closeRadius)
+        let openRect = circleRect(center: glyph.openCenter, radius: glyph.openRadius)
+        let fillColor = GraphicsContext.Shading.color(color)
+        let closePath = Path(ellipseIn: closeRect)
+        let openPath = Path(ellipseIn: openRect)
+        context.fill(closePath, with: fillColor)
+        context.fill(openPath, with: fillColor)
     }
 
     private func drawEllipses(

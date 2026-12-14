@@ -70,12 +70,16 @@ public enum HeikinAshiTransform {
         return aligned[lower..<upper]
     }
 
+    private static func areAllFinite(_ o: Double, _ h: Double, _ l: Double, _ c: Double) -> Bool {
+        o.isFinite && h.isFinite && l.isFinite && c.isFinite
+    }
+
     fileprivate static func transformCandle(
         _ c: KLineCandle,
         prevOpen: Double?,
         prevClose: Double?
     ) -> KLineCandle? {
-        guard c.open.isFinite, c.high.isFinite, c.low.isFinite, c.close.isFinite else {
+        guard areAllFinite(c.open, c.high, c.low, c.close) else {
             return nil
         }
         // 先缩放再相加，防止接近 Double.greatestFiniteMagnitude 时中间和溢出成 .infinity
@@ -88,7 +92,7 @@ public enum HeikinAshiTransform {
         }
         let haHigh = max(c.high, max(haOpen, haClose))
         let haLow = min(c.low, min(haOpen, haClose))
-        guard haOpen.isFinite, haHigh.isFinite, haLow.isFinite, haClose.isFinite else {
+        guard areAllFinite(haOpen, haHigh, haLow, haClose) else {
             return nil
         }
         return KLineCandle(
