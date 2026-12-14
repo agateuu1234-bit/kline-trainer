@@ -202,7 +202,8 @@ class _PgMockAppleHttpsServer:
                         status, body = outer.revoke_handler(form)
                         if status in (200, 202, 204):
                             self.send_response(status)
-                            self.send_header("Content-Length", "0")
+                            if status != 204:
+                                self.send_header("Content-Length", "0")
                             self.end_headers()
                             return
                         self._send_json(status, body)

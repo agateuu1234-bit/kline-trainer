@@ -50,7 +50,7 @@ _MAX_HEADER_COUNT = 100
 _MAX_HEADER_TOTAL_BYTES = 64 * 1024
 _MAX_INTERIM_RESPONSES = 4
 _HTTP_HEADER_NAME_RE = re.compile(rb"\A[!#$%&'*+\-.^_`|~0-9A-Za-z]+\Z")
-_HTTP_STATUS_LINE_RE = re.compile(r"\AHTTP/1\.([01]) ([0-9]{3})(?: ([^\r\n]*))?\Z")
+_HTTP_STATUS_LINE_RE = re.compile(r"\AHTTP/1\.([01]) ([0-9]{3}) ([^\r\n]*)\Z")
 _HTTP_HEXDIG_BYTES = frozenset(b"0123456789abcdefABCDEF")
 _HTTP_TCHAR_BYTES = frozenset(
     b"!#$%&'*+-.^_`|~0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
@@ -918,15 +918,13 @@ def _read_http_response_strict(
     if status in (204, 304):
         if "transfer-encoding" in headers:
             raise AppleTransportError(f"Invalid Transfer-Encoding on HTTP {status}")
+        if status == 204 and "content-length" in headers:
+            raise AppleTransportError("Invalid Content-Length header on HTTP 204")
         if "content-length" in headers:
             try:
-                content_len = _parse_strict_nonneg_int(headers["content-length"])
+                _parse_strict_nonneg_int(headers["content-length"])
             except ValueError as exc:
                 raise AppleTransportError("Invalid Content-Length header") from exc
-            if status == 204 and content_len != 0:
-                raise AppleTransportError(
-                    f"Invalid non-zero Content-Length {content_len} on HTTP 204"
-                )
         return HttpResponse(status=status, headers=headers, body=b"")
 
     if "transfer-encoding" in headers:

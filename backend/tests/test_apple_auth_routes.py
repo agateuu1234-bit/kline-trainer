@@ -163,7 +163,6 @@ class _MockAppleHttpsServer:
                         status, body = outer.revoke_handler(form)
                         if status == 204:
                             self.send_response(204)
-                            self.send_header("Content-Length", "0")
                             self.end_headers()
                             return
                         self._send_json(status, body)

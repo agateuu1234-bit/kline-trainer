@@ -1391,6 +1391,16 @@ def _run_raw_tls_outbox_sequence(
             True,
             id="chunked_trailer_content_length",
         ),
+        pytest.param(
+            b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            True,
+            id="invalid_204_with_zero_content_length",
+        ),
+        pytest.param(
+            b"HTTP/1.1 200\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            True,
+            id="status_line_missing_reason_separator",
+        ),
     ],
 )
 def test_truncated_and_invalid_framing_responses_stay_pending_retry_with_ciphertext(
@@ -1444,6 +1454,7 @@ def test_valid_204_and_complete_chunked_200_with_trailer_confirm_succeeded(
                 True,
             ),
             lambda _p: (b"HTTP/1.0 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", True),
+            lambda _p: (b"HTTP/1.1 200 \r\nContent-Length: 0\r\nConnection: close\r\n\r\n", True),
         ],
         tokens=[
             "rt-valid-204",
@@ -1451,6 +1462,7 @@ def test_valid_204_and_complete_chunked_200_with_trailer_confirm_succeeded(
             "rt-100-then-204",
             "rt-103-then-chunk-ext-200",
             "rt-valid-http10-200",
+            "rt-valid-empty-reason-200",
         ],
     )
     by_client = {rows[r.outbox_id].apple_client_id: (r, rows[r.outbox_id]) for r in results}
@@ -1469,6 +1481,9 @@ def test_valid_204_and_complete_chunked_200_with_trailer_confirm_succeeded(
     assert by_client["com.kline.app.4"][0].final_status == "succeeded"
     assert by_client["com.kline.app.4"][1].last_http_status == 200
     assert by_client["com.kline.app.4"][1].token_ciphertext is None
+    assert by_client["com.kline.app.5"][0].final_status == "succeeded"
+    assert by_client["com.kline.app.5"][1].last_http_status == 200
+    assert by_client["com.kline.app.5"][1].token_ciphertext is None
 
 
 def test_redirect_boundary_and_unhandled_3xx_dead_letter_without_stopping_worker(
