@@ -7,7 +7,7 @@
 - **Base Commit (`origin/main`)**: `4ca6040aacaaa7c1f7eecfed39a51b3057db5749` (includes PR #288 `WP-B1` @ `a145a51e`, `CONTRACT_VERSION = "1.21"`, `0008_auth_core`)
 - **Workflow Level**: `W3 — Full` (`workflow-routing` V1.1.1)
 - **Review Tier**: `L3 — Flagship` (`review-routing` V1.8.2; 3 soft / 6 hard rounds per gate)
-- **Current Stage**: `pre_pr_review`
+- **Current Stage**: `blocked_review_budget_exhausted`
 - **Authoritative Spec**: `docs/superpowers/specs/2026-12-14-wp-b2-apple-auth-and-outbox-design.md` (`PASS`, Round 5)
 - **Authoritative Plan**: `docs/superpowers/plans/2026-12-14-wp-b2-apple-auth-and-outbox.md` (`PASS`, Round 4)
 - **AGC Snapshot (local untracked, NEVER commit)**: `.agc/tasks/wp-b2-apple-auth-and-outbox.json`
@@ -108,7 +108,13 @@
     2. `[Major]` `backend/app/apple_auth.py` — Stripped leading zeros and enforced digit-length caps prior to `int()` in `_parse_retry_after` (`len(normalized) > 10 -> _MAX_RETRY_AFTER_SECONDS`) and `_parse_strict_nonneg_int` (`len(normalized) > 18 -> ValueError`) + hex chunk length cap in `_read_chunked_body_strict`, eliminating Python 3.11's 4,300-digit `ValueError` DoS (`test_parse_retry_after_oversized_digits_and_nbsp_safe`, `test_oversized_retry_after_and_whitespace_location_preserve_batch_siblings`).
     3. `[Major]` `.github/workflows/schema-smoke.yml`, `backend/tests/test_qmt_pilot_db.py` — Added `with: fetch-depth: 0` to `auth-core-pg-integration` `actions/checkout` so `apple_auth_pg_integration.py` `test_pg_11` (`git show a145a51e:backend/sql/schema.sql`) runs against full history in GitHub Actions, guarded by `test_schema_smoke_wires_0008_0009_and_auth_core_pg_integration`.
     4. `[Minor]` `backend/app/apple_auth.py` — Replaced generic `.strip()` on header values and `Retry-After` with ASCII HTTP OWS `.strip(" \t")`, and rejected non-printable/whitespace characters (`0x21 <= ord(ch) <= 0x7E`) in redirect `Location` before `urljoin` -> `AppleTransportRedirectError` (`unsafe_redirect` -> `dead_letter`, preserving sibling delivery in `test_oversized_retry_after_and_whitespace_location_preserve_batch_siblings`).
-  - Round 6: `PENDING`
+  - Round 6 (at `1459a8a0`): `CHANGES_REQUIRED` — All 4 Round 5 findings verified **Closed** (`Incomplete headers/trailers`, `Oversized Retry-After & numeric framing`, `CI fetch-depth: 0`, `ASCII OWS & Location whitespace`); raised 3 new `Major` findings + scope audit evidence note:
+    1. `[Major]` `backend/app/apple_auth.py:858` — Rejects valid `1xx` informational responses (`100 Continue`) instead of consuming bounded `1xx` header blocks (rejecting `101 Switching Protocols`) before classifying the final response.
+    2. `[Major]` `backend/app/apple_auth.py:994` — Discards chunk extensions after `;` on chunk-size lines without RFC 9110 `chunk-ext` syntax validation (so malformed chunked `200` could scrub outbox ciphertext).
+    3. `[Major]` `backend/app/apple_auth.py:721`, `backend/app/apple_auth.py:1314` — Upstream JSON decoding catches `JSONDecodeError` / decode failures without catching `ValueError` (Python 3.11 4,300-digit integer limit) or `RecursionError` (deeply nested JSON), which can escape as `500` instead of `503` (`AppleUpstreamUnavailableError`).
+    - Also requested commit-bound diff listing from coordinator for independent 57-file scope verification (`glob`/`grep`/`read` only).
+- Runtime observed (Round 6): `openai-codex/gpt-6.2-sol` (`TOOLS: ['glob', 'grep', 'read']`, `STDERR: ''`, `ERRORS: []`, temporary raw JSONL/stderr/prompt/overlay captures deleted).
+- Status: `BLOCKED` (`6 / 6 / 6` automatic Pre-PR round budget exhausted per `review-routing` §4; Round 7 MUST NOT run without explicit user extension authorization).
 
 ## 5. Verification Evidence Log
 - `cryptography==51.0.1` wheel preflight (`2026-12-14`): installed in `.venv` (`Python 3.11.15`) and verified in `python:3.11.14-slim@sha256:c8271b1f627d0068857dce5b53e14a9558603b527e46f1f901722f935b786a39` (`--no-cache-dir --only-binary=:all:`) with `PyJWT==2.10.1` (`RS256` JWKS + `ES256` signing + `HKDF` + `AESGCM`).
