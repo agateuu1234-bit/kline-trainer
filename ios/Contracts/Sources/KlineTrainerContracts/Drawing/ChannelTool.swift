@@ -154,13 +154,24 @@ public struct ChannelTool: DrawingTool {
         scheme: AppColorScheme,
         isSelected: Bool
     ) {
+        render(ctx: ctx, mapper: mapper, drawing: drawing, scheme: scheme, skin: .default, isSelected: isSelected)
+    }
+
+    public func render(
+        ctx: CGContext,
+        mapper: CoordinateMapper,
+        drawing: DrawingObject,
+        scheme: AppColorScheme,
+        skin: AppChartSkin,
+        isSelected: Bool
+    ) {
         _ = isSelected
         guard let geom = Self.visibleGeometry(for: drawing, mapper: mapper) else { return }
         ctx.saveGState()
         defer { ctx.restoreGState() }
         ctx.clip(to: mapper.viewport.mainChartFrame)
 
-        let rgba = DrawingColorResolver.resolve(drawing.colorToken, scheme: scheme)
+        let rgba = DrawingColorResolver.resolve(drawing.colorToken, scheme: scheme, skin: skin)
         if geom.fillPolygon.count >= 3 {
             ctx.setFillColor(CGColor(
                 srgbRed: CGFloat(rgba.red),

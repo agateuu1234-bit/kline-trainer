@@ -19,9 +19,14 @@ public struct ReviewControlButton: Equatable, Sendable {
 public struct ReviewControlBarContent: Equatable, Sendable {
     public let buttons: [ReviewControlButton]
     public let priceLabel: String
-    public init(showsJumpToEnd: Bool, price: Double) {
-        var b = [ReviewControlButton(action: .step, title: "下一根")]
-        if showsJumpToEnd { b.append(ReviewControlButton(action: .jumpToEnd, title: "快进到结尾")) }
+    public init(showsJumpToEnd: Bool, price: Double,
+                chartSkin: AppChartSkin = .default,
+                copySanitizationMode: CopySanitizationMode = .default) {
+        let sanitizer = DisplayTextSanitizer(skin: chartSkin, mode: copySanitizationMode)
+        var b = [ReviewControlButton(action: .step, title: sanitizer.reviewStepButtonTitle)]
+        if showsJumpToEnd {
+            b.append(ReviewControlButton(action: .jumpToEnd, title: sanitizer.reviewJumpToEndButtonTitle))
+        }
         self.buttons = b
         // 复刻 TradeActionBarContent.init(price:) 的 formatter（sibling-decoupled，项目惯例=复制不共享）。
         let f = NumberFormatter()
@@ -32,7 +37,7 @@ public struct ReviewControlBarContent: Equatable, Sendable {
         f.minimumFractionDigits = 2
         f.maximumFractionDigits = 2
         let body = f.string(from: NSNumber(value: price)) ?? String(format: "%.2f", price)
-        self.priceLabel = "下单价 ¥ \(body)"
+        self.priceLabel = sanitizer.orderPriceLabel(body)
     }
 }
 
@@ -55,10 +60,14 @@ public struct ReviewControlBar: View {
     private let horizontalSafeLeading: CGFloat
     private let horizontalSafeTrailing: CGFloat
     private let bottomSafeInset: CGFloat
+    private let chartSkin: AppChartSkin
     private let onAction: (ReviewControlAction) -> Void
+    @Environment(\.colorScheme) private var colorScheme
 
     public init(showsJumpToEnd: Bool, price: Double, upperPeriod: Period, lowerPeriod: Period,
                 activePanel: Binding<PanelId>, paneMode: PaneDisplayMode = .dual,
+                chartSkin: AppChartSkin = .default,
+                copySanitizationMode: CopySanitizationMode = .default,
                 isCompactLandscape: Bool = false,
                 isSpaciousWidth: Bool = false,
                 landscapeHandedness: LandscapeHandedness = .rightHanded,
@@ -67,11 +76,17 @@ public struct ReviewControlBar: View {
                 horizontalSafeTrailing: CGFloat = 0,
                 bottomSafeInset: CGFloat = 0,
                 onAction: @escaping (ReviewControlAction) -> Void) {
-        self.content = ReviewControlBarContent(showsJumpToEnd: showsJumpToEnd, price: price)
+        self.content = ReviewControlBarContent(
+            showsJumpToEnd: showsJumpToEnd,
+            price: price,
+            chartSkin: chartSkin,
+            copySanitizationMode: copySanitizationMode
+        )
         self.upperPeriod = upperPeriod
         self.lowerPeriod = lowerPeriod
         self._activePanel = activePanel
         self.paneMode = paneMode
+        self.chartSkin = chartSkin
         self.isCompactLandscape = isCompactLandscape
         self.isSpaciousWidth = isSpaciousWidth
         self.landscapeHandedness = landscapeHandedness
@@ -80,6 +95,13 @@ public struct ReviewControlBar: View {
         self.horizontalSafeTrailing = horizontalSafeTrailing
         self.bottomSafeInset = bottomSafeInset
         self.onAction = onAction
+    }
+
+    private var panelAccent: Color {
+        guard chartSkin != .normal else { return .red }
+        let baseScheme: AppColorScheme = colorScheme == .dark ? .dark : .light
+        return AppPalette.palette(for: chartSkin.effectiveColorScheme(for: baseScheme), skin: chartSkin)
+            .skinTokens.chrome.activePanelAccent.swiftUIColor
     }
 
     public var body: some View {
@@ -203,11 +225,11 @@ public struct ReviewControlBar: View {
             let label = (visiblePanel == .upper ? upperPeriod : lowerPeriod).shortLabel
             Text(label)
                 .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(.red)
+                .foregroundStyle(panelAccent)
                 .padding(.horizontal, 12)
                 .frame(height: 28)
-                .background(Color.red.opacity(0.12), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(Color.red.opacity(0.45), lineWidth: 1))
+                .background(panelAccent.opacity(0.12), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(panelAccent.opacity(0.45), lineWidth: 1))
                 .accessibilityLabel("步进周期 \(label)")
         }
     }

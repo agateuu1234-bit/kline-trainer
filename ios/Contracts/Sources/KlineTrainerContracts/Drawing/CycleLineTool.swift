@@ -267,18 +267,28 @@ public struct CycleLineTool: DrawingTool {
                        drawing: DrawingObject,
                        scheme: AppColorScheme,
                        isSelected: Bool) {
-        render(ctx: ctx, mapper: mapper, drawing: drawing, scheme: scheme, isSelected: isSelected, preview: nil)
+        render(ctx: ctx, mapper: mapper, drawing: drawing, scheme: scheme, skin: .default, isSelected: isSelected, preview: nil)
     }
 
     public func render(ctx: CGContext,
                        mapper: CoordinateMapper,
                        drawing: DrawingObject,
                        scheme: AppColorScheme,
+                       skin: AppChartSkin,
+                       isSelected: Bool) {
+        render(ctx: ctx, mapper: mapper, drawing: drawing, scheme: scheme, skin: skin, isSelected: isSelected, preview: nil)
+    }
+
+    public func render(ctx: CGContext,
+                       mapper: CoordinateMapper,
+                       drawing: DrawingObject,
+                       scheme: AppColorScheme,
+                       skin: AppChartSkin = .default,
                        isSelected: Bool,
                        preview: NodelessDragPreview?) {
         guard let geom = Self.visibleGeometry(drawing: drawing, mapper: mapper, preview: preview) else { return }
         let frame = mapper.viewport.mainChartFrame
-        let rgba = DrawingColorResolver.resolve(drawing.colorToken, scheme: scheme)
+        let rgba = DrawingColorResolver.resolve(drawing.colorToken, scheme: scheme, skin: skin)
         let strokeColor = CGColor(
             srgbRed: CGFloat(rgba.red),
             green: CGFloat(rgba.green),

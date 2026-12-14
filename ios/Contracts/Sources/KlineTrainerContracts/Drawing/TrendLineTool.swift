@@ -100,10 +100,21 @@ public struct TrendLineTool: DrawingTool {
         scheme: AppColorScheme,
         isSelected: Bool
     ) {
+        render(ctx: ctx, mapper: mapper, drawing: drawing, scheme: scheme, skin: .default, isSelected: isSelected)
+    }
+
+    public func render(
+        ctx: CGContext,
+        mapper: CoordinateMapper,
+        drawing: DrawingObject,
+        scheme: AppColorScheme,
+        skin: AppChartSkin,
+        isSelected: Bool
+    ) {
         _ = isSelected
         guard let seg = Self.visibleSegment(for: drawing, mapper: mapper) else { return }
         ctx.saveGState()
-        let rgba = DrawingColorResolver.resolve(drawing.colorToken, scheme: scheme)
+        let rgba = DrawingColorResolver.resolve(drawing.colorToken, scheme: scheme, skin: skin)
         ctx.setStrokeColor(CGColor(
             srgbRed: CGFloat(rgba.red),
             green: CGFloat(rgba.green),

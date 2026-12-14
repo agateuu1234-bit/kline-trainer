@@ -87,7 +87,9 @@ enum CandleGlyphUIKitRenderer {
                 glyph: glyph,
                 strokeColor: strokeColor,
                 fillColor: fillColor,
-                fillDiffersFromStroke: fillDiffers
+                hollowDownFill: rc.palette.candleHollowDownFill.cgColor,
+                fillDiffersFromStroke: fillDiffers,
+                usesMonochrome: rc.palette.usesMonochromeDistinction
             )
         }
     }
@@ -97,19 +99,48 @@ enum CandleGlyphUIKitRenderer {
         glyph: ClassicCandleGlyph,
         strokeColor: CGColor,
         fillColor: CGColor,
-        fillDiffersFromStroke: Bool
+        hollowDownFill: CGColor,
+        fillDiffersFromStroke: Bool,
+        usesMonochrome: Bool
     ) {
+        let insetRect = glyph.bodyRect.insetBy(dx: 0.5, dy: 0.5)
+        let hasInsetArea = insetRect.width > 0 && insetRect.height > 0
         if glyph.isHollow {
-            let insetRect = glyph.bodyRect.insetBy(dx: 0.5, dy: 0.5)
-            guard insetRect.width > 0, insetRect.height > 0 else {
+            guard hasInsetArea else {
                 ctx.setFillColor(strokeColor)
                 ctx.fill(glyph.bodyRect)
+                return
+            }
+            if usesMonochrome && !glyph.isUp {
+                ctx.setFillColor(hollowDownFill)
+                ctx.fill(glyph.bodyRect)
+                ctx.saveGState()
+                ctx.setStrokeColor(strokeColor)
+                ctx.setLineWidth(1.0)
+                ctx.setLineDash(phase: 0, lengths: [3, 2])
+                ctx.stroke(insetRect)
+                ctx.restoreGState()
                 return
             }
             if fillDiffersFromStroke {
                 ctx.setFillColor(fillColor)
                 ctx.fill(glyph.bodyRect)
             }
+            ctx.setStrokeColor(strokeColor)
+            ctx.setLineWidth(1.0)
+            ctx.stroke(insetRect)
+            ctx.setLineWidth(MainChartLayout.wickLineWidthPt)
+            return
+        }
+
+        if fillDiffersFromStroke {
+            guard hasInsetArea else {
+                ctx.setFillColor(strokeColor)
+                ctx.fill(glyph.bodyRect)
+                return
+            }
+            ctx.setFillColor(fillColor)
+            ctx.fill(glyph.bodyRect)
             ctx.setStrokeColor(strokeColor)
             ctx.setLineWidth(1.0)
             ctx.stroke(insetRect)
@@ -122,10 +153,14 @@ enum CandleGlyphUIKitRenderer {
 
     private static func drawOHLCBars(_ rc: RenderContext) {
         let ctx = rc.ctx
+        let monochrome = rc.palette.usesMonochromeDistinction
         ctx.setLineCap(.round)
         CandleGlyphLayout.forEachOHLCBarGlyph(for: rc.candles, mapper: rc.mapper) { glyph in
             ctx.setStrokeColor(glyph.isUp ? rc.upStroke : rc.downStroke)
             ctx.setLineWidth(glyph.lineWidth)
+            if monochrome {
+                ctx.setLineDash(phase: 0, lengths: glyph.isUp ? [] : [3, 2])
+            }
             ctx.move(to: glyph.spine.start)
             ctx.addLine(to: glyph.spine.end)
             ctx.move(to: glyph.openTick.start)
@@ -295,15 +330,26 @@ private extension CandleGlyphUIKitRenderer {
             highlight: rc.palette.candleDownCylinderHighlight,
             colorSpace: colorSpace
         )
+        let monochrome = rc.palette.usesMonochromeDistinction
 
         CandleGlyphLayout.forEachCylinderGlyph(for: rc.candles, mapper: rc.mapper) { glyph in
-            let gradient = glyph.isUp ? upGradient : downGradient
             let path = CGPath(
                 roundedRect: glyph.rect,
                 cornerWidth: glyph.cornerRadius,
                 cornerHeight: glyph.cornerRadius,
                 transform: nil
             )
+            if monochrome && glyph.isUp {
+                ctx.setFillColor(rc.upFill)
+                ctx.addPath(path)
+                ctx.fillPath()
+                ctx.setStrokeColor(rc.upStroke)
+                ctx.setLineWidth(1.2)
+                ctx.addPath(path)
+                ctx.strokePath()
+                return
+            }
+            let gradient = glyph.isUp ? upGradient : downGradient
             ctx.saveGState()
             ctx.addPath(path)
             ctx.clip()
@@ -336,6 +382,11 @@ private extension CandleGlyphUIKitRenderer {
         let ctx = rc.ctx
         let upBlockColor = rc.palette.candleUpStroke.withAlphaComponent(UIChartPalette.candleStepUpBlockAlpha).cgColor
         let downBlockColor = rc.palette.candleDownStroke.withAlphaComponent(UIChartPalette.candleStepDownBlockAlpha).cgColor
+        let monochrome = rc.palette.usesMonochromeDistinction
+        if monochrome {
+            drawMonochromeStepRibbon(rc)
+            return
+        }
         var hasStepPath = false
         let path = CGMutablePath()
 
@@ -358,6 +409,32 @@ private extension CandleGlyphUIKitRenderer {
         ctx.setLineJoin(.round)
         ctx.addPath(path)
         ctx.strokePath()
+    }
+
+    private static func drawMonochromeStepRibbon(_ rc: RenderContext) {
+        let ctx = rc.ctx
+        let downWash = rc.palette.candleDownFill.withAlphaComponent(UIChartPalette.candleStepDownBlockAlpha).cgColor
+        ctx.setLineCap(.round)
+        ctx.setLineJoin(.round)
+        CandleGlyphLayout.forEachStepRibbonItem(for: rc.candles, mapper: rc.mapper) { item in
+            if item.block.isUp {
+                ctx.setFillColor(rc.upFill)
+                ctx.fill(item.block.rect)
+                ctx.setStrokeColor(rc.upStroke)
+                ctx.setLineWidth(0.9)
+                ctx.setLineDash(phase: 0, lengths: [])
+                ctx.stroke(item.block.rect.insetBy(dx: 0.4, dy: 0.4))
+            } else {
+                ctx.setFillColor(downWash)
+                ctx.fill(item.block.rect)
+            }
+            ctx.setStrokeColor(item.block.isUp ? rc.upStroke : rc.downStroke)
+            ctx.setLineWidth(1.9)
+            ctx.setLineDash(phase: 0, lengths: item.block.isUp ? [] : [3, 2])
+            ctx.move(to: item.stepStart)
+            ctx.addLine(to: item.stepEnd)
+            ctx.strokePath()
+        }
     }
 }
 #endif

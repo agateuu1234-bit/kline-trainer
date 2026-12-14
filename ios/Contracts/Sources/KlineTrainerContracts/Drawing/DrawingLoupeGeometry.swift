@@ -29,6 +29,7 @@ public struct DrawingLoupeState: Equatable, Sendable {
     public let topSafeInset: CGFloat
     public let candleGlyphStyle: CandleGlyphStyle
     public let visualCandles: ArraySlice<KLineCandle>?
+    public let chartSkin: AppChartSkin
 
     public init(
         sourcePanel: PanelId,
@@ -54,7 +55,8 @@ public struct DrawingLoupeState: Equatable, Sendable {
         focalPointInPanel: CGPoint? = nil,
         topSafeInset: CGFloat = 24,
         candleGlyphStyle: CandleGlyphStyle = .default,
-        visualCandles: ArraySlice<KLineCandle>? = nil
+        visualCandles: ArraySlice<KLineCandle>? = nil,
+        chartSkin: AppChartSkin = .default
     ) {
         self.sourcePanel = sourcePanel
         self.scheme = scheme
@@ -80,6 +82,7 @@ public struct DrawingLoupeState: Equatable, Sendable {
         self.topSafeInset = topSafeInset
         self.candleGlyphStyle = candleGlyphStyle
         self.visualCandles = visualCandles
+        self.chartSkin = chartSkin
     }
 }
 
@@ -334,7 +337,8 @@ public enum DrawingLoupeLayout {
         ghostDrawingIDs: Set<DrawingID> = [],
         topSafeInset: CGFloat = 24,
         candleGlyphStyle: CandleGlyphStyle = .default,
-        visualCandles: ArraySlice<KLineCandle>? = nil
+        visualCandles: ArraySlice<KLineCandle>? = nil,
+        chartSkin: AppChartSkin = .default
     ) -> DrawingLoupeState? {
         guard let focus = resolved.loupeFocus else { return nil }
         let previewDrawing = applyPayload(resolved.payload, anchorIndex: anchorIndex, to: draggingDrawing)
@@ -369,7 +373,8 @@ public enum DrawingLoupeLayout {
             focalPointInPanel: focalPoint,
             topSafeInset: topSafeInset,
             candleGlyphStyle: candleGlyphStyle,
-            visualCandles: visualCandles
+            visualCandles: visualCandles,
+            chartSkin: chartSkin
         )
     }
 
@@ -391,7 +396,8 @@ public enum DrawingLoupeLayout {
         ghostDrawingIDs: Set<DrawingID> = [],
         topSafeInset: CGFloat = 24,
         candleGlyphStyle: CandleGlyphStyle = .default,
-        visualCandles: ArraySlice<KLineCandle>? = nil
+        visualCandles: ArraySlice<KLineCandle>? = nil,
+        chartSkin: AppChartSkin = .default
     ) -> DrawingLoupeState? {
         guard let focus = resolved.loupeFocus,
               basePendingAnchors.indices.contains(anchorIndex) else { return nil }
@@ -428,7 +434,8 @@ public enum DrawingLoupeLayout {
             focalPointInPanel: focalPoint,
             topSafeInset: topSafeInset,
             candleGlyphStyle: candleGlyphStyle,
-            visualCandles: visualCandles
+            visualCandles: visualCandles,
+            chartSkin: chartSkin
         )
     }
 
@@ -439,7 +446,8 @@ public enum DrawingLoupeLayout {
         sourceViewport: ChartViewport?,
         visibleCandles: ArraySlice<KLineCandle>?,
         displayScale: CGFloat,
-        mainOverlayData: MainChartOverlayData? = nil
+        mainOverlayData: MainChartOverlayData? = nil,
+        chartSkin: AppChartSkin = .default
     ) -> DrawingLoupeState {
         let normalizedMag = DrawingDragSnap.normalizedLoupeMagnification(magnification)
         let safeScale = (displayScale.isFinite && displayScale > 0) ? displayScale : 2.0
@@ -473,7 +481,8 @@ public enum DrawingLoupeLayout {
                     displayScale: safeScale,
                     headerTitle: nil,
                     trailingBadgeText: badge,
-                    mainOverlayData: mainOverlayData
+                    mainOverlayData: mainOverlayData,
+                    chartSkin: chartSkin
                 )
             }
         }
@@ -509,7 +518,8 @@ public enum DrawingLoupeLayout {
             displayScale: safeScale,
             headerTitle: nil,
             trailingBadgeText: badge,
-            mainOverlayData: mainOverlayData
+            mainOverlayData: mainOverlayData,
+            chartSkin: chartSkin
         )
     }
 

@@ -132,6 +132,7 @@ public struct TrainingView: View {
     @State private var drawingSettingsPresented = false
     @State private var showsIndicatorSheet = false
     @State private var showsPeriodSheet = false
+    @State private var showsAppearanceSheet = false
     @State private var isTradeBoxTextFieldFocused = false
 
     public init(lifecycle: TrainingSessionLifecycle,
@@ -295,6 +296,7 @@ public struct TrainingView: View {
         // 这是画线模式唯一的 UI 开/关入口（画图钮/退出钮/复盘浮动钮都走它）。下方 .onChange 保留作纵深。
         tradeStrip = nil
         showsPeriodSheet = false
+        showsAppearanceSheet = false
         pendingDraftPeriodSwitch = nil
         _ = DrawingEditRouter.commitOrCancelTextEdit(engine: engine)
         // 1a-iii 切片2 Task2 Step5a（codex 计划-R9-F3/R10-F1）：每次**进入**画线，面板默认展开
@@ -468,9 +470,48 @@ public struct TrainingView: View {
         .toastOverlay(toast.message)             // §B.1 复用呈现壳（消费 ToastState.message）
     }
 
+    private var activeChartSkin: AppChartSkin {
+        lifecycle.coordinator.settings.settings.chartSkin
+    }
+
+    private var effectiveAppScheme: AppColorScheme {
+        activeChartSkin.effectiveColorScheme(for: colorScheme == .dark ? .dark : .light)
+    }
+
+    private var activePreferredUIStyle: ColorScheme? {
+        guard let fixed = activeChartSkin.fixedColorScheme else { return nil }
+        return fixed == .dark ? .dark : .light
+    }
+
+    private var activeSkinPalette: AppPalette {
+        AppPalette.palette(for: effectiveAppScheme, skin: activeChartSkin)
+    }
+
+    private var sanitizer: DisplayTextSanitizer {
+        DisplayTextSanitizer(skin: activeChartSkin, mode: engine.copySanitizationMode)
+    }
+
     /// body 前半段（拆分见 body 顶部注释）：主内容 VStack + 全部 onAppear/onChange 中继。
     private var trainingContent: some View {
-        attachSecondaryObservers(to: trainingObservedContent)
+        attachSecondaryObservers(to: attachAppearanceObservers(to: trainingObservedContent))
+            .preferredColorScheme(activePreferredUIStyle)
+    }
+
+    private func attachAppearanceObservers<Content: View>(to content: Content) -> some View {
+        content
+            .onChange(of: lifecycle.coordinator.settings.settings.candleGlyphStyle) { _, newStyle in
+                engine.candleGlyphStyle = newStyle
+            }
+            .onChange(of: lifecycle.coordinator.settings.settings.subChartBarStyle) { _, newStyle in
+                engine.subChartBarStyle = newStyle
+            }
+            .onChange(of: lifecycle.coordinator.settings.settings.chartSkin) { _, newSkin in
+                engine.chartSkin = newSkin
+                periodSwipeController.chartSkin = newSkin
+            }
+            .onChange(of: lifecycle.coordinator.settings.settings.copySanitizationMode) { _, newMode in
+                engine.copySanitizationMode = newMode
+            }
     }
 
     private var trainingObservedContent: some View {
@@ -478,6 +519,10 @@ public struct TrainingView: View {
         .onAppear {
             engine.candleGlyphStyle = lifecycle.coordinator.settings.settings.candleGlyphStyle
             engine.subChartBarStyle = lifecycle.coordinator.settings.settings.subChartBarStyle
+            engine.copySanitizationMode = lifecycle.coordinator.settings.settings.copySanitizationMode
+            let initialSkin = lifecycle.coordinator.settings.settings.chartSkin
+            engine.chartSkin = initialSkin
+            periodSwipeController.chartSkin = initialSkin
             periodSwipeController.dualPaneAxis = layoutConfig.dualPaneAxis
             refreshLandscapeIslandEdge()
             maybeAutoEnd()                                                       // M2：resume-at-maxTick
@@ -486,12 +531,6 @@ public struct TrainingView: View {
                 presentToast("复盘存档损坏已清除，可重新复盘保存")
                 lifecycle.coordinator.clearPendingReviewCorruptToast()
             }
-        }
-        .onChange(of: lifecycle.coordinator.settings.settings.candleGlyphStyle) { _, newStyle in
-            engine.candleGlyphStyle = newStyle
-        }
-        .onChange(of: lifecycle.coordinator.settings.settings.subChartBarStyle) { _, newStyle in
-            engine.subChartBarStyle = newStyle
         }
         .onChange(of: layoutConfig.dualPaneAxis) { _, newAxis in
             periodSwipeController.dualPaneAxis = newAxis
@@ -523,6 +562,7 @@ public struct TrainingView: View {
             tradeStrip = nil
             drawingSettingsPresented = false
             showsIndicatorSheet = false
+            showsAppearanceSheet = false
             pendingDraftPeriodSwitch = nil
             // P1b-1a-iii 回归修复：盾的收敛/清空判据统一交给 syncPanelShields()（唯一权威实现，定义处
             // 大注释详述复盘死锁的根因）——tradeStrip 清空仍保持无条件（两个方向都清，见
@@ -646,6 +686,7 @@ public struct TrainingView: View {
         }
         .toolbar(layoutConfig.isCompactLandscape ? .hidden : .automatic, for: .navigationBar)
         .statusBarHidden(layoutConfig.isCompactLandscape)
+        .background((activeChartSkin.usesOpaqueCanvasBackground ? activeSkinPalette.background.swiftUIColor : Color.clear).ignoresSafeArea())
         .background(
             TrainingKeyboardShortcutBridge(
                 context: keyboardShortcutContext,
@@ -664,8 +705,12 @@ public struct TrainingView: View {
             TrainingPeriodQuickSheet(
                 engine: engine,
                 globalConfig: lifecycle.coordinator.settings.settings.periodPaneConfig,
+                chartSkin: activeChartSkin,
                 onFlushAutosave: { lifecycle.autosave(immediate: true) }
             )
+        }
+        .sheet(isPresented: $showsAppearanceSheet) {
+            TrainingAppearanceQuickSheet(settings: lifecycle.coordinator.settings)
         }
     }
 
@@ -740,14 +785,20 @@ public struct TrainingView: View {
                 }
             } else if showsTradeButtons {
                 TradeActionBar(
-                    content: TradeActionBarContent(price: engine.currentPrice),
+                    content: TradeActionBarContent(
+                        price: engine.currentPrice,
+                        chartSkin: activeChartSkin,
+                        copySanitizationMode: engine.copySanitizationMode
+                    ),
                     upperPeriod: engine.upperPanel.period,
                     lowerPeriod: engine.lowerPanel.period,
                     activePanel: activePanelBinding,
                     paneMode: engine.paneMode,
+                    chartSkin: activeChartSkin,
+                    copySanitizationMode: engine.copySanitizationMode,
                     buyEnabled: engine.buyEnabled,
                     sellEnabled: engine.sellEnabled,
-                    holdLabel: engine.position.shares > 0 ? "持有" : "观察",
+                    holdLabel: sanitizer.primaryAdvanceTitle(hasPosition: engine.position.shares > 0),
                     isCompactLandscape: layoutConfig.isCompactLandscape,
                     isSpaciousWidth: layoutConfig.isSpaciousBottomBar,
                     padActionButtonWidth: layoutConfig.padTradeActionButtonWidth,
@@ -776,7 +827,9 @@ public struct TrainingView: View {
                     snapTargets: engine.drawingSession.snapTargets,
                     magnification: engine.drawingSession.loupeMagnification,
                     previewSource: engine.drawingSession.previewSource(for: activePanel),
-                    effectiveScheme: colorScheme == .dark ? .dark : .light,
+                    effectiveScheme: effectiveAppScheme,
+                    chartSkin: activeChartSkin,
+                    copySanitizationMode: engine.copySanitizationMode,
                     onSetContinuousDrawingEnabled: { DrawingEditRouter.setContinuousDrawingEnabled($0, engine: engine) },
                     onSetSnapEnabled: { DrawingEditRouter.setSnapEnabled($0, engine: engine) },
                     onSetSnapTargets: { DrawingEditRouter.setSnapTargets($0, engine: engine) },
@@ -818,6 +871,8 @@ public struct TrainingView: View {
                          lowerPeriod: engine.lowerPanel.period,
                          activePanel: activePanelBinding,
                          paneMode: engine.paneMode,
+                         chartSkin: activeChartSkin,
+                         copySanitizationMode: engine.copySanitizationMode,
                          isCompactLandscape: layoutConfig.isCompactLandscape,
                          isSpaciousWidth: layoutConfig.isSpaciousBottomBar,
                          landscapeHandedness: landscapeHandedness,
@@ -850,12 +905,16 @@ public struct TrainingView: View {
             shares: ledger?.shares ?? engine.position.shares,
             returnRate: ledger?.returnRate ?? engine.returnRate,
             positionTier: ledger?.positionTier ?? engine.currentPositionTier,
-            stockName: rec?.stockName, stockCode: rec?.stockCode)
+            stockName: rec?.stockName, stockCode: rec?.stockCode,
+            chartSkin: activeChartSkin,
+            copySanitizationMode: engine.copySanitizationMode)
         return Group {
             if layoutConfig.isCompactLandscape {
                 TrainingCompactLandscapeTopBar(
                     content: bar,
                     colorScheme: colorScheme,
+                    chartSkin: activeChartSkin,
+                    copySanitizationMode: engine.copySanitizationMode,
                     showsDrawingShell: showsDrawingShell,
                     isDrawingActive: isDrawingActive,
                     showsTradeButtons: showsTradeButtons,
@@ -869,6 +928,7 @@ public struct TrainingView: View {
                     },
                     onOpenPeriodSheet: openPeriodSheet,
                     onOpenIndicatorSheet: openIndicatorSheet,
+                    onOpenAppearanceSheet: openAppearanceSheet,
                     onToggleDrawing: { toggleDrawing() },
                     onEndSession: { handleTopBarEnd(isReview: isReview) }
                 )
@@ -890,6 +950,7 @@ public struct TrainingView: View {
         tradeStrip = nil
         drawingSettingsPresented = false
         showsIndicatorSheet = false
+        showsAppearanceSheet = false
         showsPeriodSheet = true
     }
 
@@ -897,7 +958,16 @@ public struct TrainingView: View {
         tradeStrip = nil
         drawingSettingsPresented = false
         showsPeriodSheet = false
+        showsAppearanceSheet = false
         showsIndicatorSheet = true
+    }
+
+    private func openAppearanceSheet() {
+        tradeStrip = nil
+        drawingSettingsPresented = false
+        showsPeriodSheet = false
+        showsIndicatorSheet = false
+        showsAppearanceSheet = true
     }
 
     private func handleTopBarEnd(isReview: Bool) {
@@ -932,11 +1002,14 @@ public struct TrainingView: View {
                     .layoutPriority(1)
                 Spacer(minLength: 4)
                 if !isDrawingActive {
-                    topBarIconButton(systemName: "clock", label: "本局周期", isPad: isPadTopBar, action: openPeriodSheet)
+                    topBarIconButton(systemName: "clock", label: sanitizer.topBarPeriodAccessibilityLabel, isPad: isPadTopBar, action: openPeriodSheet)
                         .accessibilityIdentifier("trainingPeriodButton")
                     if !isPadTopBar { Spacer().frame(width: 4) }
                     topBarIconButton(systemName: "chart.xyaxis.line", label: "指标", isPad: isPadTopBar, action: openIndicatorSheet)
                         .accessibilityIdentifier("trainingIndicatorButton")
+                    if !isPadTopBar { Spacer().frame(width: 4) }
+                    topBarIconButton(systemName: "paintpalette", label: sanitizer.appearanceButtonAccessibilityLabel, isPad: isPadTopBar, action: openAppearanceSheet)
+                        .accessibilityIdentifier("trainingAppearanceButton")
                     if !isPadTopBar { Spacer().frame(width: showsDrawingShell ? 6 : 12) }
                 }
                 if showsDrawingShell && !isDrawingActive {
@@ -948,13 +1021,13 @@ public struct TrainingView: View {
             // 方案A 横向均匀分布：每格 worst-case 定宽（留够极限值）+ 格间等距 Spacer 把剩余空间均匀摊到间隙；
             // 浮动盈亏不再独吞剩余（定宽 92），自适应屏宽（宽屏间隙等比增大）。Σ定宽320+min间隙 ≤ 375pt 内容宽。
             HStack(alignment: .top, spacing: 0) {
-                metricCell("总资金", bar.totalCapital, width: 80)
+                metricCell(sanitizer.topBarTotalCapitalLabel, bar.totalCapital, width: 80)
                 Spacer(minLength: 4)
-                metricCell("成本/股", bar.holdingCostPerShare, width: 56)
+                metricCell(sanitizer.topBarAverageCostLabel, bar.holdingCostPerShare, width: 56)
                 Spacer(minLength: 4)
-                metricCell("股数", bar.sharesText, width: 64)
+                metricCell(sanitizer.topBarSharesLabel, bar.sharesText, width: 64)
                 Spacer(minLength: 4)
-                metricCell("仓位", bar.positionShort, width: 28)
+                metricCell(sanitizer.topBarPositionLabel, bar.positionShort, width: 28)
                 Spacer(minLength: 4)
                 pnlCell(amount: bar.sessionPnLAmount, percent: bar.sessionPnLPercent, sign: bar.sessionPnLSign)
             }
@@ -985,19 +1058,21 @@ public struct TrainingView: View {
             .layoutPriority(1)
             Spacer(minLength: 8)
             HStack(alignment: .top, spacing: 12) {
-                metricCell("总资金", bar.totalCapital, width: 80)
-                metricCell("成本/股", bar.holdingCostPerShare, width: 60)
-                metricCell("股数", bar.sharesText, width: 64)
-                metricCell("仓位", bar.positionShort, width: 32)
+                metricCell(sanitizer.topBarTotalCapitalLabel, bar.totalCapital, width: 80)
+                metricCell(sanitizer.topBarAverageCostLabel, bar.holdingCostPerShare, width: 60)
+                metricCell(sanitizer.topBarSharesLabel, bar.sharesText, width: 64)
+                metricCell(sanitizer.topBarPositionLabel, bar.positionShort, width: 32)
                 pnlCell(amount: bar.sessionPnLAmount, percent: bar.sessionPnLPercent, sign: bar.sessionPnLSign)
             }
             Spacer(minLength: 8)
             HStack(spacing: 10) {
                 if !isDrawingActive {
-                    topBarIconButton(systemName: "clock", label: "本局周期", isPad: isPadTopBar, action: openPeriodSheet)
+                    topBarIconButton(systemName: "clock", label: sanitizer.topBarPeriodAccessibilityLabel, isPad: isPadTopBar, action: openPeriodSheet)
                         .accessibilityIdentifier("trainingPeriodButton")
                     topBarIconButton(systemName: "chart.xyaxis.line", label: "指标", isPad: isPadTopBar, action: openIndicatorSheet)
                         .accessibilityIdentifier("trainingIndicatorButton")
+                    topBarIconButton(systemName: "paintpalette", label: sanitizer.appearanceButtonAccessibilityLabel, isPad: isPadTopBar, action: openAppearanceSheet)
+                        .accessibilityIdentifier("trainingAppearanceButton")
                 }
                 if showsDrawingShell && !isDrawingActive {
                     topBarIconButton(systemName: "pencil.tip.crop.circle", label: "画图", isPad: isPadTopBar, action: toggleDrawing)
@@ -1041,13 +1116,16 @@ public struct TrainingView: View {
 
     @ViewBuilder
     private func topBarEndOrExitControl(isReview: Bool, isPad: Bool) -> some View {
+        let endTint: Color = activeChartSkin == .normal
+            ? .red
+            : activeSkinPalette.skinTokens.chrome.destructiveActionTint.swiftUIColor
         if showsDrawingShell && isDrawingActive {
             topBarHorizontalAction("退出", tint: nil, accessibility: "退出画线", isPad: isPad, action: { toggleDrawing() })
         } else if showsTradeButtons {
-            topBarHorizontalAction("结束", tint: .red, accessibility: "结束本局", isPad: isPad, action: { confirmingEnd = true })
+            topBarHorizontalAction("结束", tint: endTint, accessibility: sanitizer.topBarEndTrainingAccessibilityLabel, isPad: isPad, action: { confirmingEnd = true })
         } else if isReview {
             // Task 13：复盘「结束」——有净改动才弹保存确认，无改动直接丢弃退出。
-            topBarHorizontalAction("结束", tint: .red, accessibility: "结束复盘", isPad: isPad, action: { handleTopBarEnd(isReview: true) })
+            topBarHorizontalAction("结束", tint: endTint, accessibility: sanitizer.topBarEndReviewAccessibilityLabel, isPad: isPad, action: { handleTopBarEnd(isReview: true) })
         } else {
             Color.clear.frame(width: 36, height: 1)
         }
@@ -1119,12 +1197,12 @@ public struct TrainingView: View {
 
     /// 浮动盈亏格（弹性末格）：标签顶 + 金额一行 / 百分比一行；盈红亏绿平中性（红涨绿跌）。同 metricRowH 固定高。
     private func pnlCell(amount: String, percent: String, sign: Int) -> some View {
-        let palette = UIChartPalette.forScheme(colorScheme == .dark ? .dark : .light)
+        let palette = UIChartPalette.palette(for: effectiveAppScheme, skin: activeChartSkin)
         let color: Color = sign > 0 ? Color(uiColor: palette.profitRed) : (sign < 0 ? Color(uiColor: palette.lossGreen) : .secondary)
         // 方案A：定宽 92 留够 worst-case「+¥12,345,678」（不再 maxWidth:.infinity 吃光剩余）。
         // minimumScaleFactor 0.5 = 任意窄屏安全网（受支持设备 375pt+ 满刻度即放得下、永不触发缩放，codex r4）。
         return VStack(spacing: 1) {
-            Text("本局盈亏").font(.system(size: 9)).foregroundStyle(.secondary)
+            Text(sanitizer.topBarSessionPnLLabel).font(.system(size: 9)).foregroundStyle(.secondary)
             Spacer(minLength: 0)
             Text(amount).font(.system(size: 12).weight(.semibold)).foregroundStyle(color).lineLimit(1).minimumScaleFactor(0.5)
             Text(percent).font(.system(size: 11).weight(.semibold)).foregroundStyle(color).lineLimit(1).minimumScaleFactor(0.5)
@@ -1140,7 +1218,8 @@ public struct TrainingView: View {
     /// frame 三态不变（抽共享、不复制，见 Render/DrawingLayoutInvariantTests.swift）。
     private var chartPanels: some View {
         ChartPanelsContainer(engine: engine, stylePanelVisible: stylePanelWillBeVisible,
-                             scheme: colorScheme == .dark ? .dark : .light,
+                             scheme: effectiveAppScheme,
+                             chartSkin: activeChartSkin,
                              stylePanelPosition: stylePanelPosition,
                              // D86：派生值**每次求值现算**（`panelStyle` 内部按 `session.mode` 分流：
                              // 画线态恒取本局默认；选择态有选中取那条线、无选中取默认）。
@@ -1231,6 +1310,8 @@ public struct TrainingView: View {
                         cash: engine.cashBalance, holding: engine.position.shares,
                         fees: engine.fees, initialQty: 0,
                         isCompactLandscape: layoutConfig.isCompactLandscape,
+                        chartSkin: activeChartSkin,
+                        copySanitizationMode: engine.copySanitizationMode,
                         onConfirm: { shares in
                             // codex plan-R1/R3-high：confirm transition 走可测 apply——画线中 onProceed(performTrade) 绝不触发。
                             TradeConfirmGuard.apply(
@@ -1264,7 +1345,10 @@ public struct TrainingView: View {
                     panel: id,
                     activePanel: activePanel
                 ) {
-                    Rectangle().strokeBorder(Color.red.opacity(0.45), lineWidth: 2).allowsHitTesting(false)
+                    let accent = activeChartSkin == .normal
+                        ? Color.red
+                        : activeSkinPalette.skinTokens.chrome.activePanelAccent.swiftUIColor
+                    Rectangle().strokeBorder(accent.opacity(0.45), lineWidth: 2).allowsHitTesting(false)
                 }
             }
     }
@@ -1289,6 +1373,7 @@ public struct TrainingView: View {
             || reviewFailedAction != nil
             || showsIndicatorSheet
             || showsPeriodSheet
+            || showsAppearanceSheet
             || isRootModalActive
     }
 
@@ -1450,7 +1535,11 @@ public struct TrainingView: View {
         case .sell: result = engine.sell(panel: panel, shares: shares)
         }
         if case .success = result { lifecycle.autosave(immediate: true) }
-        let feedback = TradeFeedback(result: result)
+        let feedback = TradeFeedback(
+            result: result,
+            chartSkin: activeChartSkin,
+            copySanitizationMode: engine.copySanitizationMode
+        )
         if feedback.firesHaptic { UIImpactFeedbackGenerator(style: .heavy).impactOccurred() }
         if let message = feedback.toastMessage { presentToast(message) }
     }
@@ -1588,6 +1677,7 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
     // 第二份「样式面板会不会出现」的猜测。
     let stylePanelVisible: Bool
     let scheme: AppColorScheme                    // 1a-iii 切片2 Task3：样式面板色板取色（DrawingColorResolver）
+    var chartSkin: AppChartSkin = .default
     let stylePanelPosition: DrawingStylePanelPosition   // 上/下半区（Task4 已接 ⇅ 真行为：refreshShields() 按当前位置求交两面板）
     let style: DrawingDefaultStyle                 // D49（1b-i PR-4）：面板派生值**每次求值现算**（调用方算）
     let styleEnabled: Bool                          // D65（1b-i PR-4）：改样式可用谓词（UI 版）
@@ -1682,6 +1772,7 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
     @ViewBuilder
     private var stylePanelCard: some View {
         DrawingStylePanel(session: engine.drawingSession, scheme: scheme,
+                          chartSkin: chartSkin,
                           position: stylePanelPosition,
                           style: style, styleEnabled: styleEnabled, toolType: toolType,
                           textStyle: textStyle,

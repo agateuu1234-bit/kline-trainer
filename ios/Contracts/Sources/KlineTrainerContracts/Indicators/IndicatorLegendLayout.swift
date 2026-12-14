@@ -13,6 +13,10 @@ public struct IndicatorLegendItem: Equatable, Sendable {
     public func resolvedColor(for scheme: AppColorScheme) -> AppColorRGBA {
         colorRole.rgba(for: scheme)
     }
+
+    public func resolvedColor(for scheme: AppColorScheme, skin: AppChartSkin) -> AppColorRGBA {
+        colorRole.rgba(for: scheme, skin: skin)
+    }
 }
 
 public struct IndicatorLegendRow: Equatable, Sendable {

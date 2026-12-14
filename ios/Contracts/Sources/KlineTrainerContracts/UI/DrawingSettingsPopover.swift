@@ -12,6 +12,8 @@ struct DrawingSettingsPopover: View {
     let magnification: CGFloat
     let previewSource: DrawingSession.LoupePreviewSource?
     let effectiveScheme: AppColorScheme
+    var chartSkin: AppChartSkin = .default
+    var copySanitizationMode: CopySanitizationMode = .default
     let onSetContinuousDrawingEnabled: (Bool) -> Void
     let onSetSnapEnabled: (Bool) -> Void
     let onSetSnapTargets: (DrawingSnapTargets) -> Void
@@ -61,7 +63,7 @@ struct DrawingSettingsPopover: View {
                 Text("画线设置")
                     .font(.system(size: 14, weight: .semibold))
                 Spacer()
-                Text("仅本局生效")
+                Text(DisplayTextSanitizer(skin: chartSkin, mode: copySanitizationMode).currentSessionOnlyBadge)
                     .font(.caption2.weight(.medium))
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 8)
@@ -76,6 +78,7 @@ struct DrawingSettingsPopover: View {
                 magnification: magnification,
                 previewSource: previewSource,
                 effectiveScheme: effectiveScheme,
+                chartSkin: chartSkin,
                 isEditingEnabled: true,
                 onSetContinuousDrawingEnabled: onSetContinuousDrawingEnabled,
                 onSetSnapEnabled: onSetSnapEnabled,

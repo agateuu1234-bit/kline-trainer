@@ -61,6 +61,15 @@ public final class KLineView: UIView {
         }
     }
 
+    public var copySanitizationMode: CopySanitizationMode = .default {
+        didSet {
+            guard copySanitizationMode != oldValue else { return }
+            if renderState.crosshairPoint != nil {
+                setNeedsDisplay()
+            }
+        }
+    }
+
     @discardableResult
     public func scrollHorizontalLegend(by deltaX: CGFloat) -> Bool {
         guard deltaX.isFinite else { return false }
@@ -129,12 +138,12 @@ public final class KLineView: UIView {
         let trait = overrideUserInterfaceStyle == .unspecified
             ? traitCollection
             : traitCollection.modifyingTraits { $0.userInterfaceStyle = overrideUserInterfaceStyle }
-        return themeController.resolve(trait: trait)
+        return renderState.chartSkin.effectiveColorScheme(for: themeController.resolve(trait: trait))
     }
 
-    /// 当前生效调色板：按 trait 解析 scheme 选 light/dark 集（`forScheme` 返缓存 static，无逐帧分配）。
+    /// 当前生效调色板：按 trait 与 chartSkin 解析（`palette` 返缓存 static，无逐帧分配）。
     var currentPalette: UIChartPalette {
-        UIChartPalette.forScheme(resolvedColorScheme)
+        UIChartPalette.palette(for: resolvedColorScheme, skin: renderState.chartSkin)
     }
 
     /// 只读转发跨平台单一真相 `DrawingToolRegistry.tools`。
@@ -219,6 +228,11 @@ public final class KLineView: UIView {
         defer { hasPendingDisplay = false }
         let scale = traitCollection.displayScale
         let scheme = resolvedColorScheme
+        let skin = renderState.chartSkin
+        if skin.usesOpaqueCanvasBackground {
+            ctx.setFillColor(currentPalette.background.cgColor)
+            ctx.fill(bounds)
+        }
         let mapper = CoordinateMapper(viewport: renderState.viewport, displayScale: scale)
         let axisGrid = buildAxisGrid(mapper: mapper)
         drawGridLines(ctx: ctx, resolved: axisGrid)
@@ -229,6 +243,7 @@ public final class KLineView: UIView {
                 ctx: ctx,
                 overlayData: overlay,
                 scheme: scheme,
+                skin: skin,
                 scale: scale,
                 clipRect: renderState.viewport.mainChartFrame
             )
@@ -240,6 +255,7 @@ public final class KLineView: UIView {
         drawDrawings(ctx: ctx, mapper: mapper, drawings: renderState.drawings,
                      period: renderState.panel.period,
                      scheme: scheme,
+                     skin: skin,
                      selectedDrawingID: renderState.selectedDrawingID,
                      editingTextDrawingID: renderState.editingTextDrawingID,
                      timeRulerDays: renderState.timeRulerDays,

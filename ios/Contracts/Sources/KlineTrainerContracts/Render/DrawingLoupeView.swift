@@ -8,12 +8,11 @@ import UIKit
 
 /// 对面板局部放大镜 UIKit 画布：纯展示，不拦截任何手势。
 final class DrawingLoupeCanvasView: UIView {
-    private static let snapGreen = UIColor(red: 52.0 / 255.0, green: 199.0 / 255.0, blue: 89.0 / 255.0, alpha: 1.0)
-
     var state: DrawingLoupeState? {
         didSet {
             if oldValue != state {
-                layer.shadowOpacity = (state?.scheme == .dark) ? 0.45 : 0.18
+                let effective = state.map { $0.chartSkin.effectiveColorScheme(for: $0.scheme) }
+                layer.shadowOpacity = (effective == .dark) ? 0.45 : 0.18
                 setNeedsDisplay()
             }
         }
@@ -52,7 +51,8 @@ final class DrawingLoupeCanvasView: UIView {
             return
         }
 
-        let palette = UIChartPalette.forScheme(state.scheme)
+        let scheme = state.chartSkin.effectiveColorScheme(for: state.scheme)
+        let palette = UIChartPalette.palette(for: scheme, skin: state.chartSkin)
         let cornerRadius = DrawingLoupeLayout.cornerRadius
         let roundedPath = UIBezierPath(roundedRect: bounds, cornerRadius: cornerRadius)
 
@@ -84,7 +84,13 @@ final class DrawingLoupeCanvasView: UIView {
             if let overlay = state.mainOverlayData {
                 let zoomedOverlay = DrawingLoupeLayout.reprojectMainOverlay(
                     overlay, from: state.sourceViewport, to: zoomedMapper)
-                KLineView.drawMainOverlays(ctx: ctx, overlayData: zoomedOverlay, scheme: state.scheme, scale: displayScale)
+                KLineView.drawMainOverlays(
+                    ctx: ctx,
+                    overlayData: zoomedOverlay,
+                    scheme: scheme,
+                    skin: state.chartSkin,
+                    scale: displayScale
+                )
             } else {
                 KLineView.drawMA66(ctx: ctx, mapper: zoomedMapper, candles: state.visibleCandles, palette: palette)
                 KLineView.drawBOLL(ctx: ctx, mapper: zoomedMapper, candles: state.visibleCandles, palette: palette)
@@ -100,7 +106,8 @@ final class DrawingLoupeCanvasView: UIView {
                     mapper: zoomedMapper,
                     drawings: state.drawings,
                     period: period,
-                    scheme: state.scheme,
+                    scheme: scheme,
+                    skin: state.chartSkin,
                     selectedDrawingID: state.draggingDrawingID,
                     timeRulerDays: state.timeRulerDays,
                     nodelessDragPreview: nil,
@@ -114,7 +121,8 @@ final class DrawingLoupeCanvasView: UIView {
                     ctx: ctx,
                     mapper: zoomedMapper,
                     pendingAnchors: pendingAnchors,
-                    scheme: state.scheme,
+                    scheme: scheme,
+                    skin: state.chartSkin,
                     colorToken: pendingStyle.colorToken,
                     thickness: pendingStyle.thickness,
                     lineStyle: pendingStyle.lineStyle,
@@ -136,10 +144,10 @@ final class DrawingLoupeCanvasView: UIView {
         ctx.restoreGState()
 
         if state.snapMatch != nil {
-            Self.snapGreen.withAlphaComponent(0.95).setStroke()
+            palette.snapAccent.withAlphaComponent(0.95).setStroke()
             roundedPath.lineWidth = 1.5
         } else {
-            palette.gridLine.withAlphaComponent(state.scheme == .dark ? 0.9 : 0.7).setStroke()
+            palette.gridLine.withAlphaComponent(scheme == .dark ? 0.9 : 0.7).setStroke()
             roundedPath.lineWidth = 1.0
         }
         roundedPath.stroke()
@@ -156,7 +164,8 @@ final class DrawingLoupeCanvasView: UIView {
 
         ctx.saveGState()
         defer { ctx.restoreGState() }
-        palette.gridLine.withAlphaComponent(state.scheme == .dark ? 0.22 : 0.28).setStroke()
+        let effective = state.chartSkin.effectiveColorScheme(for: state.scheme)
+        palette.gridLine.withAlphaComponent(effective == .dark ? 0.22 : 0.28).setStroke()
         ctx.setLineWidth(1.0 / mapper.displayScale)
 
         let midY = bounds.midY
@@ -236,7 +245,7 @@ final class DrawingLoupeCanvasView: UIView {
 
         ctx.saveGState()
         let reticleColor = (state.snapMatch != nil)
-            ? Self.snapGreen.withAlphaComponent(0.85)
+            ? palette.snapAccent.withAlphaComponent(0.85)
             : palette.text.withAlphaComponent(0.45)
         reticleColor.setStroke()
         ctx.setLineWidth(state.snapMatch != nil ? 1.25 : 1.0)
@@ -252,7 +261,7 @@ final class DrawingLoupeCanvasView: UIView {
             DrawingNodeRenderer.draw(
                 ctx: ctx,
                 marks: marks,
-                scheme: state.scheme,
+                scheme: state.chartSkin.effectiveColorScheme(for: state.scheme),
                 clipTo: bounds,
                 diameter: nodeDiameter,
                 selectedNodeIndex: state.draggingNodeIndex
@@ -281,8 +290,8 @@ final class DrawingLoupeCanvasView: UIView {
                 text: match.badgeText,
                 origin: CGPoint(x: bounds.maxX - 8, y: 8),
                 alignRight: true,
-                backgroundColor: Self.snapGreen.withAlphaComponent(0.92),
-                textColor: .white
+                backgroundColor: palette.snapAccent.withAlphaComponent(0.92),
+                textColor: state.chartSkin == .grafana ? palette.background : .white
             )
         } else if let trailingBadgeText = state.trailingBadgeText {
             drawPill(

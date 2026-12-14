@@ -67,9 +67,11 @@ import SwiftUI
 public struct TrainingPeriodQuickSheet: View {
     private let engine: TrainingEngine
     private let globalConfig: PeriodPaneConfig
+    private let chartSkin: AppChartSkin
     private let onFlushAutosave: () -> Void
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @State private var toast = ToastState()
@@ -84,11 +86,24 @@ public struct TrainingPeriodQuickSheet: View {
     public init(
         engine: TrainingEngine,
         globalConfig: PeriodPaneConfig,
+        chartSkin: AppChartSkin = .default,
         onFlushAutosave: @escaping () -> Void
     ) {
         self.engine = engine
         self.globalConfig = globalConfig
+        self.chartSkin = chartSkin
         self.onFlushAutosave = onFlushAutosave
+    }
+
+    private var removeButtonColor: Color {
+        guard chartSkin != .normal else { return .red.opacity(0.8) }
+        let baseScheme: AppColorScheme = colorScheme == .dark ? .dark : .light
+        return AppPalette.palette(for: chartSkin.effectiveColorScheme(for: baseScheme), skin: chartSkin)
+            .skinTokens.chrome.destructiveActionTint.swiftUIColor.opacity(0.85)
+    }
+
+    private var sanitizer: DisplayTextSanitizer {
+        DisplayTextSanitizer(skin: chartSkin, mode: engine.copySanitizationMode)
     }
 
     public var body: some View {
@@ -103,7 +118,7 @@ public struct TrainingPeriodQuickSheet: View {
                 }
                 PeriodSwipeLabSection()
             }
-            .navigationTitle("本局周期设置")
+            .navigationTitle(sanitizer.periodSheetTitle)
             #if canImport(UIKit)
             .environment(\.editMode, .constant(.active))
             .navigationBarTitleDisplayMode(.inline)
@@ -139,7 +154,7 @@ public struct TrainingPeriodQuickSheet: View {
                         togglePeriod(rowID.period)
                     } label: {
                         Image(systemName: "minus.circle.fill")
-                            .foregroundStyle(.red.opacity(0.8))
+                            .foregroundStyle(removeButtonColor)
                     }
                     .buttonStyle(.plain)
                 }
@@ -154,7 +169,7 @@ public struct TrainingPeriodQuickSheet: View {
                 applyOrder(moved)
             }
         } header: {
-            Text("已启用周期 · 仅本局生效")
+            Text(sanitizer.periodSheetEnabledHeader)
         }
     }
 

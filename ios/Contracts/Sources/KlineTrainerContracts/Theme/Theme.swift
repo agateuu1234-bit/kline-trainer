@@ -89,6 +89,7 @@ public struct AppPalette: Equatable, Sendable {
     public let candleUp, candleDown, ma66, bollLine, macdDIF, macdDEA: AppColorRGBA
     public let macdBarPositive, macdBarNegative, profitRed, lossGreen: AppColorRGBA
     public let background, gridLine, text: AppColorRGBA
+    public let skinTokens: ChartSkinTokens
 
     /// 夜间集 = `AppColorTokens` 同名 token（单一真相；冻结复用）。
     public static let dark = AppPalette(
@@ -97,7 +98,8 @@ public struct AppPalette: Equatable, Sendable {
         macdDIF: AppColorTokens.macdDIF, macdDEA: AppColorTokens.macdDEA,
         macdBarPositive: AppColorTokens.macdBarPositive, macdBarNegative: AppColorTokens.macdBarNegative,
         profitRed: AppColorTokens.profitRed, lossGreen: AppColorTokens.lossGreen,
-        background: AppColorTokens.background, gridLine: AppColorTokens.gridLine, text: AppColorTokens.text)
+        background: AppColorTokens.background, gridLine: AppColorTokens.gridLine, text: AppColorTokens.text,
+        skinTokens: .normalDark)
 
     /// 白天集 = dark 派生。`up`/`down` 抽出复用，保证 D-3 alias（macdBar/盈亏 = candle）与红涨绿跌色相。
     /// RGBA 取值见 plan §D2；前景 token 经 WCAG 相对亮度对比 ≥ 3:1 vs 白底（`lightForegroundContrastWCAG` 测；
@@ -115,7 +117,8 @@ public struct AppPalette: Equatable, Sendable {
             profitRed: up, lossGreen: down,
             background: AppColorRGBA(red: 0.98, green: 0.98, blue: 0.99),
             gridLine: AppColorRGBA(white: 0.45, alpha: 0.30),
-            text: AppColorRGBA(white: 0.13))
+            text: AppColorRGBA(white: 0.13),
+            skinTokens: .normalLight)
     }()
 
     public static func forScheme(_ scheme: AppColorScheme) -> AppPalette {
@@ -267,11 +270,16 @@ public struct UIChartPalette: Sendable {
     public let macdBarPositive, macdBarNegative, profitRed, lossGreen: UIColor
     public let background, gridLine, text: UIColor
 
-    // MARK: - WP-A1 / WP-A1b 预置缓存色阶与透明度契约（WP-A2 按皮肤覆写）
-    public let candleUpStroke, candleUpFill, candleDownStroke, candleDownFill: UIColor
+    // MARK: - WP-A1 / WP-A1b / WP-A2 预置缓存色阶与透明度契约
+    public let candleUpStroke, candleUpFill, candleDownStroke, candleDownFill, candleHollowDownFill: UIColor
+    public let usesMonochromeDistinction: Bool
     public let candleUpCylinderHighlight, candleDownCylinderHighlight, candleStepLine: UIColor
     public let candleEnvelopeFill, candleEnvelopeStroke, candleOpenReference, candleSubtleDot: UIColor
     public let subChartNeutralStroke, subChartNeutralSoft, subChartZeroLine: UIColor
+    public let activePanelAccent, snapAccent: UIColor
+    public let buyMarkerFill, buyMarkerText, sellMarkerFill, sellMarkerText: UIColor
+    public let buyMarkerStroke, sellMarkerStroke: UIColor?
+    public let crosshairCardBackground, crosshairCardBorder, crosshairCardLabel, crosshairCardFlat, crosshairCardNeutral: UIColor
 
     public static let candleCapsuleOuterAlpha: CGFloat = CGFloat(CandleGlyphAlpha.capsuleOuter)
     public static let candleDumbbellSpineAlpha: CGFloat = CGFloat(CandleGlyphAlpha.dumbbellSpine)
@@ -296,10 +304,16 @@ public struct UIChartPalette: Sendable {
         profitRed = UIColor(rgba: p.profitRed); lossGreen = UIColor(rgba: p.lossGreen)
         background = UIColor(rgba: p.background); gridLine = UIColor(rgba: p.gridLine)
         text = UIColor(rgba: p.text)
-        candleUpStroke = candleUp
-        candleUpFill = candleUp
-        candleDownStroke = candleDown
-        candleDownFill = candleDown
+        let upStroke = (p.candleUpStroke == p.candleUp) ? candleUp : UIColor(rgba: p.candleUpStroke)
+        let downStroke = (p.candleDownStroke == p.candleDown) ? candleDown : UIColor(rgba: p.candleDownStroke)
+        candleUpStroke = upStroke
+        candleUpFill = (p.candleUpFill == p.candleUpStroke) ? upStroke : UIColor(rgba: p.candleUpFill)
+        candleDownStroke = downStroke
+        candleDownFill = (p.candleDownFill == p.candleDownStroke) ? downStroke : UIColor(rgba: p.candleDownFill)
+        candleHollowDownFill = (p.candleHollowDownFill == p.candleDownFill)
+            ? candleDownFill
+            : UIColor(rgba: p.candleHollowDownFill)
+        usesMonochromeDistinction = p.usesMonochromeDistinction
         candleUpCylinderHighlight = UIColor(rgba: p.candleUpCylinderHighlight)
         candleDownCylinderHighlight = UIColor(rgba: p.candleDownCylinderHighlight)
         candleStepLine = UIColor(rgba: p.candleStepLine)
@@ -310,6 +324,19 @@ public struct UIChartPalette: Sendable {
         subChartNeutralStroke = UIColor(rgba: p.subChartNeutralStroke)
         subChartNeutralSoft = UIColor(rgba: p.subChartNeutralSoft)
         subChartZeroLine = UIColor(rgba: p.subChartZeroLine)
+        activePanelAccent = UIColor(rgba: p.activePanelAccent)
+        snapAccent = UIColor(rgba: p.snapAccent)
+        buyMarkerFill = UIColor(rgba: p.buyMarkerFill)
+        buyMarkerText = UIColor(rgba: p.buyMarkerText)
+        buyMarkerStroke = p.buyMarkerStroke.map { UIColor(rgba: $0) }
+        sellMarkerFill = UIColor(rgba: p.sellMarkerFill)
+        sellMarkerText = UIColor(rgba: p.sellMarkerText)
+        sellMarkerStroke = p.sellMarkerStroke.map { UIColor(rgba: $0) }
+        crosshairCardBackground = UIColor(rgba: p.crosshairCardBackground)
+        crosshairCardBorder = UIColor(rgba: p.crosshairCardBorder)
+        crosshairCardLabel = UIColor(rgba: p.crosshairCardLabel)
+        crosshairCardFlat = UIColor(rgba: p.crosshairCardFlat)
+        crosshairCardNeutral = UIColor(rgba: p.crosshairCardNeutral)
     }
 
     public static let dark  = UIChartPalette(.dark)

@@ -206,7 +206,12 @@ public struct AppRootView: View {
     private func sheetContent(for modal: AppRouter.Modal) -> some View {
         switch modal {
         case .settlement(let record):
-            SettlementView(record: record, onConfirm: { Task { await router.confirmSettlement() } })
+            SettlementView(
+                record: record,
+                chartSkin: settings.settings.chartSkin,
+                copySanitizationMode: settings.settings.copySanitizationMode,
+                onConfirm: { Task { await router.confirmSettlement() } }
+            )
                 .interactiveDismissDisabled(true)
                 .background(SheetPreferredSizeBridge(kind: .settlement))
         case .settings:

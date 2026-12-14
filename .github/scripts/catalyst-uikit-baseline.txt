@@ -211,6 +211,7 @@ P3 文字工具：三种形式（borderTransparent / borderFilled / plain）真 
 P3 文字工具：活跃 .creating 与 .editing 空草稿预览绘制占位轮廓
 P3 文字工具：ChartContainerView.handleDrawingTap 落 .text 进创建态，再点图区一次定稿不落第二个气泡
 P3 文字 UI：DrawingTextStyleParams、DrawingTextInputBar 与 DrawingStylePanel(toolType: .text) 在 ImageRenderer 下正常渲染
+UIKit 19 主图 × 4 皮肤与 7 副图 × 4 皮肤渲染冒烟
 forScheme(.dark) 13 字段桥 = AppPalette.dark
 forScheme(.light) 13 字段桥 = AppPalette.light
 light/dark UIColor 真不同（防退化为单集）
@@ -245,5 +246,6 @@ D1.6.2 PeriodSwipeLabSection renders in editMode Form and reflects live UserDefa
 D1.6.2 d162BackdropMatchesSystemBackgroundLightDarkNoFlash: dark and light backdrops equal UIColor.systemBackground
 D1.6.2 d162WenhuaReplicaMidStrokeArbiterFiresOnceBeforeEnded: ChartGestureArbiter emits on changed
 D1.6.2 d162HorizontalBoundaryHapticsObeysSingleMasterToggle: fires with baseline preset and respects cooldown
+UIKit 环境可构造弹窗且 KLineView 切换文案档位仅重绘而不丢失十字光标状态
 sharedBottomBarHeightMatchesBottomBarMetricsHeight()
 D1.6.1-1B compactLandscapeBottomBarHeightMatchesBottomBarMetrics

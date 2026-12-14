@@ -6,18 +6,36 @@ import SwiftUI
 
 public struct SettlementView: View {
     private let content: SettlementContent
+    private let chartSkin: AppChartSkin
+    private let sanitizer: DisplayTextSanitizer
     private let onConfirm: () -> Void
 
     @State private var availableWidth: CGFloat = 0
     @Environment(\.colorScheme) private var colorScheme
 
-    public init(record: TrainingRecord, onConfirm: @escaping () -> Void) {
-        self.content = SettlementContent(record: record)
+    public init(record: TrainingRecord,
+                chartSkin: AppChartSkin = .default,
+                copySanitizationMode: CopySanitizationMode = .default,
+                onConfirm: @escaping () -> Void) {
+        self.content = SettlementContent(
+            record: record,
+            chartSkin: chartSkin,
+            copySanitizationMode: copySanitizationMode
+        )
+        self.chartSkin = chartSkin
+        self.sanitizer = DisplayTextSanitizer(skin: chartSkin, mode: copySanitizationMode)
         self.onConfirm = onConfirm
     }
 
+    private var preferredUIStyle: ColorScheme? {
+        guard let fixed = chartSkin.fixedColorScheme else { return nil }
+        return fixed == .dark ? .dark : .light
+    }
+
     public var body: some View {
-        let t = SettlementTheme.forScheme(colorScheme == .dark)
+        let baseScheme: AppColorScheme = colorScheme == .dark ? .dark : .light
+        let effectiveDark = chartSkin.effectiveColorScheme(for: baseScheme) == .dark
+        let t = SettlementTheme.forScheme(effectiveDark, skin: chartSkin)
         let layoutMode = SettlementLayoutMetrics.mode(forWidth: availableWidth)
         VStack(spacing: 0) {
             headerBar(theme: t)
@@ -44,13 +62,14 @@ public struct SettlementView: View {
             footerBar(theme: t, confirmMaxWidth: SettlementLayoutMetrics.confirmButtonMaxWidth(forWidth: availableWidth))
         }
         .background(t.sheetBg.ignoresSafeArea())
+        .preferredColorScheme(preferredUIStyle)
     }
 
     // MARK: - 顶部标题行
 
     private func headerBar(theme t: SettlementTheme) -> some View {
         HStack(spacing: 8) {
-            Text("本局结算")
+            Text(sanitizer.settlementHeaderTitle)
                 .font(.system(size: 20, weight: .heavy))
                 .tracking(-0.4)
                 .foregroundStyle(t.textPrimary)
@@ -125,7 +144,7 @@ public struct SettlementView: View {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 5) {
                     Image(systemName: "eye").font(.system(size: 11, weight: .bold))
-                    Text("本局标的与起始周期已揭晓").font(.system(size: 11, weight: .bold)).tracking(0.2)
+                    Text(sanitizer.settlementHeroRevealCaption).font(.system(size: 11, weight: .bold)).tracking(0.2)
                 }
                 .foregroundStyle(t.accent)
 
@@ -154,7 +173,7 @@ public struct SettlementView: View {
 
     private func heroProfitBlock(theme t: SettlementTheme) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("本局盈亏金额")
+            Text(sanitizer.settlementProfitAmountLabel)
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(t.textSecondary)
 
@@ -197,13 +216,13 @@ public struct SettlementView: View {
     func kpiGrid(theme t: SettlementTheme) -> some View {
         let columns = [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)]
         return LazyVGrid(columns: columns, spacing: 10) {
-            kpiCard(KpiMetric(title: "总收益率", dotColor: t.accent, value: content.returnRate,
+            kpiCard(KpiMetric(title: sanitizer.settlementReturnRateCardTitle, dotColor: t.accent, value: content.returnRate,
                               valueColor: t.directionColor(content.returnRateDirection, flat: t.textPrimary),
                               subtitle: content.returnRateSubtitle), theme: t)
             drawdownKpiCard(theme: t)
-            kpiCard(KpiMetric(title: "买入次数", dotColor: t.profit, value: content.buyCount,
+            kpiCard(KpiMetric(title: sanitizer.settlementBuyCountCardTitle, dotColor: t.profit, value: content.buyCount,
                               valueColor: t.textPrimary, subtitle: content.buyCountSubtitle), theme: t)
-            kpiCard(KpiMetric(title: "卖出次数", dotColor: t.loss, value: content.sellCount,
+            kpiCard(KpiMetric(title: sanitizer.settlementSellCountCardTitle, dotColor: t.loss, value: content.sellCount,
                               valueColor: t.textPrimary, subtitle: content.sellCountSubtitle), theme: t)
         }
     }
@@ -230,7 +249,7 @@ public struct SettlementView: View {
 
     private func drawdownKpiCard(theme t: SettlementTheme) -> some View {
         VStack(alignment: .leading, spacing: 5) {
-            kpiHeader(title: "最大回撤", dotColor: t.warn, theme: t)
+            kpiHeader(title: sanitizer.settlementDrawdownCardTitle, dotColor: t.warn, theme: t)
             Text(content.maxDrawdown)
                 .font(.system(size: 20, weight: .heavy))
                 .monospacedDigit()
@@ -266,14 +285,14 @@ public struct SettlementView: View {
 
     func executionBasisSection(theme t: SettlementTheme) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("本局执行口径")
+            Text(sanitizer.settlementExecutionBasisTitle)
                 .font(.system(size: 12, weight: .bold))
                 .foregroundStyle(t.textSecondary)
                 .padding(.horizontal, 4)
 
             VStack(spacing: 0) {
                 HStack {
-                    Text("推进进度").font(.system(size: 13, weight: .medium)).foregroundStyle(t.textSecondary)
+                    Text(sanitizer.settlementProgressRowLabel).font(.system(size: 13, weight: .medium)).foregroundStyle(t.textSecondary)
                     Spacer()
                     Text(content.progressText).font(.system(size: 13, weight: .semibold)).monospacedDigit().foregroundStyle(t.textPrimary)
                 }
@@ -283,7 +302,7 @@ public struct SettlementView: View {
                 Divider().overlay(t.hairline)
 
                 HStack {
-                    Text("适用佣金").font(.system(size: 13, weight: .medium)).foregroundStyle(t.textSecondary)
+                    Text(sanitizer.settlementCommissionRowLabel).font(.system(size: 13, weight: .medium)).foregroundStyle(t.textSecondary)
                     Spacer()
                     HStack(spacing: 6) {
                         Text(content.commissionRateText)
@@ -361,67 +380,6 @@ private struct KpiMetric {
     let value: String
     let valueColor: Color
     let subtitle: String
-}
-
-struct SettlementTheme {
-    let sheetBg, cardBg, mutedBg, hairline, hairlineStrong: Color
-    let textPrimary, textSecondary, textTertiary: Color
-    let profit, profitSoft, loss, lossSoft, neutralSoft: Color
-    let accent, accentEnd, accentSoft, warn, indigo, indigoSoft, indigoBorder, cardShadow: Color
-
-    static let light = SettlementTheme(
-        sheetBg: srgb(0.949, 0.953, 0.969), cardBg: .white, mutedBg: srgb(0.914, 0.925, 0.949),
-        hairline: srgb(0.059, 0.090, 0.165, 0.08), hairlineStrong: srgb(0.059, 0.090, 0.165, 0.14),
-        textPrimary: srgb(0.067, 0.094, 0.153), textSecondary: srgb(0.420, 0.447, 0.502),
-        textTertiary: srgb(0.612, 0.639, 0.686),
-        profit: rgba(AppPalette.light.profitRed), profitSoft: rgba(AppPalette.light.profitRed).opacity(0.10),
-        loss: rgba(AppPalette.light.lossGreen), lossSoft: rgba(AppPalette.light.lossGreen).opacity(0.10),
-        neutralSoft: srgb(0.420, 0.447, 0.502, 0.12),
-        accent: srgb(0.145, 0.388, 0.922), accentEnd: srgb(0.114, 0.306, 0.847),
-        accentSoft: srgb(0.145, 0.388, 0.922, 0.12), warn: srgb(0.851, 0.467, 0.024),
-        indigo: srgb(0.310, 0.275, 0.898), indigoSoft: srgb(0.310, 0.275, 0.898, 0.10),
-        indigoBorder: srgb(0.310, 0.275, 0.898, 0.20), cardShadow: srgb(0.059, 0.090, 0.165, 0.05)
-    )
-
-    static let dark = SettlementTheme(
-        sheetBg: srgb(0.067, 0.075, 0.094), cardBg: srgb(0.086, 0.094, 0.122), mutedBg: srgb(0.137, 0.153, 0.204),
-        hairline: Color.white.opacity(0.08), hairlineStrong: Color.white.opacity(0.15),
-        textPrimary: srgb(0.953, 0.957, 0.965), textSecondary: srgb(0.612, 0.639, 0.686),
-        textTertiary: srgb(0.420, 0.447, 0.502),
-        profit: rgba(AppPalette.dark.profitRed), profitSoft: rgba(AppPalette.dark.profitRed).opacity(0.16),
-        loss: rgba(AppPalette.dark.lossGreen), lossSoft: rgba(AppPalette.dark.lossGreen).opacity(0.16),
-        neutralSoft: srgb(0.612, 0.639, 0.686, 0.16),
-        accent: srgb(0.231, 0.510, 0.965), accentEnd: srgb(0.145, 0.388, 0.922),
-        accentSoft: srgb(0.231, 0.510, 0.965, 0.18), warn: srgb(0.961, 0.620, 0.043),
-        indigo: srgb(0.506, 0.549, 0.973), indigoSoft: srgb(0.506, 0.549, 0.973, 0.16),
-        indigoBorder: srgb(0.506, 0.549, 0.973, 0.24), cardShadow: Color.black.opacity(0.35)
-    )
-
-    static func forScheme(_ isDark: Bool) -> SettlementTheme { isDark ? .dark : .light }
-
-    private static func rgba(_ c: AppColorRGBA) -> Color {
-        Color(.sRGB, red: c.red, green: c.green, blue: c.blue, opacity: c.alpha)
-    }
-
-    private static func srgb(_ r: Double, _ g: Double, _ b: Double, _ a: Double = 1) -> Color {
-        Color(.sRGB, red: r, green: g, blue: b, opacity: a)
-    }
-
-    func directionColor(_ direction: SettlementContent.Direction, flat: Color) -> Color {
-        switch direction {
-        case .profit: return profit
-        case .loss:   return loss
-        case .flat:   return flat
-        }
-    }
-
-    func directionSoft(_ direction: SettlementContent.Direction) -> Color {
-        switch direction {
-        case .profit: return profitSoft
-        case .loss:   return lossSoft
-        case .flat:   return neutralSoft
-        }
-    }
 }
 
 private extension View {

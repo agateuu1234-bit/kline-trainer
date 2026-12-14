@@ -55,6 +55,10 @@ public struct MainOverlayPolyline: Equatable, Sendable {
     public func resolvedColor(for scheme: AppColorScheme) -> AppColorRGBA {
         colorRole.rgba(for: scheme)
     }
+
+    public func resolvedColor(for scheme: AppColorScheme, skin: AppChartSkin) -> AppColorRGBA {
+        colorRole.rgba(for: scheme, skin: skin)
+    }
 }
 
 /// 主图离散点（用于 SAR 抛物线转向圆点）。
@@ -69,6 +73,10 @@ public struct MainOverlayScatterPoint: Equatable, Sendable {
 
     public func resolvedColor(for scheme: AppColorScheme) -> AppColorRGBA {
         colorRole.rgba(for: scheme)
+    }
+
+    public func resolvedColor(for scheme: AppColorScheme, skin: AppChartSkin) -> AppColorRGBA {
+        colorRole.rgba(for: scheme, skin: skin)
     }
 }
 
@@ -147,6 +155,10 @@ public struct SubChartBarItem: Equatable, Sendable {
     public func resolvedColor(for scheme: AppColorScheme) -> AppColorRGBA {
         colorRole.rgba(for: scheme)
     }
+
+    public func resolvedColor(for scheme: AppColorScheme, skin: AppChartSkin) -> AppColorRGBA {
+        colorRole.rgba(for: scheme, skin: skin)
+    }
 }
 
 public struct SubChartPolyline: Equatable, Sendable {
@@ -169,6 +181,10 @@ public struct SubChartPolyline: Equatable, Sendable {
 
     public func resolvedColor(for scheme: AppColorScheme) -> AppColorRGBA {
         colorRole.rgba(for: scheme)
+    }
+
+    public func resolvedColor(for scheme: AppColorScheme, skin: AppChartSkin) -> AppColorRGBA {
+        colorRole.rgba(for: scheme, skin: skin)
     }
 }
 

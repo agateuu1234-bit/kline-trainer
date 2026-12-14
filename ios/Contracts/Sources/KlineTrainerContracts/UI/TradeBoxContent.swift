@@ -17,11 +17,20 @@ public struct TradeBoxContent: Equatable, Sendable {
     public let holding: Int
     public let fees: FeeSnapshot
     public let qty: Int
+    public let chartSkin: AppChartSkin
+    public let copySanitizationMode: CopySanitizationMode
 
     public init(action: TradeAction, price: Double, cash: Double, holding: Int,
-                fees: FeeSnapshot, qty: Int) {
+                fees: FeeSnapshot, qty: Int,
+                chartSkin: AppChartSkin = .default,
+                copySanitizationMode: CopySanitizationMode = .default) {
         self.action = action; self.price = price; self.cash = cash
         self.holding = holding; self.fees = fees; self.qty = qty
+        self.chartSkin = chartSkin; self.copySanitizationMode = copySanitizationMode
+    }
+
+    private var sanitizer: DisplayTextSanitizer {
+        DisplayTextSanitizer(skin: chartSkin, mode: copySanitizationMode)
     }
 
     /// 可买（买=fee-aware 上限）/ 可卖（卖=全部持仓）。
@@ -34,7 +43,7 @@ public struct TradeBoxContent: Equatable, Sendable {
 
     public var limitLabel: String {
         let n = Self.grouped(limitShares)
-        return action == .buy ? "可买 \(n) 股" : "可卖 \(n) 股"
+        return sanitizer.availableLimitLabel(isBuy: action == .buy, groupedShares: n)
     }
 
     /// 唯一有效下单股数（codex R-plan-1）：预估/确认文案/使能/提交全用它，杜绝「显示≠提交」。
@@ -51,14 +60,14 @@ public struct TradeBoxContent: Equatable, Sendable {
         switch action {
         case .buy:
             if case .success(let q) = TradeCalculator.quoteBuy(cash: cash, shares: s, price: price, fees: fees) {
-                return "预估 ¥ \(Self.currency(q.totalCost))"
+                return sanitizer.estimateLabel(Self.currency(q.totalCost))
             }
         case .sell:
             if case .success(let q) = TradeCalculator.quoteSell(cash: cash, holding: holding, shares: s, price: price, fees: fees) {
-                return "预估 ¥ \(Self.currency(q.proceeds))"
+                return sanitizer.estimateLabel(Self.currency(q.proceeds))
             }
         }
-        return "预估 —"
+        return sanitizer.estimateLabel(nil)
     }
 
     /// 确认使能 = effectiveShares 经 quote 精确校验成功（非仅 ≤limit；非整手/0 → 禁用）。
@@ -76,8 +85,7 @@ public struct TradeBoxContent: Equatable, Sendable {
 
     /// 确认文案 = effectiveShares（与提交一致）。
     public var confirmLabel: String {
-        let verb = action == .buy ? "买入" : "卖出"
-        return "\(verb) \(Self.grouped(effectiveShares)) 股"
+        sanitizer.confirmTradeLabel(isBuy: action == .buy, groupedShares: Self.grouped(effectiveShares))
     }
 
     /// 比例快捷填入股数（点击后填入数量框）。
@@ -91,7 +99,7 @@ public struct TradeBoxContent: Equatable, Sendable {
     /// 5 档标签：1/5..4/5 + 末档（买=全仓 / 卖=清仓）。
     public var tierLabels: [String] {
         PositionTier.allCases.map { tier in
-            tier == .tier5 ? (action == .buy ? "全仓" : "清仓") : tier.rawValue
+            tier == .tier5 ? sanitizer.tier5Label(isBuy: action == .buy) : tier.rawValue
         }
     }
 

@@ -24,7 +24,9 @@ extension Period {
 public struct TradeActionBarContent: Equatable, Sendable {
     public let priceLabel: String
 
-    public init(price: Double) {
+    public init(price: Double,
+                chartSkin: AppChartSkin = .default,
+                copySanitizationMode: CopySanitizationMode = .default) {
         let f = NumberFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
         f.numberStyle = .decimal
@@ -33,7 +35,8 @@ public struct TradeActionBarContent: Equatable, Sendable {
         f.minimumFractionDigits = 2
         f.maximumFractionDigits = 2
         let body = f.string(from: NSNumber(value: price)) ?? String(format: "%.2f", price)
-        self.priceLabel = "下单价 ¥ \(body)"
+        let sanitizer = DisplayTextSanitizer(skin: chartSkin, mode: copySanitizationMode)
+        self.priceLabel = sanitizer.orderPriceLabel(body)
     }
 }
 
@@ -56,6 +59,8 @@ struct TradeActionBar: View {
     let lowerPeriod: Period
     @Binding var activePanel: PanelId
     var paneMode: PaneDisplayMode = .dual
+    var chartSkin: AppChartSkin = .default
+    var copySanitizationMode: CopySanitizationMode = .default
     let buyEnabled: Bool
     let sellEnabled: Bool
     let holdLabel: String           // "持有" / "观察"
@@ -70,6 +75,28 @@ struct TradeActionBar: View {
     let onBuy: () -> Void
     let onSell: () -> Void
     let onHold: () -> Void
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var sanitizer: DisplayTextSanitizer {
+        DisplayTextSanitizer(skin: chartSkin, mode: copySanitizationMode)
+    }
+
+    private var palette: AppPalette {
+        let baseScheme: AppColorScheme = colorScheme == .dark ? .dark : .light
+        return AppPalette.palette(for: chartSkin.effectiveColorScheme(for: baseScheme), skin: chartSkin)
+    }
+
+    private var buyTint: Color {
+        chartSkin == .normal ? .red : palette.skinTokens.chrome.buyButtonTint.swiftUIColor
+    }
+
+    private var sellTint: Color {
+        chartSkin == .normal ? .green : palette.skinTokens.chrome.sellButtonTint.swiftUIColor
+    }
+
+    private var panelAccent: Color {
+        chartSkin == .normal ? .red : palette.skinTokens.chrome.activePanelAccent.swiftUIColor
+    }
 
     var body: some View {
         if isCompactLandscape {
@@ -90,10 +117,10 @@ struct TradeActionBar: View {
             Text(content.priceLabel)
                 .font(.system(size: 10.5)).foregroundStyle(.secondary)
                 .lineLimit(1).fixedSize()
-            Button("买入", action: onBuy).disabled(!buyEnabled).tint(.red)
-                .accessibilityLabel("买入").frame(maxWidth: .infinity)
-            Button("卖出", action: onSell).disabled(!sellEnabled).tint(.green)
-                .accessibilityLabel("卖出").frame(maxWidth: .infinity)
+            Button(sanitizer.buyTitle, action: onBuy).disabled(!buyEnabled).tint(buyTint)
+                .accessibilityLabel(sanitizer.buyTitle).frame(maxWidth: .infinity)
+            Button(sanitizer.sellTitle, action: onSell).disabled(!sellEnabled).tint(sellTint)
+                .accessibilityLabel(sanitizer.sellTitle).frame(maxWidth: .infinity)
             Button(holdLabel, action: onHold)
                 .accessibilityLabel(holdLabel).frame(maxWidth: .infinity)
         }
@@ -157,16 +184,16 @@ struct TradeActionBar: View {
 
     private var tradeActionGroup: some View {
         HStack(spacing: 6) {
-            Button("买入", action: onBuy)
+            Button(sanitizer.buyTitle, action: onBuy)
                 .disabled(!buyEnabled)
-                .tint(.red)
+                .tint(buyTint)
                 .frame(width: 64)
-                .accessibilityLabel("买入")
-            Button("卖出", action: onSell)
+                .accessibilityLabel(sanitizer.buyTitle)
+            Button(sanitizer.sellTitle, action: onSell)
                 .disabled(!sellEnabled)
-                .tint(.green)
+                .tint(sellTint)
                 .frame(width: 64)
-                .accessibilityLabel("卖出")
+                .accessibilityLabel(sanitizer.sellTitle)
             Button(holdLabel, action: onHold)
                 .frame(width: 64)
                 .accessibilityLabel(holdLabel)
@@ -176,23 +203,23 @@ struct TradeActionBar: View {
     private var padTradeActionGroup: some View {
         HStack(spacing: 8) {
             Button(action: onBuy) {
-                Text("买入")
+                Text(sanitizer.buyTitle)
                     .lineLimit(1)
                     .frame(maxWidth: .infinity)
             }
             .disabled(!buyEnabled)
-            .tint(.red)
+            .tint(buyTint)
             .frame(width: padActionButtonWidth)
-            .accessibilityLabel("买入")
+            .accessibilityLabel(sanitizer.buyTitle)
             Button(action: onSell) {
-                Text("卖出")
+                Text(sanitizer.sellTitle)
                     .lineLimit(1)
                     .frame(maxWidth: .infinity)
             }
             .disabled(!sellEnabled)
-            .tint(.green)
+            .tint(sellTint)
             .frame(width: padActionButtonWidth)
-            .accessibilityLabel("卖出")
+            .accessibilityLabel(sanitizer.sellTitle)
             Button(action: onHold) {
                 Text(holdLabel)
                     .lineLimit(1)
@@ -218,11 +245,11 @@ struct TradeActionBar: View {
             let label = (visiblePanel == .upper ? upperPeriod : lowerPeriod).shortLabel
             Text(label)
                 .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(.red)
+                .foregroundStyle(panelAccent)
                 .padding(.horizontal, 12)
                 .frame(height: 28)
-                .background(Color.red.opacity(0.12), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(Color.red.opacity(0.45), lineWidth: 1))
+                .background(panelAccent.opacity(0.12), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(panelAccent.opacity(0.45), lineWidth: 1))
                 .accessibilityLabel("下单周期 \(label)")
         }
     }

@@ -204,7 +204,8 @@ public enum RenderStateBuilder {
             selectedDrawingIsReadOnly: selectedDrawingIsReadOnly,
             candleGlyphStyle: engine.candleGlyphStyle,
             visualCandles: stage.visualCandles,
-            subChartBarStyle: engine.subChartBarStyle)
+            subChartBarStyle: engine.subChartBarStyle,
+            chartSkin: engine.chartSkin)
     }
 
     @MainActor

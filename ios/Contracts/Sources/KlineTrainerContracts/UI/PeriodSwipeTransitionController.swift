@@ -90,6 +90,7 @@ final class ChartBoundaryHapticsDispatcher {
 
 @MainActor
 final class PeriodConveyorHostView: UIView {
+    var chartSkin: AppChartSkin = .default
     private var activeStrip: UIView?
     private var activeBounceContentView: UIView?
     internal private(set) var activeHorizontalStripSpec: PeriodConveyorHorizontalDualStripSpec?
@@ -611,6 +612,11 @@ final class PeriodConveyorHostView: UIView {
         let effectiveTraits = overrideUserInterfaceStyle == .unspecified
             ? traitCollection
             : traitCollection.modifyingTraits { $0.userInterfaceStyle = overrideUserInterfaceStyle }
+        if chartSkin.usesOpaqueCanvasBackground {
+            let baseScheme: AppColorScheme = (effectiveTraits.userInterfaceStyle == .dark) ? .dark : .light
+            let effectiveScheme = chartSkin.effectiveColorScheme(for: baseScheme)
+            return UIChartPalette.palette(for: effectiveScheme, skin: chartSkin).background
+        }
         return UIColor.systemBackground.resolvedColor(with: effectiveTraits)
     }
 
@@ -913,6 +919,9 @@ public final class PeriodSwipeTransitionController {
     }
 
     @ObservationIgnored public var dualPaneAxis: DualPaneLayoutAxis = .vertical
+    @ObservationIgnored public var chartSkin: AppChartSkin = .default {
+        didSet { hostView?.chartSkin = chartSkin }
+    }
     @ObservationIgnored public var feelConfigProvider: @MainActor () -> PeriodSwipeFeelConfig = {
         PeriodSwipeLabPreferences.currentConfig()
     }
@@ -940,6 +949,7 @@ public final class PeriodSwipeTransitionController {
             hostView?.cancelAnimation()
             hostView = view
         }
+        view.chartSkin = chartSkin
     }
 
     internal func detachHostView(_ view: PeriodConveyorHostView) {

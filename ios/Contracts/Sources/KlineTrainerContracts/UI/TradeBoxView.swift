@@ -7,31 +7,55 @@ import SwiftUI
 public struct TradeBoxView: View {
     private let content: TradeBoxContent
     private let isCompactLandscape: Bool
+    private let chartSkin: AppChartSkin
+    private let copySanitizationMode: CopySanitizationMode
     @State private var qty: Int
     @FocusState private var qtyFocused: Bool   // R-plan-23-1：失焦规范化数量
+    @Environment(\.colorScheme) private var colorScheme
     private let onConfirm: (Int) -> Void
     private let onCancel: () -> Void
     private let onQtyFocusChanged: ((Bool) -> Void)?
 
     public init(action: TradeAction, price: Double, cash: Double, holding: Int,
                 fees: FeeSnapshot, initialQty: Int, isCompactLandscape: Bool = false,
+                chartSkin: AppChartSkin = .default,
+                copySanitizationMode: CopySanitizationMode = .default,
                 onConfirm: @escaping (Int) -> Void, onCancel: @escaping () -> Void,
                 onQtyFocusChanged: ((Bool) -> Void)? = nil) {
         self._qty = State(initialValue: initialQty)
         self.isCompactLandscape = isCompactLandscape
+        self.chartSkin = chartSkin
+        self.copySanitizationMode = copySanitizationMode
         self.content = TradeBoxContent(action: action, price: price, cash: cash,
-                                       holding: holding, fees: fees, qty: initialQty)
+                                       holding: holding, fees: fees, qty: initialQty,
+                                       chartSkin: chartSkin,
+                                       copySanitizationMode: copySanitizationMode)
         self.onConfirm = onConfirm
         self.onCancel = onCancel
         self.onQtyFocusChanged = onQtyFocusChanged
     }
 
+    private var sanitizer: DisplayTextSanitizer {
+        DisplayTextSanitizer(skin: chartSkin, mode: copySanitizationMode)
+    }
+
     // 用当前 qty 重算的瞬时 content（步进/填入后刷新标签）
     private var live: TradeBoxContent {
         TradeBoxContent(action: content.action, price: content.price, cash: content.cash,
-                        holding: content.holding, fees: content.fees, qty: qty)
+                        holding: content.holding, fees: content.fees, qty: qty,
+                        chartSkin: chartSkin, copySanitizationMode: copySanitizationMode)
     }
-    private var tint: Color { content.action == .buy ? .red : .green }
+    private var tint: Color {
+        guard chartSkin != .normal else {
+            return content.action == .buy ? .red : .green
+        }
+        let baseScheme: AppColorScheme = colorScheme == .dark ? .dark : .light
+        let palette = AppPalette.palette(for: chartSkin.effectiveColorScheme(for: baseScheme), skin: chartSkin)
+        let rgba = content.action == .buy
+            ? palette.skinTokens.chrome.buyButtonTint
+            : palette.skinTokens.chrome.sellButtonTint
+        return rgba.swiftUIColor
+    }
 
     @ViewBuilder
     public var body: some View {
@@ -45,8 +69,9 @@ public struct TradeBoxView: View {
     private var portraitBody: some View {
         VStack(spacing: 10) {
             HStack {
-                Text(content.action == .buy ? "买入" : "卖出").foregroundStyle(tint).bold()
-                Text("现价 ¥\(String(format: "%.2f", content.price))").font(.system(size: 12)).foregroundStyle(.secondary)
+                Text(sanitizer.tradeSheetTitle(isBuy: content.action == .buy)).foregroundStyle(tint).bold()
+                Text(sanitizer.portraitCurrentPrice(String(format: "%.2f", content.price)))
+                    .font(.system(size: 12)).foregroundStyle(.secondary)
                 Spacer()
                 Text(live.limitLabel).font(.system(size: 12)).foregroundStyle(.secondary)
                 Button(action: onCancel) { Image(systemName: "xmark") }.buttonStyle(.bordered)
@@ -54,7 +79,7 @@ public struct TradeBoxView: View {
             }
             HStack(spacing: 8) {
                 Button("−100") { setQty(live.effectiveShares - TradeCalculator.shareLotSize) }
-                    .buttonStyle(.bordered).accessibilityLabel("减100股")
+                    .buttonStyle(.bordered).accessibilityLabel(sanitizer.stepMinus100AccessibilityLabel)
                 TextField("数量", value: $qty, format: .number)
                     .multilineTextAlignment(.center).frame(maxWidth: .infinity)
                     .textFieldStyle(.roundedBorder).accessibilityLabel("数量")
@@ -66,7 +91,7 @@ public struct TradeBoxView: View {
                         onQtyFocusChanged?(focused)
                     }
                 Button("+100") { setQty(live.effectiveShares + TradeCalculator.shareLotSize) }
-                    .buttonStyle(.bordered).accessibilityLabel("加100股")
+                    .buttonStyle(.bordered).accessibilityLabel(sanitizer.stepPlus100AccessibilityLabel)
             }
             Text(live.estimateLabel).font(.system(size: 11)).foregroundStyle(.secondary)
             HStack(spacing: 6) {
@@ -91,8 +116,10 @@ public struct TradeBoxView: View {
     private var compactLandscapeBody: some View {
         VStack(spacing: 6) {
             HStack(spacing: 6) {
-                Text(content.action == .buy ? "买入" : "卖出").font(.system(size: 13, weight: .bold)).foregroundStyle(tint)
-                Text("¥\(String(format: "%.2f", content.price))").font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
+                Text(sanitizer.tradeSheetTitle(isBuy: content.action == .buy))
+                    .font(.system(size: 13, weight: .bold)).foregroundStyle(tint)
+                Text(sanitizer.compactCurrentPrice(String(format: "%.2f", content.price)))
+                    .font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
                 Text("·").foregroundStyle(.secondary)
                 Text(live.limitLabel).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.7)
                 Spacer(minLength: 4)
@@ -104,7 +131,7 @@ public struct TradeBoxView: View {
             }
             HStack(spacing: 6) {
                 Button("−100") { setQty(live.effectiveShares - TradeCalculator.shareLotSize) }
-                    .buttonStyle(.bordered).controlSize(.small).accessibilityLabel("减100股")
+                    .buttonStyle(.bordered).controlSize(.small).accessibilityLabel(sanitizer.stepMinus100AccessibilityLabel)
                 TextField("数量", value: $qty, format: .number)
                     .multilineTextAlignment(.center).frame(maxWidth: .infinity)
                     .textFieldStyle(.roundedBorder).accessibilityLabel("数量")
@@ -115,7 +142,7 @@ public struct TradeBoxView: View {
                         onQtyFocusChanged?(focused)
                     }
                 Button("+100") { setQty(live.effectiveShares + TradeCalculator.shareLotSize) }
-                    .buttonStyle(.bordered).controlSize(.small).accessibilityLabel("加100股")
+                    .buttonStyle(.bordered).controlSize(.small).accessibilityLabel(sanitizer.stepPlus100AccessibilityLabel)
                 Button(action: { let s = live.effectiveShares; qty = s; onConfirm(s) }) {
                     Text(live.confirmLabel).lineLimit(1).minimumScaleFactor(0.75)
                 }
@@ -144,7 +171,8 @@ public struct TradeBoxView: View {
     // 写回 qty @State → 字段显示**始终 == 将提交的 effectiveShares**（步进/填入/编辑/确认四处统一）。
     private func normalize(_ raw: Int) -> Int {
         TradeBoxContent(action: content.action, price: content.price, cash: content.cash,
-                        holding: content.holding, fees: content.fees, qty: raw).effectiveShares
+                        holding: content.holding, fees: content.fees, qty: raw,
+                        chartSkin: chartSkin, copySanitizationMode: copySanitizationMode).effectiveShares
     }
     private func setQty(_ raw: Int) { qty = normalize(raw) }
 }

@@ -98,6 +98,10 @@ public final class TrainingEngine {
     public var candleGlyphStyle: CandleGlyphStyle = .default
     /// WP-A1b：局内副图柱状/连续形态样式。
     public var subChartBarStyle: SubChartBarStyle = .default
+    /// WP-A2：局内图表主题皮肤。
+    public var chartSkin: AppChartSkin = .default
+    /// WP-A3：局内界面术语风格（仅非正常红绿盘皮肤下生效）。
+    public var copySanitizationMode: CopySanitizationMode = .default
 
     public var effectiveChartIndicatorConfig: ChartIndicatorConfig {
         chartIndicatorConfig.applying(cycleState: indicatorCycleState)

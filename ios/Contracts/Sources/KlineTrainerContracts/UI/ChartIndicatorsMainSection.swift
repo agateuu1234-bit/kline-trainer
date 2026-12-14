@@ -23,11 +23,25 @@ struct ChartIndicatorsMainSection: View {
     let config: ChartIndicatorConfig
     let mainDescriptors: [IndicatorDescriptor]
     let isEditingEnabled: Bool
+    var chartSkin: AppChartSkin = .default
     let onMutate: (@escaping (inout ChartIndicatorConfig) -> Void) -> Void
 
     @State private var selectedFilter: OverviewMainFilter = .all
     @State private var measuredOrderRowHeight: CGFloat = ChartIndicatorOrderListMetrics.minRowHeight
     @Environment(\.colorScheme) private var colorScheme
+
+    private var destructiveActionColor: Color {
+        guard chartSkin != .normal else {
+            return HomeSurfaceTheme.profitColor(for: colorScheme)
+        }
+        let baseScheme: AppColorScheme = colorScheme == .dark ? .dark : .light
+        let effective = chartSkin.effectiveColorScheme(for: baseScheme)
+        return AppPalette.palette(for: effective, skin: chartSkin).skinTokens.chrome.destructiveActionTint.swiftUIColor
+    }
+
+    private var removeIconColor: Color {
+        chartSkin == .normal ? .red.opacity(0.8) : destructiveActionColor
+    }
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
@@ -98,7 +112,7 @@ private extension ChartIndicatorsMainSection {
                         }
                     }
                     .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(HomeSurfaceTheme.profitColor(for: colorScheme))
+                    .foregroundStyle(destructiveActionColor)
                     .buttonStyle(.plain)
                     .disabled(!isEditingEnabled)
                 }
@@ -130,7 +144,7 @@ private extension ChartIndicatorsMainSection {
                                 }
                             } label: {
                                 Image(systemName: "minus.circle.fill")
-                                    .foregroundStyle(.red.opacity(0.8))
+                                    .foregroundStyle(removeIconColor)
                             }
                             .buttonStyle(.plain)
                             .disabled(!isEditingEnabled)

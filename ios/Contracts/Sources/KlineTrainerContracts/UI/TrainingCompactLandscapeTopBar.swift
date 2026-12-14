@@ -6,6 +6,8 @@ import UIKit
 struct TrainingCompactLandscapeTopBar: View {
     let content: TrainingTopBarContent
     let colorScheme: ColorScheme
+    var chartSkin: AppChartSkin = .default
+    var copySanitizationMode: CopySanitizationMode = .default
     let showsDrawingShell: Bool
     let isDrawingActive: Bool
     let showsTradeButtons: Bool
@@ -17,8 +19,13 @@ struct TrainingCompactLandscapeTopBar: View {
     let onRotateToPortrait: () -> Void
     let onOpenPeriodSheet: () -> Void
     let onOpenIndicatorSheet: () -> Void
+    var onOpenAppearanceSheet: (() -> Void)?
     let onToggleDrawing: () -> Void
     let onEndSession: () -> Void
+
+    private var sanitizer: DisplayTextSanitizer {
+        DisplayTextSanitizer(skin: chartSkin, mode: copySanitizationMode)
+    }
 
     var body: some View {
         HStack(spacing: 6) {
@@ -66,18 +73,19 @@ struct TrainingCompactLandscapeTopBar: View {
     }
 
     private var metricsCluster: some View {
-        let palette = UIChartPalette.forScheme(colorScheme == .dark ? .dark : .light)
+        let baseScheme: AppColorScheme = colorScheme == .dark ? .dark : .light
+        let palette = UIChartPalette.palette(for: chartSkin.effectiveColorScheme(for: baseScheme), skin: chartSkin)
         let pnlColor: Color = content.sessionPnLSign > 0
             ? Color(uiColor: palette.profitRed)
             : (content.sessionPnLSign < 0 ? Color(uiColor: palette.lossGreen) : .secondary)
 
         return HStack(spacing: 8) {
-            compactMetric("总资金", content.totalCapital)
-            compactMetric("成本", content.holdingCostPerShare)
-            compactMetric("股数", content.sharesText)
-            compactMetric("仓位", content.positionShort)
+            compactMetric(sanitizer.topBarTotalCapitalLabel, content.totalCapital)
+            compactMetric(sanitizer.topBarCompactCostLabel, content.holdingCostPerShare)
+            compactMetric(sanitizer.topBarSharesLabel, content.sharesText)
+            compactMetric(sanitizer.topBarPositionLabel, content.positionShort)
             VStack(spacing: 0) {
-                Text("盈亏")
+                Text(sanitizer.topBarCompactPnLLabel)
                     .font(.system(size: 8.5))
                     .foregroundStyle(.secondary)
                 HStack(spacing: 3) {
@@ -106,6 +114,13 @@ struct TrainingCompactLandscapeTopBar: View {
         }
     }
 
+    private var endActionTint: Color {
+        guard chartSkin != .normal else { return .red }
+        let baseScheme: AppColorScheme = colorScheme == .dark ? .dark : .light
+        let appPalette = AppPalette.palette(for: chartSkin.effectiveColorScheme(for: baseScheme), skin: chartSkin)
+        return appPalette.skinTokens.chrome.destructiveActionTint.swiftUIColor
+    }
+
     private var rightCluster: some View {
         HStack(spacing: 4) {
             if !isDrawingActive {
@@ -115,7 +130,7 @@ struct TrainingCompactLandscapeTopBar: View {
                         .frame(width: 34, height: 32)
                         .contentShape(Rectangle())
                 }
-                .accessibilityLabel("本局周期")
+                .accessibilityLabel(sanitizer.topBarPeriodAccessibilityLabel)
                 .accessibilityIdentifier("trainingPeriodButton")
 
                 Button(action: onOpenIndicatorSheet) {
@@ -126,6 +141,17 @@ struct TrainingCompactLandscapeTopBar: View {
                 }
                 .accessibilityLabel("指标")
                 .accessibilityIdentifier("trainingIndicatorButton")
+
+                if let onOpenAppearanceSheet {
+                    Button(action: onOpenAppearanceSheet) {
+                        Image(systemName: "paintpalette")
+                            .font(.system(size: 15, weight: .medium))
+                            .frame(width: 34, height: 32)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel(sanitizer.appearanceButtonAccessibilityLabel)
+                    .accessibilityIdentifier("trainingAppearanceButton")
+                }
 
                 if showsDrawingShell {
                     Button(action: onToggleDrawing) {
@@ -155,8 +181,8 @@ struct TrainingCompactLandscapeTopBar: View {
                         .frame(minHeight: 32)
                         .contentShape(Rectangle())
                 }
-                .tint(.red)
-                .accessibilityLabel("结束本局")
+                .tint(endActionTint)
+                .accessibilityLabel(sanitizer.topBarEndTrainingAccessibilityLabel)
             } else if isReview {
                 Button(action: onEndSession) {
                     Text("结束")
@@ -165,8 +191,8 @@ struct TrainingCompactLandscapeTopBar: View {
                         .frame(minHeight: 32)
                         .contentShape(Rectangle())
                 }
-                .tint(.red)
-                .accessibilityLabel("结束复盘")
+                .tint(endActionTint)
+                .accessibilityLabel(sanitizer.topBarEndReviewAccessibilityLabel)
             }
         }
         .fixedSize()

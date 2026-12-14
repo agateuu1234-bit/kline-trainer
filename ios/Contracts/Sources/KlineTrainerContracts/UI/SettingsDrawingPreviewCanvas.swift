@@ -8,17 +8,26 @@ struct SettingsDrawingPreviewCanvas: View {
     let geometricStyle: DrawingDefaultStyle
     let textStyle: DrawingTextDefaultStyle
     let effectiveScheme: AppColorScheme
+    var chartSkin: AppChartSkin = .default
+
+    private var resolvedScheme: AppColorScheme {
+        chartSkin.effectiveColorScheme(for: effectiveScheme)
+    }
+
+    private var palette: AppPalette {
+        AppPalette.palette(for: resolvedScheme, skin: chartSkin)
+    }
 
     private var strokeColor: Color {
-        swiftUIColor(from: DrawingColorResolver.resolve(geometricStyle.colorToken, scheme: effectiveScheme))
+        swiftUIColor(from: DrawingColorResolver.resolve(geometricStyle.colorToken, scheme: resolvedScheme, skin: chartSkin))
     }
 
     private var textColor: Color {
-        swiftUIColor(from: DrawingColorResolver.resolve(textStyle.textColorToken, scheme: effectiveScheme))
+        swiftUIColor(from: DrawingColorResolver.resolve(textStyle.textColorToken, scheme: resolvedScheme, skin: chartSkin))
     }
 
     private var nodeInkColor: Color {
-        effectiveScheme == .dark ? .white : .black
+        resolvedScheme == .dark ? .white : .black
     }
 
     private var strokeWidth: CGFloat {
@@ -46,26 +55,35 @@ struct SettingsDrawingPreviewCanvas: View {
     }
 
     private var canvasBackground: Color {
-        effectiveScheme == .dark
+        if chartSkin != .normal {
+            return palette.background.swiftUIColor
+        }
+        return resolvedScheme == .dark
             ? Color(red: 0.08, green: 0.10, blue: 0.14)
             : Color(red: 0.96, green: 0.97, blue: 0.99)
     }
 
     private var gridColor: Color {
-        effectiveScheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.08)
+        if chartSkin != .normal {
+            return palette.gridLine.swiftUIColor.opacity(0.6)
+        }
+        return resolvedScheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.08)
     }
 
     private var borderColor: Color {
-        effectiveScheme == .dark ? Color.white.opacity(0.12) : Color.black.opacity(0.12)
+        if chartSkin != .normal {
+            return palette.gridLine.swiftUIColor
+        }
+        return resolvedScheme == .dark ? Color.white.opacity(0.12) : Color.black.opacity(0.12)
     }
 
     private var upCandleColor: Color {
-        let rgba = AppPalette.forScheme(effectiveScheme).candleUp
+        let rgba = palette.candleUp
         return Color(red: rgba.red, green: rgba.green, blue: rgba.blue, opacity: 0.30)
     }
 
     private var downCandleColor: Color {
-        let rgba = AppPalette.forScheme(effectiveScheme).candleDown
+        let rgba = palette.candleDown
         return Color(red: rgba.red, green: rgba.green, blue: rgba.blue, opacity: 0.30)
     }
 
@@ -175,7 +193,7 @@ private extension SettingsDrawingPreviewCanvas {
             let q1 = CGPoint(x: p1.x, y: p1.y + offset)
             let q2 = CGPoint(x: p2.x, y: p2.y + offset)
             let p3 = CGPoint(x: (q1.x + q2.x) * 0.5, y: (q1.y + q2.y) * 0.5)
-            let fillOpacity = ChannelTool.fillOpacity(for: effectiveScheme)
+            let fillOpacity = ChannelTool.fillOpacity(for: resolvedScheme)
             if let clippedMain = TrendLineTool.clipSegmentPoints(p1: p1, p2: p2, subType: geometricStyle.lineSubType, frame: plotFrame),
                let clippedPar = TrendLineTool.clipSegmentPoints(p1: q1, p2: q2, subType: geometricStyle.lineSubType, frame: plotFrame) {
                 let fillPath = Path { p in
@@ -195,7 +213,7 @@ private extension SettingsDrawingPreviewCanvas {
 
         case .rect:
             let rect = CGRect(x: w * 0.24, y: h * 0.22, width: w * 0.52, height: h * 0.54)
-            context.fill(Path(rect), with: .color(strokeColor.opacity(RectTool.fillOpacity(for: effectiveScheme))))
+            context.fill(Path(rect), with: .color(strokeColor.opacity(RectTool.fillOpacity(for: resolvedScheme))))
             context.stroke(Path(rect), with: .color(strokeColor), style: strokeStyle)
             drawRealNode(in: &context, at: rect.origin, diameter: geometricNodeDiameter)
             drawRealNode(in: &context, at: CGPoint(x: rect.maxX, y: rect.maxY), diameter: geometricNodeDiameter)
@@ -339,7 +357,9 @@ private extension SettingsDrawingPreviewCanvas {
         let fgColor: Color
         switch textStyle.textForm {
         case .borderFilled:
-            fgColor = swiftUIColor(from: TextTool.filledForegroundRGBA(token: textStyle.textColorToken, scheme: effectiveScheme))
+            fgColor = swiftUIColor(
+                from: TextTool.filledForegroundRGBA(token: textStyle.textColorToken, scheme: resolvedScheme, skin: chartSkin)
+            )
         case .borderTransparent, .plain:
             fgColor = textColor
         }

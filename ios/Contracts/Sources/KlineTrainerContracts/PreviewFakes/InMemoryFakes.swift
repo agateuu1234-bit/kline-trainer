@@ -547,7 +547,9 @@ public final class InMemorySettingsDAO: SettingsDAO, @unchecked Sendable {
                                chartIndicatorConfig: settings.chartIndicatorConfig,
                                periodPaneConfig: settings.periodPaneConfig,
                                candleGlyphStyle: settings.candleGlyphStyle,
-                               subChartBarStyle: settings.subChartBarStyle)
+                               subChartBarStyle: settings.subChartBarStyle,
+                               chartSkin: settings.chartSkin,
+                               copySanitizationMode: settings.copySanitizationMode)
     }
 
     /// R-plan-24-1：腐坏恢复——写全部键为默认（含 total_capital=默认 10 万）。
