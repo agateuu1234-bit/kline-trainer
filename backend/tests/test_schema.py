@@ -823,7 +823,7 @@ def test_apple_auth_and_outbox_tables_columns_constraints_and_indexes():
     ]
     assert ob_fks == []
     ob_uniques = [
-        c
+        elt
         for elt in ob_tbl.tableElts
         if isinstance(elt, Constraint) and elt.contype == pglast.enums.ConstrType.CONSTR_UNIQUE
     ]

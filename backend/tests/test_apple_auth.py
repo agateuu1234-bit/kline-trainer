@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import base64
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import ipaddress
 import json
-import os
 from pathlib import Path
 import socket
 import ssl
@@ -936,7 +936,7 @@ def test_truncated_revoke_response_is_retryable_and_retains_outbox_ciphertext(
     tmp_path: Path,
 ) -> None:
     from uuid import uuid4
-    from app.apple_auth import AppleAuthService, AppleTokenCipher, SingleOriginHttpsClient
+    from app.apple_auth import AppleAuthService, AppleTokenCipher
     from app.apple_outbox import deliver_outbox_items
     from app.auth_repo import InMemoryAuthRepository
 
@@ -1079,7 +1079,7 @@ def _run_raw_tls_outbox_sequence(
         srv_sock.bind(("127.0.0.1", 0))
         srv_sock.listen(max(8, len(responses) + 2))
         port = srv_sock.getsockname()[1]
-        scripted_by_token = {tok: fn(port) for tok, fn in zip(tokens, responses)}
+        scripted_by_token = {tok: fn(port) for tok, fn in zip(tokens, responses, strict=True)}
         conn_threads: list[threading.Thread] = []
 
         def _handle_conn(raw_conn: socket.socket) -> None:

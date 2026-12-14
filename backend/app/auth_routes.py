@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 import json
 import re
 import time
-from typing import Any, Literal, Optional
+from typing import Annotated, Any, Literal, Optional
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
@@ -761,10 +761,10 @@ async def _best_effort_deliver_handoff(
 async def auth_apple_challenge(
     request: Request,
     body: AppleChallengeRequest,
-    settings: AppSettings = Depends(lease_routes.get_settings),
-    limiter: Optional[Any] = Depends(lease_routes.get_rate_limiter),
-    auth_repo: AuthRepository = Depends(get_auth_repository),
-    apple_auth_service: Optional[AppleAuthService] = Depends(get_apple_auth_service),
+    settings: Annotated[AppSettings, Depends(lease_routes.get_settings)],
+    limiter: Annotated[Optional[Any], Depends(lease_routes.get_rate_limiter)],
+    auth_repo: Annotated[AuthRepository, Depends(get_auth_repository)],
+    apple_auth_service: Annotated[Optional[AppleAuthService], Depends(get_apple_auth_service)],
 ):
     target_user_id: Optional[str] = None
     if body.purpose == "link":
@@ -808,10 +808,10 @@ async def auth_apple_challenge(
 async def auth_apple(
     request: Request,
     body: AppleAuthRequest,
-    settings: AppSettings = Depends(lease_routes.get_settings),
-    limiter: Optional[Any] = Depends(lease_routes.get_rate_limiter),
-    auth_repo: AuthRepository = Depends(get_auth_repository),
-    apple_auth_service: Optional[AppleAuthService] = Depends(get_apple_auth_service),
+    settings: Annotated[AppSettings, Depends(lease_routes.get_settings)],
+    limiter: Annotated[Optional[Any], Depends(lease_routes.get_rate_limiter)],
+    auth_repo: Annotated[AuthRepository, Depends(get_auth_repository)],
+    apple_auth_service: Annotated[Optional[AppleAuthService], Depends(get_apple_auth_service)],
 ):
     rl_resp = _check_auth_rate_limits(request, limiter)
     if rl_resp is not None:
@@ -938,11 +938,11 @@ async def auth_apple(
 async def auth_apple_link(
     request: Request,
     body: AppleLinkRequest,
-    ctx: tuple[TenantIdentity, AppSettings, UserRecord] = Depends(_require_managed_user),
-    limiter: Optional[Any] = Depends(lease_routes.get_rate_limiter),
-    auth_repo: AuthRepository = Depends(get_auth_repository),
-    scrypt_pool: BoundedScryptPool = Depends(get_scrypt_pool),
-    apple_auth_service: Optional[AppleAuthService] = Depends(get_apple_auth_service),
+    ctx: Annotated[tuple[TenantIdentity, AppSettings, UserRecord], Depends(_require_managed_user)],
+    limiter: Annotated[Optional[Any], Depends(lease_routes.get_rate_limiter)],
+    auth_repo: Annotated[AuthRepository, Depends(get_auth_repository)],
+    scrypt_pool: Annotated[BoundedScryptPool, Depends(get_scrypt_pool)],
+    apple_auth_service: Annotated[Optional[AppleAuthService], Depends(get_apple_auth_service)],
 ):
     tenant, settings, user = ctx
     rl_resp = _check_auth_rate_limits(request, limiter)
@@ -1043,12 +1043,12 @@ async def auth_apple_link(
 
 @router.delete("/auth/account")
 async def auth_delete_account(
-    x_confirm_account_deletion: Optional[str] = Header(
-        default=None, alias="X-Confirm-Account-Deletion"
-    ),
-    ctx: tuple[TenantIdentity, AppSettings, UserRecord] = Depends(_require_managed_user),
-    auth_repo: AuthRepository = Depends(get_auth_repository),
-    apple_auth_service: Optional[AppleAuthService] = Depends(get_apple_auth_service),
+    ctx: Annotated[tuple[TenantIdentity, AppSettings, UserRecord], Depends(_require_managed_user)],
+    auth_repo: Annotated[AuthRepository, Depends(get_auth_repository)],
+    apple_auth_service: Annotated[Optional[AppleAuthService], Depends(get_apple_auth_service)],
+    x_confirm_account_deletion: Annotated[
+        Optional[str], Header(alias="X-Confirm-Account-Deletion")
+    ] = None,
 ):
     tenant, settings, _user = ctx
     if x_confirm_account_deletion != "DELETE":

@@ -29,9 +29,6 @@ def test_openapi_1_5_endpoints_and_security_present():
     """OpenAPI 1.7 必须完整登记 15 条路径（含 Sign in with Apple，严禁 /sync/*）与 Bearer JWT。"""
     spec = _load_spec()
     assert spec["info"]["version"] == "1.7"
-    from app.main import app
-
-    assert app.version == "1.7"
     schemes = spec["components"]["securitySchemes"]
     assert schemes["bearerAuth"]["type"] == "http"
     assert schemes["bearerAuth"]["scheme"] == "bearer"

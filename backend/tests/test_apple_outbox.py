@@ -15,7 +15,7 @@ from app.apple_auth import (
     RevokeSucceeded,
     RevokeTerminalFailure,
 )
-from app.auth_repo import AppleOutboxItem, InMemoryAuthRepository
+from app.auth_repo import InMemoryAuthRepository
 
 NOW = datetime(2026, 12, 14, 12, 0, 0, tzinfo=timezone.utc)
 

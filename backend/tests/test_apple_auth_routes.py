@@ -1,7 +1,6 @@
 """HTTP route tests for WP-B2 Sign in with Apple, link, UserProfile, and DELETE /auth/account."""
 from __future__ import annotations
 
-import asyncio
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import ipaddress

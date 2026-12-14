@@ -945,3 +945,7 @@ def test_main_lifespan_wires_and_clears_apple_auth_service(monkeypatch) -> None:
 
     assert auth_routes.get_apple_auth_service() is None
     assert closed["pool"] is True
+
+
+def test_fastapi_app_version_matches_openapi_spec() -> None:
+    assert app.version == "1.7"

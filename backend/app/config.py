@@ -720,7 +720,7 @@ class AppSettings:
             ")"
         )
 
-    def __deepcopy__(self, memo: dict[int, Any]) -> AppSettings:
+    def __deepcopy__(self, _memo: dict[int, Any]) -> AppSettings:
         """All fields on frozen AppSettings are immutable (including MappingProxyType)."""
         return self
 
