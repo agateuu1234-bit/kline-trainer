@@ -432,9 +432,11 @@ public enum SessionPeriodPlanner {
                 currentState: currentState
             )
         case .multiGrid(let template):
+            let previousAvailable = availableOrder(from: currentState.periodOrder, allCandles: allCandles)
             return reconcileMultiGridPane(
                 template: template,
                 available: available,
+                previousAvailable: previousAvailable,
                 firstAvailable: firstAvailable,
                 upper: upper,
                 lower: lower,
@@ -557,6 +559,7 @@ private extension SessionPeriodPlanner {
     static func reconcileMultiGridPane(
         template: MultiGridTemplate,
         available: [Period],
+        previousAvailable: [Period],
         firstAvailable: Period,
         upper: Period,
         lower: Period,
@@ -569,8 +572,18 @@ private extension SessionPeriodPlanner {
             forAvailablePeriodCount: available.count,
             orientation: inferredOrientation
         )
+        let previousFallback = (currentState.activePanel == .lower) ? lower : upper
+        let previousSlots = resolvedSlotPeriods(
+            template: template,
+            availableOrder: previousAvailable,
+            windowStartIndex: currentState.multiGridWindowStartIndex ?? 0,
+            fallbackPeriod: previousFallback
+        )
+        let previousActivePeriod = previousSlots[currentState.activePanel] ?? previousFallback
         if effectiveTemplate == .grid1x1 {
-            let visible = available.contains(upper) ? upper : firstAvailable
+            let visible = available.contains(previousActivePeriod)
+                ? previousActivePeriod
+                : (available.contains(upper) ? upper : firstAvailable)
             let other = adjacentNeighbor(to: visible, in: available)
             let state = SessionPeriodPaneState(
                 periodOrder: available,
@@ -584,13 +597,26 @@ private extension SessionPeriodPlanner {
         }
         let maxStart = max(0, available.count - effectiveTemplate.cellCount)
         let rawStart = currentState.multiGridWindowStartIndex ?? available.firstIndex(of: upper) ?? 0
-        let clampedStart = min(max(0, rawStart), maxStart)
+        var clampedStart = min(max(0, rawStart), maxStart)
+        if let anchorIdx = available.firstIndex(of: previousActivePeriod),
+           !(clampedStart..<(clampedStart + effectiveTemplate.cellCount)).contains(anchorIdx) {
+            clampedStart = (anchorIdx < clampedStart)
+                ? anchorIdx
+                : min(maxStart, anchorIdx - effectiveTemplate.cellCount + 1)
+        }
         let resolvedUpper = available[clampedStart]
         let resolvedLower = (clampedStart + 1 < available.count) ? available[clampedStart + 1] : lower
         let visiblePanels = effectiveTemplate.panelIds
-        let clampedActive = visiblePanels.contains(currentState.activePanel)
-            ? currentState.activePanel
-            : (visiblePanels.first ?? .upper)
+        let newSlots = resolvedSlotPeriods(
+            template: effectiveTemplate,
+            availableOrder: available,
+            windowStartIndex: clampedStart,
+            fallbackPeriod: firstAvailable
+        )
+        let clampedActive = visiblePanels.first(where: { newSlots[$0] == previousActivePeriod })
+            ?? (visiblePanels.contains(currentState.activePanel) ? currentState.activePanel : nil)
+            ?? visiblePanels.first
+            ?? .upper
         let returnSide: PanelId = [.upper, .lower].contains(currentState.singlePaneReturnSide)
             ? currentState.singlePaneReturnSide
             : .lower

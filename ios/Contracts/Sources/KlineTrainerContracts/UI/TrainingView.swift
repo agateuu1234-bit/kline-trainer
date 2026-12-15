@@ -322,13 +322,6 @@ public struct TrainingView: View {
             fallbackPaneMode: fallbackPane
         )
 
-        if engine.sessionMultiGridConfig.template(for: syncKey.orientation) == nil,
-           !engine.paneMode.isMultiGrid,
-           !isExplicitTrigger {
-            lastPadGridSyncKey = syncKey
-            return
-        }
-
         let resolved = MultiGridLayoutResolver.resolve(
             deviceFamily: deviceFamily,
             containerSize: containerSize,
@@ -345,7 +338,8 @@ public struct TrainingView: View {
             currentPaneMode: engine.paneMode,
             lastSyncKey: lastPadGridSyncKey,
             currentSyncKey: syncKey,
-            isExplicitTrigger: isExplicitTrigger
+            isExplicitTrigger: isExplicitTrigger,
+            config: engine.sessionMultiGridConfig
         ) {
             lastPadGridSyncKey = syncKey
             engine.applyPadGridLayout(resolved)

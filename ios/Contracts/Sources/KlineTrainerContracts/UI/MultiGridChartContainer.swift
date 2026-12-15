@@ -31,6 +31,10 @@ struct MultiGridChartContainer<CellContent: View>: View {
             .skinTokens.chrome.activePanelAccent.swiftUIColor.opacity(0.6)
     }
 
+    func activateCellAction(_ panel: PanelId) {
+        onActivateCell(panel)
+    }
+
     var body: some View {
         let rows = template.rows
         let cols = template.columns
@@ -67,7 +71,7 @@ struct MultiGridChartContainer<CellContent: View>: View {
 
             if paneMode.isMultiPanel {
                 Button {
-                    onActivateCell(panelId)
+                    activateCellAction(panelId)
                 } label: {
                     Text("\(panelId.slotIndex + 1)·\(cellPeriod(panelId).shortLabel)")
                         .font(.system(size: 10, weight: .semibold, design: .rounded))

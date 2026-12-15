@@ -259,7 +259,7 @@ public struct ReviewControlBar: View {
                 Menu {
                     ForEach(items, id: \.panel) { item in
                         Button {
-                            activePanel = item.panel
+                            selectActivePanelAction(item.panel)
                         } label: {
                             let prefix = "\(item.panel.slotIndex + 1). \(item.period.shortLabel)"
                             if item.panel == activePanel {
@@ -285,6 +285,10 @@ public struct ReviewControlBar: View {
                 .accessibilityLabel("步进周期 \(activePeriodLabel)")
             }
         }
+    }
+
+    func selectActivePanelAction(_ panel: PanelId) {
+        activePanel = panel
     }
 
     private func singlePeriodPill(label: String) -> some View {

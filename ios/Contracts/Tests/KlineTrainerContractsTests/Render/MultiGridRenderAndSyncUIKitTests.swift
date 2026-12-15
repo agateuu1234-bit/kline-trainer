@@ -192,20 +192,32 @@ struct MultiGridRenderAndSyncUIKitTests {
                 Color.gray.opacity(0.1).id(panel)
             }
         )
-        // Exercise MultiGridChartContainer cell activation callback directly
-        gridView.onActivateCell(.cell4)
-        #expect(activeBinding == .cell4)
-        #expect(engine.activePanel == .cell4)
-        let gridRenderer = ImageRenderer(content: gridView.frame(width: 1024, height: 700))
+        // Exercise MultiGridChartContainer 9-cell frame geometry & button/menu action helpers
+        var reportedFrames: [PanelId: CGRect] = [:]
+        let measuredGrid = gridView
+            .coordinateSpace(name: "chart")
+            .onPreferenceChange(MultiGridPanelFramesKey.self) { next in
+                reportedFrames = next
+            }
+            .frame(width: 1024, height: 700)
+        let gridRenderer = ImageRenderer(content: measuredGrid)
         gridRenderer.scale = 1
         #expect(gridRenderer.uiImage != nil)
+        #expect(reportedFrames.count == 9)
+        for panel in MultiGridTemplate.grid3x3.panelIds {
+            let rect = try? #require(reportedFrames[panel])
+            #expect((rect?.width ?? 0) > 100 && (rect?.height ?? 0) > 100)
+        }
+        gridView.activateCellAction(.cell4)
+        #expect(activeBinding == .cell4)
+        #expect(engine.activePanel == .cell4)
 
         let visiblePeriods = engine.paneMode.visiblePanels.map { ($0, engine.period(of: $0)) }
         let barBinding = Binding<PanelId>(
             get: { engine.activePanel },
             set: { engine.setActivePanel($0) }
         )
-        let tradeBar = TradeActionBar(
+        let rawTradeBar = TradeActionBar(
             content: TradeActionBarContent(price: engine.currentPrice),
             upperPeriod: engine.upperPanel.period,
             lowerPeriod: engine.lowerPanel.period,
@@ -219,14 +231,13 @@ struct MultiGridRenderAndSyncUIKitTests {
             onSell: {},
             onHold: {}
         )
-        .frame(width: 1024)
-        let barRenderer = ImageRenderer(content: tradeBar)
+        let barRenderer = ImageRenderer(content: rawTradeBar.frame(width: 1024))
         barRenderer.scale = 1
         #expect(barRenderer.uiImage != nil)
-        barBinding.wrappedValue = .cell6
+        rawTradeBar.selectActivePanelAction(.cell6)
         #expect(engine.activePanel == .cell6)
 
-        let reviewBar = ReviewControlBar(
+        let rawReviewBar = ReviewControlBar(
             showsJumpToEnd: true,
             price: engine.currentPrice,
             upperPeriod: engine.upperPanel.period,
@@ -236,11 +247,10 @@ struct MultiGridRenderAndSyncUIKitTests {
             visiblePanelPeriods: visiblePeriods,
             onAction: { _ in }
         )
-        .frame(width: 1024)
-        let reviewRenderer = ImageRenderer(content: reviewBar)
+        let reviewRenderer = ImageRenderer(content: rawReviewBar.frame(width: 1024))
         reviewRenderer.scale = 1
         #expect(reviewRenderer.uiImage != nil)
-        barBinding.wrappedValue = .cell7
+        rawReviewBar.selectActivePanelAction(.cell7)
         #expect(engine.activePanel == .cell7)
     }
 
@@ -299,6 +309,49 @@ struct MultiGridRenderAndSyncUIKitTests {
         RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
         #expect(engine.paneMode == .multiGrid(.grid3x3))
         #expect(engine.paneMode.visiblePanels.count == 9)
+
+        // Rotating from explicit portrait 1x1 to inherited landscape restores .dual instead of staying stuck in .single
+        let mixedConfig = MultiGridLayoutConfig(portraitTemplate: .grid1x1, landscapeTemplate: nil)
+        let mixedEngine = Self.makeMultiPeriodEngine(paneMode: .dual, activePanel: .lower, config: mixedConfig)
+        let mixedLifecycle = TrainingSessionLifecycle(engine: mixedEngine, coordinator: coordinator)
+        func renderMixedTrainingView(width: CGFloat, height: CGFloat) -> some View {
+            TrainingView(
+                lifecycle: mixedLifecycle,
+                onExit: {},
+                onSessionEnded: { _ in },
+                onReplaySettlement: { _ in },
+                deviceFamily: .padOrDesktop
+            )
+            .frame(width: width, height: height)
+            .environment(\.horizontalSizeClass, .regular)
+            .environment(\.verticalSizeClass, .regular)
+        }
+        let mixedRenderer = ImageRenderer(content: renderMixedTrainingView(width: 768, height: 1024))
+        mixedRenderer.scale = 1
+        _ = mixedRenderer.uiImage
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+        #expect(mixedEngine.paneMode == .single(.upper))
+
+        mixedRenderer.content = renderMixedTrainingView(width: 1024, height: 768)
+        _ = mixedRenderer.uiImage
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+        #expect(mixedEngine.paneMode == .dual)
+
+        #expect(mixedEngine.togglePaneMode(for: .upper) == .switched(.single(.upper)))
+        mixedRenderer.content = renderMixedTrainingView(width: 1024, height: 768)
+        _ = mixedRenderer.uiImage
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+        #expect(mixedEngine.paneMode == .single(.upper))
+
+        mixedRenderer.content = renderMixedTrainingView(width: 768, height: 1024)
+        _ = mixedRenderer.uiImage
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+        #expect(mixedEngine.paneMode == .single(.upper))
+
+        mixedRenderer.content = renderMixedTrainingView(width: 1024, height: 768)
+        _ = mixedRenderer.uiImage
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+        #expect(mixedEngine.paneMode == .dual)
     }
 
     // MARK: - Block 4: CrosshairSyncBridge through real ChartContainerView.Coordinator instances
@@ -548,6 +601,47 @@ struct MultiGridRenderAndSyncUIKitTests {
         RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
         #expect(legacySingleEngine.paneMode == .single(.lower))
         #expect(legacySingleEngine.activePanel == .lower)
+
+        // Pre-normalization ChartPanelsContainer on .phone renders dualPanelsView (upper+lower only) and never multiGridPanel
+        let unnormalizedPhoneEngine = Self.makeMultiPeriodEngine(paneMode: .multiGrid(.grid2x2), activePanel: .cell2, config: config)
+        var renderedMultiGridContainer = false
+        var mountedPhonePanels: Set<PanelId> = []
+        let phonePanelsContainer = ChartPanelsContainer(
+            engine: unnormalizedPhoneEngine,
+            stylePanelVisible: false,
+            scheme: .light,
+            stylePanelPosition: .bottom,
+            style: DrawingDefaultStyle(),
+            styleEnabled: true,
+            toolType: .horizontal,
+            onStyleChange: { _ in },
+            onSelectTool: { _ in },
+            onTogglePosition: {},
+            deviceFamily: .phone,
+            multiGridPanel: { _ in
+                renderedMultiGridContainer = true
+                return AnyView(Color.clear)
+            },
+            upperPanel: {
+                Color.clear
+                    .frame(height: 150)
+                    .preference(key: MultiGridPanelFramesKey.self, value: [.upper: CGRect(x: 0, y: 0, width: 390, height: 150)])
+            },
+            lowerPanel: {
+                Color.clear
+                    .frame(height: 150)
+                    .preference(key: MultiGridPanelFramesKey.self, value: [.lower: CGRect(x: 0, y: 150, width: 390, height: 150)])
+            }
+        )
+        .onPreferenceChange(MultiGridPanelFramesKey.self) { next in
+            mountedPhonePanels = Set(next.keys)
+        }
+        .frame(width: 390, height: 600)
+        let containerRenderer = ImageRenderer(content: phonePanelsContainer)
+        containerRenderer.scale = 1
+        #expect(containerRenderer.uiImage != nil)
+        #expect(!renderedMultiGridContainer)
+        #expect(mountedPhonePanels == [.upper, .lower])
     }
 }
 #endif

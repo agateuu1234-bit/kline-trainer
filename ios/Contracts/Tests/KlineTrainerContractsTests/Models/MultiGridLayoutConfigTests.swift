@@ -239,6 +239,97 @@ struct MultiGridLayoutConfigTests {
         ))
     }
 
+    @Test("PadGridSyncDecision restores inherited dual after rotating from explicit 1x1 while preserving manual single toggles")
+    func padGridSyncDecisionExplicit1x1ToInheritedRotation() {
+        let all9 = PeriodPaneConfig.allPeriodsSmallToLarge
+        let mixedCfg = MultiGridLayoutConfig(portraitTemplate: .grid1x1, landscapeTemplate: nil)
+        let portraitSize = CGSize(width: 768, height: 1024)
+        let landscapeSize = CGSize(width: 1024, height: 768)
+
+        let portraitKey = MultiGridLayoutResolver.makeSyncKey(
+            deviceFamily: .padOrDesktop,
+            containerSize: portraitSize,
+            isCompactHorizontalSizeClass: false,
+            config: mixedCfg,
+            availableOrder: all9,
+            fallbackPaneMode: .dual
+        )
+        let landscapeKey = MultiGridLayoutResolver.makeSyncKey(
+            deviceFamily: .padOrDesktop,
+            containerSize: landscapeSize,
+            isCompactHorizontalSizeClass: false,
+            config: mixedCfg,
+            availableOrder: all9,
+            fallbackPaneMode: .dual
+        )
+        let landscapeResolved = MultiGridLayoutResolver.resolve(
+            deviceFamily: .padOrDesktop,
+            containerSize: landscapeSize,
+            isCompactHorizontalSizeClass: false,
+            config: mixedCfg,
+            availableOrder: all9,
+            fallbackPaneMode: .dual
+        )
+        #expect(landscapeResolved.effectivePaneMode == .dual)
+
+        // (a) Rotating from explicit portrait 1x1 (.single(.upper)) to landscape inherit (.dual) MUST apply
+        #expect(PadGridSyncDecision.shouldApplyResolvedLayout(
+            resolved: landscapeResolved,
+            currentPaneMode: .single(.upper),
+            lastSyncKey: portraitKey,
+            currentSyncKey: landscapeKey,
+            isExplicitTrigger: false,
+            config: mixedCfg
+        ))
+
+        // (b) Manual toggle .dual -> .single(.upper) in landscape inherit with unchanged key stays preserved
+        #expect(!PadGridSyncDecision.shouldApplyResolvedLayout(
+            resolved: landscapeResolved,
+            currentPaneMode: .single(.upper),
+            lastSyncKey: landscapeKey,
+            currentSyncKey: landscapeKey,
+            isExplicitTrigger: false,
+            config: mixedCfg
+        ))
+
+        // (c) Initial mount (lastSyncKey == nil) with inherited .single(.lower) stays preserved
+        #expect(!PadGridSyncDecision.shouldApplyResolvedLayout(
+            resolved: landscapeResolved,
+            currentPaneMode: .single(.lower),
+            lastSyncKey: nil,
+            currentSyncKey: landscapeKey,
+            isExplicitTrigger: false,
+            config: mixedCfg
+        ))
+
+        // (d) Legacy both-inherit config keeps manual .single(.upper) across rotation
+        let legacyCfg = MultiGridLayoutConfig.default
+        let legacyPortraitKey = MultiGridLayoutResolver.makeSyncKey(
+            deviceFamily: .padOrDesktop,
+            containerSize: portraitSize,
+            isCompactHorizontalSizeClass: false,
+            config: legacyCfg,
+            availableOrder: all9,
+            fallbackPaneMode: .dual
+        )
+        let legacyLandscapeKey = MultiGridLayoutResolver.makeSyncKey(
+            deviceFamily: .padOrDesktop,
+            containerSize: landscapeSize,
+            isCompactHorizontalSizeClass: false,
+            config: legacyCfg,
+            availableOrder: all9,
+            fallbackPaneMode: .dual
+        )
+        #expect(!PadGridSyncDecision.shouldApplyResolvedLayout(
+            resolved: landscapeResolved,
+            currentPaneMode: .single(.upper),
+            lastSyncKey: legacyPortraitKey,
+            currentSyncKey: legacyLandscapeKey,
+            isExplicitTrigger: false,
+            config: legacyCfg
+        ))
+    }
+
     @Test("PaneDisplayMode and SessionPeriodPaneState Codable roundtrip preserves legacy and multiGrid payloads")
     func sessionPeriodPaneStateCodableRoundtrip() throws {
         // Legacy payload without multiGrid fields decodes with nil defaults

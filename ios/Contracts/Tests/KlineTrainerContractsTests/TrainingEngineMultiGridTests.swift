@@ -739,4 +739,34 @@ struct TrainingEngineMultiGridTests {
         #expect(phoneResumed.paneMode == .dual)
         #expect(phoneResumed.period(of: phoneResumed.activePanel) == .weekly)
     }
+
+    @Test("applySessionPeriodOrder preserves active trade period instead of shifting slot index")
+    func applySessionPeriodOrderPreservesActivePeriodIdentity() {
+        let engine = makeEngine(paneMode: .multiGrid(.grid2x2), activePanel: .cell2)
+        // [m1, m3, m5, m15] with .cell2 active -> active period is .m5
+        #expect(engine.period(of: .upper) == .m1)
+        #expect(engine.period(of: .lower) == .m3)
+        #expect(engine.period(of: .cell2) == .m5)
+        #expect(engine.period(of: .cell3) == .m15)
+        #expect(engine.period(of: engine.activePanel) == .m5)
+
+        // Disabling .m1 shifts window to [m3, m5, m15, m30]; active panel must track .m5 (.lower)
+        engine.applySessionPeriodOrder([.m3, .m5, .m15, .m30, .m60, .daily, .weekly, .monthly])
+        #expect(engine.paneMode == .multiGrid(.grid2x2))
+        #expect(engine.activePanel == .lower)
+        #expect(engine.period(of: engine.activePanel) == .m5)
+
+        // Move active panel to .m30 (.cell3 at index 3), then prepend .m1 back; window must keep .m30 visible and active
+        engine.setActivePanel(.cell3)
+        #expect(engine.period(of: engine.activePanel) == .m30)
+        engine.applySessionPeriodOrder(PeriodPaneConfig.allPeriodsSmallToLarge)
+        #expect(engine.period(of: engine.activePanel) == .m30)
+
+        // Disabling the currently active period (.m30) falls back cleanly to a valid visible panel
+        let orderWithoutM30 = PeriodPaneConfig.allPeriodsSmallToLarge.filter { $0 != .m30 }
+        engine.applySessionPeriodOrder(orderWithoutM30)
+        #expect(engine.paneMode == .multiGrid(.grid2x2))
+        #expect(engine.paneMode.visiblePanels.contains(engine.activePanel))
+        #expect(engine.period(of: engine.activePanel) != .m30)
+    }
 }

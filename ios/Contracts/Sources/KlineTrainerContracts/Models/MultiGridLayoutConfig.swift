@@ -258,10 +258,22 @@ public enum PadGridSyncDecision {
         currentPaneMode: PaneDisplayMode,
         lastSyncKey: PadGridLayoutSyncKey?,
         currentSyncKey: PadGridLayoutSyncKey,
-        isExplicitTrigger: Bool
+        isExplicitTrigger: Bool,
+        config: MultiGridLayoutConfig? = nil
     ) -> Bool {
         if isExplicitTrigger {
             return true
+        }
+        if let config,
+           config.template(for: currentSyncKey.orientation) == nil,
+           !currentPaneMode.isMultiGrid {
+            guard let previousKey = lastSyncKey else {
+                return false
+            }
+            if previousKey.orientation != currentSyncKey.orientation {
+                return config.template(for: previousKey.orientation) != nil
+            }
+            return previousKey.desiredTemplate != currentSyncKey.desiredTemplate
         }
         if lastSyncKey != currentSyncKey {
             return true
