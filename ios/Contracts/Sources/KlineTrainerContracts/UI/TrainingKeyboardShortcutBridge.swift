@@ -32,6 +32,7 @@ final class TrainingKeyboardShortcutHostController: UIViewController {
     private lazy var cachedKeyCommands: [UIKeyCommand] = buildKeyCommands()
     private let emptyInputView = makeEmptyShortcutInputView()
     var responderLookupRootProvider: (() -> UIView?)?
+    private(set) var responderClaimAttempts = 0
 
     init(
         context: TrainingKeyboardShortcutContext,
@@ -43,6 +44,19 @@ final class TrainingKeyboardShortcutHostController: UIViewController {
         super.init(nibName: nil, bundle: nil)
         inputAssistantItem.leadingBarButtonGroups = []
         inputAssistantItem.trailingBarButtonGroups = []
+        let center = NotificationCenter.default
+        center.addObserver(
+            self,
+            selector: #selector(handleTextInputDidEndEditing(_:)),
+            name: UITextField.textDidEndEditingNotification,
+            object: nil
+        )
+        center.addObserver(
+            self,
+            selector: #selector(handleTextInputDidEndEditing(_:)),
+            name: UITextView.textDidEndEditingNotification,
+            object: nil
+        )
     }
 
     @available(*, unavailable)
@@ -89,9 +103,19 @@ final class TrainingKeyboardShortcutHostController: UIViewController {
 
     func tearDownResponder() {
         isSuppressed = true
+        NotificationCenter.default.removeObserver(self)
         if let hostView = view as? ResponderHostView {
             hostView.isSuppressed = true
         }
+        resignShortcutResponderIfNeeded()
+    }
+
+    @objc private func handleTextInputDidEndEditing(_ notification: Notification) {
+        guard !isSuppressed else { return }
+        scheduleClaimFirstResponderIfEligible()
+    }
+
+    private func resignShortcutResponderIfNeeded() {
         if isFirstResponder {
             resignFirstResponder()
         } else if viewIfLoaded?.isFirstResponder == true {
@@ -99,27 +123,38 @@ final class TrainingKeyboardShortcutHostController: UIViewController {
         }
     }
 
+    private func scheduleClaimFirstResponderIfEligible() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self,
+                  !self.isSuppressed,
+                  (self.responderLookupRootProvider?() ?? self.viewIfLoaded?.window) != nil,
+                  !self.hasActiveTextInputFirstResponder(),
+                  !self.isFirstResponder else {
+                return
+            }
+            self.responderClaimAttempts += 1
+            _ = self.becomeFirstResponder()
+        }
+    }
+
     private func syncResponderState(previousSuppressed: Bool, forceClaim: Bool) {
-        if isSuppressed || hasActiveTextInputFirstResponder() {
-            if isFirstResponder {
-                resignFirstResponder()
-            } else if viewIfLoaded?.isFirstResponder == true {
-                viewIfLoaded?.resignFirstResponder()
+        if isSuppressed {
+            resignShortcutResponderIfNeeded()
+            return
+        }
+
+        if hasActiveTextInputFirstResponder() {
+            resignShortcutResponderIfNeeded()
+            // If suppression just lifted while UIKit is still resigning the dismissing text input,
+            // schedule a deferred re-claim check so focus is recovered once the text field tears down.
+            if forceClaim || previousSuppressed {
+                scheduleClaimFirstResponderIfEligible()
             }
             return
         }
 
-        if forceClaim || previousSuppressed {
-            DispatchQueue.main.async { [weak self] in
-                guard let self,
-                      !self.isSuppressed,
-                      self.viewIfLoaded?.window != nil,
-                      !self.hasActiveTextInputFirstResponder(),
-                      !self.isFirstResponder else {
-                    return
-                }
-                _ = self.becomeFirstResponder()
-            }
+        if forceClaim || previousSuppressed || !isFirstResponder {
+            scheduleClaimFirstResponderIfEligible()
         }
     }
 

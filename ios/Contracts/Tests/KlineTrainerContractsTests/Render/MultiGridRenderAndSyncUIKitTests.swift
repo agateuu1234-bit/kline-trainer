@@ -769,7 +769,7 @@ struct MultiGridRenderAndSyncUIKitTests {
     }
 
     @Test("UIKit 键盘桥接：1-9 数字键直达多宫格活跃格切换，且 UITextField 聚焦时不抢占数字输入")
-    func multiGridUIKitKeyboardBridgeNumericAndTextFieldIsolation() throws {
+    func multiGridUIKitKeyboardBridgeNumericAndTextFieldIsolation() async throws {
         @MainActor
         final class SimulatedFirstResponderTextField: UITextField {
             var simulatedFirstResponder = false
@@ -867,13 +867,15 @@ struct MultiGridRenderAndSyncUIKitTests {
         controller.responderLookupRootProvider = { container }
 
         let cmd2 = try #require(commands3x3.first { $0.input == "2" && $0.modifierFlags == [] })
+        let cmd2Selector = try #require(cmd2.action)
         let cmd3 = try #require(commands3x3.first { $0.input == "3" && $0.modifierFlags == [] })
+        let cmd3Selector = try #require(cmd3.action)
 
         textField.simulatedFirstResponder = true
         #expect(controller.keyCommands == nil)
         textField.insertText("34")
         #expect(textField.text == "34")
-        controller.perform(try #require(cmd3.action), with: cmd3)
+        controller.perform(cmd3Selector, with: cmd3)
         #expect(engine.activePanel == .cell3)
         #expect(dispatchedActions.count == actionsBefore2x2 + 4)
 
@@ -881,7 +883,7 @@ struct MultiGridRenderAndSyncUIKitTests {
         textField.simulatedFirstResponder = false
         let restoredCommands = try #require(controller.keyCommands)
         #expect((1...9).allSatisfy { d in restoredCommands.contains { $0.input == "\(d)" && $0.modifierFlags == [] } })
-        controller.perform(try #require(cmd2.action), with: cmd2)
+        controller.perform(cmd2Selector, with: cmd2)
         #expect(engine.activePanel == .lower)
         #expect(dispatchedActions.count == actionsBefore2x2 + 5)
 
@@ -893,9 +895,31 @@ struct MultiGridRenderAndSyncUIKitTests {
         #expect(!controller.canBecomeFirstResponder)
         #expect(controller.keyCommands == nil)
         let cmd4 = try #require(commands3x3.first { $0.input == "4" && $0.modifierFlags == [] })
-        controller.perform(try #require(cmd4.action), with: cmd4)
+        let cmd4Selector = try #require(cmd4.action)
+        controller.perform(cmd4Selector, with: cmd4)
         #expect(engine.activePanel == .lower)
         #expect(dispatchedActions.count == actionsBefore2x2 + 5)
+
+        // Post-blur TradeBox dismissal race: SwiftUI clears isTextInputActive while UITextField is still resigning,
+        // then UITextField tears down & posts textDidEndEditingNotification -> deferred responder re-claim recovers.
+        textField.simulatedFirstResponder = true
+        controller.updateState(
+            context: makeShortcutContext(paneMode: engine.paneMode, isTextInputActive: false),
+            onAction: controller.onAction
+        )
+        let attemptsBeforeBlur = controller.responderClaimAttempts
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(controller.responderClaimAttempts == attemptsBeforeBlur)
+        #expect(controller.keyCommands == nil)
+
+        textField.simulatedFirstResponder = false
+        NotificationCenter.default.post(name: UITextField.textDidEndEditingNotification, object: textField)
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(controller.responderClaimAttempts > attemptsBeforeBlur)
+        #expect(controller.keyCommands != nil)
+        controller.perform(cmd3Selector, with: cmd3)
+        #expect(engine.activePanel == .cell2)
+        #expect(dispatchedActions.count == actionsBefore2x2 + 6)
     }
 }
 #endif
