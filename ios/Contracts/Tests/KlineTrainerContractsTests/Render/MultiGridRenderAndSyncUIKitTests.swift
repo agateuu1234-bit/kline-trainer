@@ -767,5 +767,135 @@ struct MultiGridRenderAndSyncUIKitTests {
         #expect(!renderedMultiGridContainer)
         #expect(mountedPhonePanels == [.upper, .lower])
     }
+
+    @Test("UIKit 键盘桥接：1-9 数字键直达多宫格活跃格切换，且 UITextField 聚焦时不抢占数字输入")
+    func multiGridUIKitKeyboardBridgeNumericAndTextFieldIsolation() throws {
+        @MainActor
+        final class SimulatedFirstResponderTextField: UITextField {
+            var simulatedFirstResponder = false
+            override var isFirstResponder: Bool { simulatedFirstResponder }
+        }
+
+        let engine = Self.makeMultiPeriodEngine(paneMode: .multiGrid(.grid3x3), activePanel: .upper)
+        var dispatchedActions: [TrainingKeyboardAction] = []
+
+        func makeShortcutContext(paneMode: PaneDisplayMode, isTextInputActive: Bool = false) -> TrainingKeyboardShortcutContext {
+            TrainingKeyboardShortcutContext(
+                canAdvance: true,
+                canBuySell: true,
+                canBuy: true,
+                canSell: true,
+                paneMode: paneMode,
+                isTradeBoxOpen: false,
+                hasCrosshair: false,
+                isDrawingActive: false,
+                isTextInputActive: isTextInputActive,
+                hasBlockingModalOrAlert: false
+            )
+        }
+
+        let controller = TrainingKeyboardShortcutHostController(
+            context: makeShortcutContext(paneMode: engine.paneMode),
+            onAction: { action in
+                dispatchedActions.append(action)
+                if case .selectActivePanel(let panel) = action {
+                    engine.setActivePanel(panel)
+                }
+            }
+        )
+        controller.loadViewIfNeeded()
+
+        let commands3x3 = try #require(controller.keyCommands)
+        let expectedSpecialInputs: [String] = [
+            " ", UIKeyCommand.inputUpArrow, UIKeyCommand.inputDownArrow, UIKeyCommand.inputEscape, "b", "s"
+        ]
+        for special in expectedSpecialInputs {
+            #expect(commands3x3.contains { $0.input == special && $0.action != nil })
+        }
+
+        for digit in 1...9 {
+            let key = "\(digit)"
+            let cmd = try #require(
+                commands3x3.first { $0.input == key && $0.modifierFlags == [] },
+                "Missing UIKeyCommand for digit \(digit)"
+            )
+            let selector = try #require(cmd.action)
+            controller.perform(selector, with: cmd)
+            let expectedPanel = PanelId.allSlots[digit - 1]
+            #expect(engine.activePanel == expectedPanel)
+            #expect(engine.period(of: engine.activePanel) == engine.period(of: expectedPanel))
+        }
+        #expect(dispatchedActions.count == 9)
+
+        // Switch to 2x2: digits 1..4 select upper/lower/cell2/cell3, while 5..9 are ignored safely
+        engine.applyPadGridLayout(
+            MultiGridLayoutResolver.resolve(
+                deviceFamily: .padOrDesktop,
+                containerSize: CGSize(width: 1194, height: 834),
+                isCompactHorizontalSizeClass: false,
+                config: MultiGridLayoutConfig(portraitTemplate: .grid2x2, landscapeTemplate: .grid2x2),
+                availableOrder: engine.availableSessionPeriodOrder,
+                fallbackPaneMode: .dual
+            )
+        )
+        controller.updateState(
+            context: makeShortcutContext(paneMode: engine.paneMode),
+            onAction: controller.onAction
+        )
+        let actionsBefore2x2 = dispatchedActions.count
+        for digit in 1...4 {
+            let cmd = try #require(commands3x3.first { $0.input == "\(digit)" && $0.modifierFlags == [] })
+            let selector = try #require(cmd.action)
+            controller.perform(selector, with: cmd)
+            #expect(engine.activePanel == PanelId.allSlots[digit - 1])
+        }
+        #expect(dispatchedActions.count == actionsBefore2x2 + 4)
+
+        for digit in 5...9 {
+            let cmd = try #require(commands3x3.first { $0.input == "\(digit)" && $0.modifierFlags == [] })
+            let selector = try #require(cmd.action)
+            controller.perform(selector, with: cmd)
+            #expect(engine.activePanel == .cell3)
+        }
+        #expect(dispatchedActions.count == actionsBefore2x2 + 4)
+
+        // Focused UITextField receives digits without UIKit keyCommands intercepting or changing activePanel
+        let container = UIView(frame: CGRect(x: 0, y: 0, width: 400, height: 200))
+        let textField = SimulatedFirstResponderTextField(frame: CGRect(x: 0, y: 0, width: 120, height: 36))
+        container.addSubview(controller.view)
+        container.addSubview(textField)
+        controller.responderLookupRootProvider = { container }
+
+        let cmd2 = try #require(commands3x3.first { $0.input == "2" && $0.modifierFlags == [] })
+        let cmd3 = try #require(commands3x3.first { $0.input == "3" && $0.modifierFlags == [] })
+
+        textField.simulatedFirstResponder = true
+        #expect(controller.keyCommands == nil)
+        textField.insertText("34")
+        #expect(textField.text == "34")
+        controller.perform(try #require(cmd3.action), with: cmd3)
+        #expect(engine.activePanel == .cell3)
+        #expect(dispatchedActions.count == actionsBefore2x2 + 4)
+
+        // Blur restores 1-9 keyCommands and dispatch resumes
+        textField.simulatedFirstResponder = false
+        let restoredCommands = try #require(controller.keyCommands)
+        #expect((1...9).allSatisfy { d in restoredCommands.contains { $0.input == "\(d)" && $0.modifierFlags == [] } })
+        controller.perform(try #require(cmd2.action), with: cmd2)
+        #expect(engine.activePanel == .lower)
+        #expect(dispatchedActions.count == actionsBefore2x2 + 5)
+
+        // SwiftUI-driven text input suppression also disables responder eligibility & keyCommands
+        controller.updateState(
+            context: makeShortcutContext(paneMode: engine.paneMode, isTextInputActive: true),
+            onAction: controller.onAction
+        )
+        #expect(!controller.canBecomeFirstResponder)
+        #expect(controller.keyCommands == nil)
+        let cmd4 = try #require(commands3x3.first { $0.input == "4" && $0.modifierFlags == [] })
+        controller.perform(try #require(cmd4.action), with: cmd4)
+        #expect(engine.activePanel == .lower)
+        #expect(dispatchedActions.count == actionsBefore2x2 + 5)
+    }
 }
 #endif

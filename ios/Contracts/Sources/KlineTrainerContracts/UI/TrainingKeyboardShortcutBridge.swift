@@ -31,6 +31,7 @@ final class TrainingKeyboardShortcutHostController: UIViewController {
 
     private lazy var cachedKeyCommands: [UIKeyCommand] = buildKeyCommands()
     private let emptyInputView = makeEmptyShortcutInputView()
+    var responderLookupRootProvider: (() -> UIView?)?
 
     init(
         context: TrainingKeyboardShortcutContext,
@@ -64,7 +65,7 @@ final class TrainingKeyboardShortcutHostController: UIViewController {
     override var inputView: UIView? { emptyInputView }
 
     override var keyCommands: [UIKeyCommand]? {
-        isSuppressed ? nil : cachedKeyCommands
+        (isSuppressed || hasActiveTextInputFirstResponder()) ? nil : cachedKeyCommands
     }
 
     override func viewDidAppear(_ animated: Bool) {
@@ -124,7 +125,7 @@ final class TrainingKeyboardShortcutHostController: UIViewController {
 
     private func buildKeyCommands() -> [UIKeyCommand] {
         let selector = #selector(handleShortcutKeyCommand(_:))
-        let commands: [UIKeyCommand] = [
+        var commands: [UIKeyCommand] = [
             UIKeyCommand(input: " ", modifierFlags: [], action: selector),
             UIKeyCommand(input: UIKeyCommand.inputUpArrow, modifierFlags: [], action: selector),
             UIKeyCommand(input: UIKeyCommand.inputDownArrow, modifierFlags: [], action: selector),
@@ -132,10 +133,11 @@ final class TrainingKeyboardShortcutHostController: UIViewController {
             UIKeyCommand(input: "b", modifierFlags: [], action: selector),
             UIKeyCommand(input: "b", modifierFlags: .shift, action: selector),
             UIKeyCommand(input: "s", modifierFlags: [], action: selector),
-            UIKeyCommand(input: "s", modifierFlags: .shift, action: selector),
-            UIKeyCommand(input: "1", modifierFlags: [], action: selector),
-            UIKeyCommand(input: "2", modifierFlags: [], action: selector)
+            UIKeyCommand(input: "s", modifierFlags: .shift, action: selector)
         ]
+        for digit in 1...9 {
+            commands.append(UIKeyCommand(input: "\(digit)", modifierFlags: [], action: selector))
+        }
         for command in commands {
             command.wantsPriorityOverSystemBehavior = true
         }
@@ -157,8 +159,8 @@ final class TrainingKeyboardShortcutHostController: UIViewController {
     }
 
     private func hasActiveTextInputFirstResponder() -> Bool {
-        guard let window = viewIfLoaded?.window else { return false }
-        return Self.findFirstResponder(in: window) is UITextInput
+        guard let rootView = responderLookupRootProvider?() ?? viewIfLoaded?.window else { return false }
+        return Self.findFirstResponder(in: rootView) is UITextInput
     }
 
     private static func findFirstResponder(in view: UIView) -> UIResponder? {
