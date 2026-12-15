@@ -257,42 +257,22 @@ enum CrosshairLayout {
         subCharts: [SubChartRenderData] = []
     ) -> SyncedCrosshairResolved? {
         guard let target,
-              !candles.isEmpty,
-              candles.indices.contains(target.snappedIndex) else {
+              let snappedX = resolveSyncedSnappedX(target: target, mapper: mapper, candles: candles) else {
             return nil
         }
         let frame = mapper.viewport.mainChartFrame
-        let step = mapper.viewport.geometry.candleStep
-        guard frame.width > 0, frame.height > 0, step.isFinite, step > 0 else {
-            return nil
-        }
-        let snappedX = mapper.indexToX(target.snappedIndex)
-        guard snappedX.isFinite, snappedX >= frame.minX, snappedX <= frame.maxX else {
-            return nil
-        }
-
         let verticalTop = frames?.mainChart.minY ?? frame.minY
         let verticalBottom = frames?.contentBottomY ?? (subCharts.last?.frame.maxY ?? frame.maxY)
         let verticalLine = CrosshairLines.LineSegment(
             from: CGPoint(x: snappedX, y: verticalTop),
             to: CGPoint(x: snappedX, y: verticalBottom)
         )
-
-        let timeWidth: CGFloat = 120
-        let timeHeight: CGFloat = 18
-        let maxTimeX = max(frame.minX, frame.maxX - timeWidth)
-        let timeX = min(max(snappedX - timeWidth / 2, frame.minX), maxTimeX)
-        let timeRect = CGRect(
-            x: timeX,
-            y: verticalBottom - timeHeight,
-            width: timeWidth,
-            height: timeHeight
+        let timeLabel = makeSyncedTimeLabel(
+            snappedX: snappedX,
+            frame: frame,
+            bottomY: verticalBottom,
+            timestamp: candles[target.snappedIndex].datetime
         )
-        let timeLabel = CrosshairResolved.Label(
-            rect: timeRect,
-            text: Self.formatTimeLabel(candles[target.snappedIndex].datetime)
-        )
-
         let bandRect = resolveHighlightBandRect(
             range: target.highlightIndexRange,
             mapper: mapper,
@@ -306,6 +286,34 @@ enum CrosshairLayout {
             snappedIndex: target.snappedIndex,
             highlightBandRect: bandRect
         )
+    }
+
+    private static func resolveSyncedSnappedX(
+        target: SyncedCrosshairTarget,
+        mapper: CoordinateMapper,
+        candles: ArraySlice<KLineCandle>
+    ) -> CGFloat? {
+        guard !candles.isEmpty, candles.indices.contains(target.snappedIndex) else { return nil }
+        let frame = mapper.viewport.mainChartFrame
+        let step = mapper.viewport.geometry.candleStep
+        guard frame.width > 0, frame.height > 0, step.isFinite, step > 0 else { return nil }
+        let snappedX = mapper.indexToX(target.snappedIndex)
+        guard snappedX.isFinite, snappedX >= frame.minX, snappedX <= frame.maxX else { return nil }
+        return snappedX
+    }
+
+    private static func makeSyncedTimeLabel(
+        snappedX: CGFloat,
+        frame: CGRect,
+        bottomY: CGFloat,
+        timestamp: Int64
+    ) -> CrosshairResolved.Label {
+        let timeWidth: CGFloat = 120
+        let timeHeight: CGFloat = 18
+        let maxTimeX = max(frame.minX, frame.maxX - timeWidth)
+        let timeX = min(max(snappedX - timeWidth / 2, frame.minX), maxTimeX)
+        let timeRect = CGRect(x: timeX, y: bottomY - timeHeight, width: timeWidth, height: timeHeight)
+        return CrosshairResolved.Label(rect: timeRect, text: Self.formatTimeLabel(timestamp))
     }
 
     private static func resolveHighlightBandRect(

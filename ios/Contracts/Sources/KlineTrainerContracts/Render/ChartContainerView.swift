@@ -103,32 +103,32 @@ public struct ChartContainerView: UIViewRepresentable {
     public final class Coordinator {
         var panel: PanelId
         weak var engine: TrainingEngine?
-        private weak var view: KLineView?
-        private let arbiter = ChartGestureArbiter()
+        weak var view: KLineView?
+        let arbiter = ChartGestureArbiter()
         /// P1b-1a-ii D39：画线状态**不再**由 Coordinator 私有持有 —— 真相在 `engine.drawingSession`
         /// （共享容器）。Coordinator 只做「tap → 锚点」的逆映射与投影，不存任何画线状态。
         private let inputController: DrawingInputController = DefaultDrawingInputController()
         /// 视图层瞬态十字光标（D3，不进 engine）。RFC-C：黏滞——长按进入、点击才清。
-        public private(set) var crosshairPoint: CGPoint?
+        public internal(set) var crosshairPoint: CGPoint?
         /// RFC-C 黏滞模式是否激活（= crosshairPoint 已置且未点击退出）。
-        private var crosshairActive = false
+        var crosshairActive = false
         /// RFC-C 吸附 haptic 去重：上次吸附到的 candle index。
-        private var lastSnappedIndex: Int?
+        var lastSnappedIndex: Int?
         /// RFC-C 吸附震动发生器（UIKit）。
         private let snapHaptic = UIImpactFeedbackGenerator(style: .light)
         /// RFC-C 跨面板光标互斥：写共享 crosshairOwner（updateUIView 每帧刷新；仅手势回调/延后调用，不在 view-update 期同步改 @State）。
-        private var setCrosshairOwner: ((PanelId?) -> Void)?
+        var setCrosshairOwner: ((PanelId?) -> Void)?
         /// RFC-E follow-up（tap-anywhere）：上一次 sync 观察到的共享 owner（供 self→nil 跃迁判定 + 谓词读）。
-        private var lastSyncedOwner: PanelId?
+        var lastSyncedOwner: PanelId?
         /// 顶栏 / 相邻面板顶边容差区点击转发桥（weak，生命周期归 TrainingView @State）。
         private weak var drawingTapBridge: ChartDrawingTapBridge?
         /// WP-A4：跨屏十字光标状态广播桥（weak，生命周期归 TrainingView @State）。
-        private weak var crosshairSyncBridge: CrosshairSyncBridge?
+        weak var crosshairSyncBridge: CrosshairSyncBridge?
         /// WP-A4：本面板作为联动屏时的实时对齐目标（主控时为 nil）。
-        private var syncedCrosshairTarget: SyncedCrosshairTarget?
-        private var lastSyncedPeriod: Period?
-        private var lastSyncedPaneMode: PaneDisplayMode?
-        private var lastPublishedSyncState: CrosshairSyncState?
+        var syncedCrosshairTarget: SyncedCrosshairTarget?
+        var lastSyncedPeriod: Period?
+        var lastSyncedPaneMode: PaneDisplayMode?
+        var lastPublishedSyncState: CrosshairSyncState?
         var syncedCrosshairTargetForTesting: SyncedCrosshairTarget? { syncedCrosshairTarget }
         /// D1：面板顶条切换单/双屏与点击切红框回调。
         var onTogglePane: (() -> Void)?
@@ -529,7 +529,7 @@ public struct ChartContainerView: UIViewRepresentable {
         /// P1b-1a-ii D42：「现在能不能画」的**唯一判据** = 全局会话开关。
         /// **不得**再读面板 `interactionMode` 作第二判据（两个判据必然漂移；引擎侧不变量
         /// 「drawingModeActive ⇔ 两面板 .drawing」由 begin/endDrawingSessionIfActive 维持）。
-        private func isDrawing(engine: TrainingEngine) -> Bool {
+        func isDrawing(engine: TrainingEngine) -> Bool {
             engine.drawingSession.drawingModeActive
         }
 
@@ -557,7 +557,7 @@ public struct ChartContainerView: UIViewRepresentable {
         }
 
         /// 设置/清空主操作屏或联动屏十字光标并即时重渲染（视图层瞬态，不经 SwiftUI observation）。
-        private func setCrosshair(_ point: CGPoint?) {
+        func setCrosshair(_ point: CGPoint?) {
             crosshairPoint = point
             guard let view, let engine else { return }
             // Wave 3 13c-R1：crosshair 旁路 make 用独立区间名（make-crosshair-*），与 update-pass make 分离
@@ -581,15 +581,8 @@ public struct ChartContainerView: UIViewRepresentable {
             view.renderState = newState
         }
 
-        private func setSyncedCrosshair(_ target: SyncedCrosshairTarget?) {
-            syncedCrosshairTarget = target
-            if !crosshairActive {
-                setCrosshair(nil)
-            }
-        }
-
         /// B2.6 §1.3 进入黏滞十字光标：放开至主图 + 全部可见副图区域；顶部图例安全带外守卫仍生效。
-        private func enterCrosshair(at location: CGPoint) {
+        func enterCrosshair(at location: CGPoint) {
             guard let view else { return }
             let state = view.renderState
             let vp = state.viewport
@@ -613,7 +606,7 @@ public struct ChartContainerView: UIViewRepresentable {
         }
 
         /// B2.6 §1.3 移动光标：允许在主图与全部可见副图之间连续滑动；越界则保留上次有效位置，不消失。
-        private func moveCrosshair(to location: CGPoint) {
+        func moveCrosshair(to location: CGPoint) {
             guard let view else { return }
             let state = view.renderState
             let vp = state.viewport
@@ -651,235 +644,12 @@ public struct ChartContainerView: UIViewRepresentable {
 
         /// RFC-C 退出黏滞：清光标 + arbiter 解冻 + 复位 haptic 去重。
         /// `releaseOwnership`：user 主动退出（点击）/进画线 → true 释放共享 owner；被另一面板接管退出 → false（对方持有，不碰）。
-        private func exitCrosshair(releaseOwnership: Bool = true) {
+        func exitCrosshair(releaseOwnership: Bool = true) {
             demotePrimaryCrosshair(clearSyncedTarget: true)
             if releaseOwnership {
                 crosshairSyncBridge?.clear()
                 setCrosshairOwner?(nil)
             }
-        }
-
-        private func demotePrimaryCrosshair(clearSyncedTarget: Bool) {
-            crosshairActive = false
-            arbiter.crosshairMode = false
-            lastSnappedIndex = nil
-            lastPublishedSyncState = nil
-            if clearSyncedTarget {
-                syncedCrosshairTarget = nil
-            }
-            setCrosshair(nil)
-        }
-
-        func enterCrosshairForTesting(at location: CGPoint) { enterCrosshair(at: location) }
-        func moveCrosshairForTesting(to location: CGPoint) { moveCrosshair(to: location) }
-        func exitCrosshairForTesting() { exitCrosshair(releaseOwnership: true) }
-
-        func syncCrosshairBridge(panel: PanelId, bridge: CrosshairSyncBridge?) {
-            if self.crosshairSyncBridge !== bridge || self.panel != panel {
-                self.crosshairSyncBridge?.unregister(panel: self.panel, owner: self)
-            }
-            self.crosshairSyncBridge = bridge
-            bridge?.register(panel: panel, owner: self) { [weak self] state in
-                self?.applySyncedCrosshair(state)
-            }
-        }
-
-        func unregisterCrosshairSyncBridge() {
-            crosshairSyncBridge?.unregister(panel: panel, owner: self)
-            crosshairSyncBridge = nil
-        }
-
-        private func reconcileCrosshairLifecycleInSync(
-            engine: TrainingEngine,
-            crosshairOwner: PanelId?,
-            drawing: Bool
-        ) {
-            let currentPeriod = (panel == .upper) ? engine.upperPanel.period : engine.lowerPanel.period
-            let periodChanged = lastSyncedPeriod != nil && lastSyncedPeriod != currentPeriod
-            let paneModeChanged = lastSyncedPaneMode != nil && lastSyncedPaneMode != engine.paneMode
-            lastSyncedPeriod = currentPeriod
-            lastSyncedPaneMode = engine.paneMode
-            if (periodChanged || paneModeChanged) && (crosshairActive || syncedCrosshairTarget != nil) {
-                demotePrimaryCrosshair(clearSyncedTarget: true)
-                scheduleAsyncBridgeClear()
-            }
-
-            switch CrosshairTapResolver.resolveSyncExit(
-                incomingOwner: crosshairOwner,
-                previousOwner: lastSyncedOwner,
-                panel: panel,
-                crosshairActive: crosshairActive
-            ) {
-            case .exitTakenOver:
-                demotePrimaryCrosshair(clearSyncedTarget: false)
-            case .exitOwnerCleared:
-                demotePrimaryCrosshair(clearSyncedTarget: true)
-            case .none:
-                if crosshairOwner == nil, lastSyncedOwner != nil, syncedCrosshairTarget != nil {
-                    setSyncedCrosshair(nil)
-                }
-            }
-            lastSyncedOwner = crosshairOwner
-
-            if engine.paneMode != .dual, syncedCrosshairTarget != nil {
-                setSyncedCrosshair(nil)
-            }
-            if drawing && (crosshairActive || syncedCrosshairTarget != nil) {
-                demotePrimaryCrosshair(clearSyncedTarget: true)
-                scheduleAsyncBridgeClear()
-            }
-        }
-
-        private func scheduleAsyncBridgeClear() {
-            let release = setCrosshairOwner
-            let bridge = crosshairSyncBridge
-            DispatchQueue.main.async {
-                bridge?.clear()
-                release?(nil)
-            }
-        }
-
-        private func buildSyncState(
-            snappedIndex: Int,
-            visibleCandles: ArraySlice<KLineCandle>,
-            engine: TrainingEngine
-        ) -> CrosshairSyncState? {
-            guard visibleCandles.indices.contains(snappedIndex) else { return nil }
-            let period = (panel == .upper) ? engine.upperPanel.period : engine.lowerPanel.period
-            return CrosshairSyncState(
-                sourcePanel: panel,
-                sourcePeriod: period,
-                sourceCandle: visibleCandles[snappedIndex],
-                sourceIndex: snappedIndex
-            )
-        }
-
-        private func publishSyncedCrosshair(
-            snappedIndex: Int,
-            visibleCandles: ArraySlice<KLineCandle>,
-            engine: TrainingEngine
-        ) {
-            guard engine.paneMode == .dual,
-                  let syncState = buildSyncState(
-                      snappedIndex: snappedIndex,
-                      visibleCandles: visibleCandles,
-                      engine: engine
-                  ),
-                  syncState != lastPublishedSyncState else {
-                return
-            }
-            lastPublishedSyncState = syncState
-            crosshairSyncBridge?.publish(syncState)
-        }
-
-        private func scheduleStickyCrosshairRepublishIfNeeded(
-            state: KLineRenderState,
-            view: KLineView,
-            engine: TrainingEngine
-        ) {
-            guard crosshairActive,
-                  let point = crosshairPoint,
-                  engine.paneMode == .dual,
-                  state.viewport.geometry.candleStep > 0,
-                  !state.visibleCandles.isEmpty else {
-                return
-            }
-            let mapper = CoordinateMapper(
-                viewport: state.viewport,
-                displayScale: view.traitCollection.displayScale
-            )
-            let snappedIdx = CrosshairLayout.snappedCandleIndex(
-                at: point.x,
-                mapper: mapper,
-                candles: state.visibleCandles
-            )
-            guard let updated = buildSyncState(
-                snappedIndex: snappedIdx,
-                visibleCandles: state.visibleCandles,
-                engine: engine
-            ), updated != lastPublishedSyncState else {
-                return
-            }
-            DispatchQueue.main.async { [weak self] in
-                guard let self,
-                      self.crosshairActive,
-                      let currentEngine = self.engine,
-                      let currentView = self.view,
-                      currentEngine.paneMode == .dual,
-                      let currentPoint = self.crosshairPoint else {
-                    return
-                }
-                let latestState = currentView.renderState
-                guard latestState.viewport.geometry.candleStep > 0,
-                      !latestState.visibleCandles.isEmpty else {
-                    return
-                }
-                let latestMapper = CoordinateMapper(
-                    viewport: latestState.viewport,
-                    displayScale: currentView.traitCollection.displayScale
-                )
-                let latestIdx = CrosshairLayout.snappedCandleIndex(
-                    at: currentPoint.x,
-                    mapper: latestMapper,
-                    candles: latestState.visibleCandles
-                )
-                self.lastSnappedIndex = latestIdx
-                self.publishSyncedCrosshair(
-                    snappedIndex: latestIdx,
-                    visibleCandles: latestState.visibleCandles,
-                    engine: currentEngine
-                )
-            }
-        }
-
-        private func applySyncedCrosshair(_ state: CrosshairSyncState?) {
-            guard let state else {
-                if syncedCrosshairTarget != nil {
-                    setSyncedCrosshair(nil)
-                }
-                return
-            }
-            guard let engine,
-                  let view,
-                  engine.paneMode == .dual,
-                  !isDrawing(engine: engine),
-                  state.sourcePanel != panel else {
-                return
-            }
-            if crosshairActive {
-                crosshairActive = false
-                arbiter.crosshairMode = false
-                lastSnappedIndex = nil
-                lastPublishedSyncState = nil
-                crosshairPoint = nil
-            }
-            let targetPeriod = (panel == .upper) ? engine.upperPanel.period : engine.lowerPanel.period
-            let allTarget = engine.allCandles[targetPeriod] ?? []
-            let atomic = TrainingSetPeriodSemantics.resolveAtomicCandles(in: engine.allCandles)?.candles
-            guard let currentIdx = RenderStateBuilder.effectiveCurrentCandleIndex(
-                candles: allTarget,
-                tick: engine.tick.globalTickIndex,
-                atomic: atomic
-            ) else {
-                setSyncedCrosshair(nil)
-                return
-            }
-            let revealed = allTarget[0...currentIdx]
-            let aligned = CrosshairTimeAlignment.align(
-                sourcePeriod: state.sourcePeriod,
-                sourceCandle: state.sourceCandle,
-                sourceIndex: state.sourceIndex,
-                targetPeriod: targetPeriod,
-                revealedTargetCandles: revealed
-            )
-            if let aligned, !view.bounds.isEmpty {
-                _ = engine.scrollPanelToRevealCandle(
-                    index: aligned.snappedIndex,
-                    renderBounds: view.bounds,
-                    panel: panel
-                )
-            }
-            setSyncedCrosshair(aligned)
         }
 
         func unregisterDrawingTapBridge() {

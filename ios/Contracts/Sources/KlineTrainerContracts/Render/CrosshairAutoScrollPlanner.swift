@@ -21,18 +21,43 @@ enum CrosshairAutoScrollPlanner {
         bounds: CGRect,
         atomic: [KLineCandle]?
     ) -> CGFloat? {
-        guard !candles.isEmpty,
-              bounds.width > 0,
-              bounds.height > 0,
-              let currentIdx = RenderStateBuilder.effectiveCurrentCandleIndex(
-                  candles: candles,
-                  tick: tick,
-                  atomic: atomic
-              ) else {
+        guard let ctx = validatedViewport(
+            panelState: panelState,
+            candles: candles,
+            tick: tick,
+            bounds: bounds,
+            atomic: atomic
+        ) else {
             return nil
         }
-        // 严守零未来 K 线泄露。
-        guard targetIndex >= 0, targetIndex <= currentIdx else {
+        guard targetIndex >= 0, targetIndex <= ctx.currentIdx else {
+            return nil
+        }
+        if isWithinSafeVisibleBand(targetIndex: targetIndex, viewport: ctx.viewport, currentIdx: ctx.currentIdx) {
+            return nil
+        }
+        return centeredTargetOffset(
+            targetIndex: targetIndex,
+            panelState: panelState,
+            candleCount: candles.count,
+            currentIdx: ctx.currentIdx,
+            mainWidth: ctx.viewport.mainChartFrame.width
+        )
+    }
+
+    private static func validatedViewport(
+        panelState: PanelViewState,
+        candles: [KLineCandle],
+        tick: Int,
+        bounds: CGRect,
+        atomic: [KLineCandle]?
+    ) -> (currentIdx: Int, viewport: ChartViewport)? {
+        guard !candles.isEmpty, bounds.width > 0, bounds.height > 0 else { return nil }
+        guard let currentIdx = RenderStateBuilder.effectiveCurrentCandleIndex(
+            candles: candles,
+            tick: tick,
+            atomic: atomic
+        ) else {
             return nil
         }
         let vp = RenderStateBuilder.makeViewport(
@@ -47,27 +72,39 @@ enum CrosshairAutoScrollPlanner {
               vp.geometry.candleStep > 0 else {
             return nil
         }
+        return (currentIdx, vp)
+    }
 
-        let visibleStart = vp.startIndex
-        let visibleEnd = vp.startIndex + vp.visibleCount - 1
-        let margin = safeVisibleMargin(visibleCount: vp.visibleCount)
+    private static func isWithinSafeVisibleBand(
+        targetIndex: Int,
+        viewport: ChartViewport,
+        currentIdx: Int
+    ) -> Bool {
+        let visibleStart = viewport.startIndex
+        let visibleEnd = viewport.startIndex + viewport.visibleCount - 1
+        let margin = safeVisibleMargin(visibleCount: viewport.visibleCount)
         let safeLeft = (visibleStart == 0) ? 0 : (visibleStart + margin)
         let safeRight = (visibleEnd >= currentIdx) ? currentIdx : (visibleEnd - margin)
-        if targetIndex >= safeLeft && targetIndex <= safeRight {
-            return nil
-        }
+        return targetIndex >= safeLeft && targetIndex <= safeRight
+    }
 
-        let mainW = vp.mainChartFrame.width
+    private static func centeredTargetOffset(
+        targetIndex: Int,
+        panelState: PanelViewState,
+        candleCount: Int,
+        currentIdx: Int,
+        mainWidth: CGFloat
+    ) -> CGFloat? {
         let core = RenderStateBuilder.geometryCore(
-            mainFrameWidth: mainW,
+            mainFrameWidth: mainWidth,
             rawVisible: panelState.visibleCount,
-            candleCount: candles.count,
+            candleCount: candleCount,
             currentIdx: currentIdx
         )
         let ob = RenderStateBuilder.offsetBounds(
-            mainFrameWidth: mainW,
+            mainFrameWidth: mainWidth,
             rawVisible: panelState.visibleCount,
-            candleCount: candles.count,
+            candleCount: candleCount,
             currentIdx: currentIdx
         )
         let targetVisible = panelState.visibleCount > 0 ? panelState.visibleCount : RenderStateBuilder.defaultVisibleCount

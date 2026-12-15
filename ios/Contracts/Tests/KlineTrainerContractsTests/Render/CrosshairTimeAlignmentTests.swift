@@ -52,22 +52,21 @@ private func makeCandle(
     )
 }
 
+private func intradaySequence(_ slots: [(Int, Int)]) -> [Int64] {
+    [shanghaiTimestamp(2025, 3, 18, 15, 0)] + slots.map { shanghaiTimestamp(2025, 3, 19, $0.0, $0.1) }
+}
+
 private func makeAlignedTimestamps() -> [(Period, [Int64])] {
     let day = shanghaiTimestamp(2025, 3, 19, 0, 0)
-    return [
-        (.m1, [shanghaiTimestamp(2025, 3, 18, 15, 0), shanghaiTimestamp(2025, 3, 19, 9, 31),
-               shanghaiTimestamp(2025, 3, 19, 10, 29), shanghaiTimestamp(2025, 3, 19, 10, 30),
-               shanghaiTimestamp(2025, 3, 19, 11, 30)]),
-        (.m3, [shanghaiTimestamp(2025, 3, 18, 15, 0), shanghaiTimestamp(2025, 3, 19, 10, 27),
-               shanghaiTimestamp(2025, 3, 19, 10, 30), shanghaiTimestamp(2025, 3, 19, 11, 30)]),
-        (.m5, [shanghaiTimestamp(2025, 3, 18, 15, 0), shanghaiTimestamp(2025, 3, 19, 10, 25),
-               shanghaiTimestamp(2025, 3, 19, 10, 30), shanghaiTimestamp(2025, 3, 19, 11, 30)]),
-        (.m15, [shanghaiTimestamp(2025, 3, 18, 15, 0), shanghaiTimestamp(2025, 3, 19, 10, 15),
-                shanghaiTimestamp(2025, 3, 19, 10, 30), shanghaiTimestamp(2025, 3, 19, 11, 30)]),
-        (.m30, [shanghaiTimestamp(2025, 3, 18, 15, 0), shanghaiTimestamp(2025, 3, 19, 10, 0),
-                shanghaiTimestamp(2025, 3, 19, 10, 30), shanghaiTimestamp(2025, 3, 19, 11, 30)]),
-        (.m60, [shanghaiTimestamp(2025, 3, 18, 15, 0), shanghaiTimestamp(2025, 3, 19, 10, 30),
-                shanghaiTimestamp(2025, 3, 19, 11, 30), shanghaiTimestamp(2025, 3, 19, 14, 0)]),
+    let intradaySpecs: [(Period, [(Int, Int)])] = [
+        (.m1, [(9, 31), (10, 29), (10, 30), (11, 30)]),
+        (.m3, [(10, 27), (10, 30), (11, 30)]),
+        (.m5, [(10, 25), (10, 30), (11, 30)]),
+        (.m15, [(10, 15), (10, 30), (11, 30)]),
+        (.m30, [(10, 0), (10, 30), (11, 30)]),
+        (.m60, [(10, 30), (11, 30), (14, 0)])
+    ]
+    return intradaySpecs.map { ($0.0, intradaySequence($0.1)) } + [
         (.daily, [shanghaiTimestamp(2025, 3, 18, 0, 0), day, shanghaiTimestamp(2025, 3, 20, 0, 0)]),
         (.weekly, [shanghaiTimestamp(2025, 3, 10, 0, 0), shanghaiTimestamp(2025, 3, 17, 0, 0)]),
         (.monthly, [shanghaiTimestamp(2025, 2, 1, 0, 0), shanghaiTimestamp(2025, 3, 1, 0, 0)])

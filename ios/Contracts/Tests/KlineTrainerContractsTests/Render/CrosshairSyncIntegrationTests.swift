@@ -267,6 +267,18 @@ struct ChartContainerViewSyncIntegrationTests {
         }
     }
 
+    private func drainAndExpectCleared(_ h: SyncedHarness, checkOwnerNil: Bool = true) async {
+        h.syncAll()
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        h.syncAll()
+        #expect(h.upperView.renderState.crosshairPoint == nil)
+        #expect(h.lowerView.renderState.syncedCrosshair == nil)
+        #expect(h.bridge.currentState == nil)
+        if checkOwnerNil {
+            #expect(h.owner == nil)
+        }
+    }
+
     @Test("WP-A4-3 cleanup: 退出光标、切入画线模式、切单屏与切周期均彻底清空双屏")
     func exitDrawingSinglePaneAndPeriodSwitchClearBothPanels() async {
         let h = SyncedHarness()
@@ -276,46 +288,26 @@ struct ChartContainerViewSyncIntegrationTests {
         #expect(h.lowerView.renderState.syncedCrosshair != nil)
 
         h.upperCoord.exitCrosshairForTesting()
-        h.syncAll()
-        #expect(h.upperView.renderState.crosshairPoint == nil)
-        #expect(h.lowerView.renderState.syncedCrosshair == nil)
-        #expect(h.bridge.currentState == nil)
+        await drainAndExpectCleared(h)
 
         // 双屏 -> 单屏：清空主副屏与桥接状态
         h.upperCoord.enterCrosshairForTesting(at: CGPoint(x: frame.midX, y: frame.midY))
         h.syncAll()
         _ = h.engine.togglePaneMode(for: .upper)
-        h.syncAll()
-        try? await Task.sleep(nanoseconds: 50_000_000)
-        h.syncAll()
-        #expect(h.upperView.renderState.crosshairPoint == nil)
-        #expect(h.lowerView.renderState.syncedCrosshair == nil)
-        #expect(h.bridge.currentState == nil)
-        #expect(h.owner == nil)
+        await drainAndExpectCleared(h)
 
         // 单屏下唤醒十字光标后切回双屏：不得把单屏遗留光标带入新双屏（R1 Major 回归）
         h.upperCoord.enterCrosshairForTesting(at: CGPoint(x: frame.midX, y: frame.midY))
         h.syncAll()
         #expect(h.upperView.renderState.crosshairPoint != nil)
         _ = h.engine.togglePaneMode(for: .upper)
-        h.syncAll()
-        try? await Task.sleep(nanoseconds: 50_000_000)
-        h.syncAll()
-        #expect(h.upperView.renderState.crosshairPoint == nil)
-        #expect(h.lowerView.renderState.syncedCrosshair == nil)
-        #expect(h.bridge.currentState == nil)
-        #expect(h.owner == nil)
+        await drainAndExpectCleared(h)
 
         // 进画线模式彻底清空双屏
         h.upperCoord.enterCrosshairForTesting(at: CGPoint(x: frame.midX, y: frame.midY))
         h.syncAll()
         h.engine.toggleDrawingMode()
-        h.syncAll()
-        try? await Task.sleep(nanoseconds: 50_000_000)
-        h.syncAll()
-        #expect(h.upperView.renderState.crosshairPoint == nil)
-        #expect(h.lowerView.renderState.syncedCrosshair == nil)
-        #expect(h.bridge.currentState == nil)
+        await drainAndExpectCleared(h, checkOwnerNil: false)
     }
 }
 #endif

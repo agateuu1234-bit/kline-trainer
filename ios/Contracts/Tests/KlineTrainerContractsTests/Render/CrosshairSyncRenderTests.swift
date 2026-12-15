@@ -69,41 +69,51 @@ private func makeTestEngine(
 @Suite("CrosshairLayout.resolveSynced 跨屏几何与区间带")
 struct CrosshairSyncLayoutTests {
 
-    @Test("同步竖线严格贯穿主图至最底副图（0..2 副图）并生成合规时间标签")
-    func verticalLineSpansMainAndSubCharts() {
-        let candles = makeRenderCandles(count: 40)
-        let slice = candles[0..<40]
+    private func makeSyncedLayoutFixture(
+        totalCount: Int = 40,
+        visibleRange: Range<Int>,
+        size: CGSize,
+        subChartCount: Int
+    ) -> (slice: ArraySlice<KLineCandle>, frames: ChartPanelFrames, mapper: CoordinateMapper) {
+        let candles = makeRenderCandles(count: totalCount)
+        let slice = candles[visibleRange]
         let geom = ChartGeometry(candleStep: 10, candleWidth: 7, gap: 3)
-        let framesWithTwoSubs = ChartPanelFrames.split(
-            in: CGRect(x: 0, y: 0, width: 400, height: 400),
-            subChartCount: 2
-        )
+        let frames = ChartPanelFrames.split(in: CGRect(origin: .zero, size: size), subChartCount: subChartCount)
         let vp = ChartViewport(
-            startIndex: 0,
-            visibleCount: 40,
+            startIndex: visibleRange.lowerBound,
+            visibleCount: visibleRange.count,
             pixelShift: 0,
             geometry: geom,
             priceRange: PriceRange(min: 90, max: 120),
-            mainChartFrame: framesWithTwoSubs.mainChart
+            mainChartFrame: frames.mainChart
         )
-        let mapper = CoordinateMapper(viewport: vp, displayScale: 2)
+        return (slice, frames, CoordinateMapper(viewport: vp, displayScale: 2))
+    }
+
+    @Test("同步竖线严格贯穿主图至最底副图（0..2 副图）并生成合规时间标签")
+    func verticalLineSpansMainAndSubCharts() {
+        let fix = makeSyncedLayoutFixture(
+            visibleRange: 0..<40,
+            size: CGSize(width: 400, height: 400),
+            subChartCount: 2
+        )
         let resolved = CrosshairLayout.resolveSynced(
             target: SyncedCrosshairTarget(snappedIndex: 15, highlightIndexRange: 10...15),
-            mapper: mapper,
-            candles: slice,
-            frames: framesWithTwoSubs,
+            mapper: fix.mapper,
+            candles: fix.slice,
+            frames: fix.frames,
             subCharts: []
         )
         #expect(resolved != nil)
         if let resolved {
             #expect(resolved.snappedIndex == 15)
-            #expect(resolved.verticalLine.from.y == framesWithTwoSubs.mainChart.minY)
-            #expect(resolved.verticalLine.to.y == framesWithTwoSubs.contentBottomY)
-            #expect(resolved.timeLabel.rect.maxY == framesWithTwoSubs.contentBottomY)
+            #expect(resolved.verticalLine.from.y == fix.frames.mainChart.minY)
+            #expect(resolved.verticalLine.to.y == fix.frames.contentBottomY)
+            #expect(resolved.timeLabel.rect.maxY == fix.frames.contentBottomY)
             #expect(resolved.highlightBandRect != nil)
             if let band = resolved.highlightBandRect {
-                #expect(abs(band.minY - framesWithTwoSubs.mainChart.minY) < 1e-6)
-                #expect(abs(band.maxY - framesWithTwoSubs.contentBottomY) < 1e-6)
+                #expect(abs(band.minY - fix.frames.mainChart.minY) < 1e-6)
+                #expect(abs(band.maxY - fix.frames.contentBottomY) < 1e-6)
                 #expect(band.width > 0)
             }
         }
@@ -111,33 +121,25 @@ struct CrosshairSyncLayoutTests {
 
     @Test("highlightBandRect 支持左右视口裁切且单根高亮区间为 nil")
     func highlightBandClipsAndOmitsSingleBar() {
-        let candles = makeRenderCandles(count: 40)
-        let slice = candles[10..<30]
-        let geom = ChartGeometry(candleStep: 10, candleWidth: 7, gap: 3)
-        let frames = ChartPanelFrames.split(in: CGRect(x: 0, y: 0, width: 200, height: 300), subChartCount: 1)
-        let vp = ChartViewport(
-            startIndex: 10,
-            visibleCount: 20,
-            pixelShift: 0,
-            geometry: geom,
-            priceRange: PriceRange(min: 90, max: 120),
-            mainChartFrame: frames.mainChart
+        let fix = makeSyncedLayoutFixture(
+            visibleRange: 10..<30,
+            size: CGSize(width: 200, height: 300),
+            subChartCount: 1
         )
-        let mapper = CoordinateMapper(viewport: vp, displayScale: 2)
         let clipped = CrosshairLayout.resolveSynced(
             target: SyncedCrosshairTarget(snappedIndex: 15, highlightIndexRange: 5...15),
-            mapper: mapper,
-            candles: slice,
-            frames: frames,
+            mapper: fix.mapper,
+            candles: fix.slice,
+            frames: fix.frames,
             subCharts: []
         )
-        #expect(clipped?.highlightBandRect?.minX == frames.mainChart.minX)
+        #expect(clipped?.highlightBandRect?.minX == fix.frames.mainChart.minX)
 
         let single = CrosshairLayout.resolveSynced(
             target: SyncedCrosshairTarget(snappedIndex: 15, highlightIndexRange: nil),
-            mapper: mapper,
-            candles: slice,
-            frames: frames,
+            mapper: fix.mapper,
+            candles: fix.slice,
+            frames: fix.frames,
             subCharts: []
         )
         #expect(single?.highlightBandRect == nil)
@@ -145,23 +147,17 @@ struct CrosshairSyncLayoutTests {
 
     @Test("越界索引安全返回 nil")
     func outOfRangeIndexReturnsNil() {
-        let candles = makeRenderCandles(count: 20)
-        let geom = ChartGeometry(candleStep: 10, candleWidth: 7, gap: 3)
-        let frames = ChartPanelFrames.split(in: CGRect(x: 0, y: 0, width: 200, height: 200), subChartCount: 0)
-        let vp = ChartViewport(
-            startIndex: 0,
-            visibleCount: 20,
-            pixelShift: 0,
-            geometry: geom,
-            priceRange: PriceRange(min: 90, max: 120),
-            mainChartFrame: frames.mainChart
+        let fix = makeSyncedLayoutFixture(
+            totalCount: 20,
+            visibleRange: 0..<20,
+            size: CGSize(width: 200, height: 200),
+            subChartCount: 0
         )
-        let mapper = CoordinateMapper(viewport: vp, displayScale: 2)
         let resolved = CrosshairLayout.resolveSynced(
             target: SyncedCrosshairTarget(snappedIndex: 25, highlightIndexRange: nil),
-            mapper: mapper,
-            candles: candles[0..<20],
-            frames: frames,
+            mapper: fix.mapper,
+            candles: fix.slice,
+            frames: fix.frames,
             subCharts: []
         )
         #expect(resolved == nil)
@@ -214,27 +210,29 @@ struct CrosshairSyncRenderBuilderTests {
 @Suite("Theme & CrosshairSidebarContent 4皮肤双脱敏联动适配")
 struct CrosshairSyncSkinSanitizationTests {
 
+    private func assertPaletteNeutrality(skin: AppChartSkin, scheme: AppColorScheme) {
+        let p = AppPalette.palette(for: scheme, skin: skin)
+        #expect(p.syncedCrosshairLine == p.text.withAlpha(0.75))
+        #expect(p.syncedCrosshairTimeLabelText == p.text)
+        #expect(p.syncedCrosshairHighlightBandFill == p.text.blended(with: p.background, fraction: 0.25).withAlpha(0.10))
+        #expect(p.syncedCrosshairHighlightBandBorder == p.text.blended(with: p.background, fraction: 0.35).withAlpha(0.22))
+        let derivedTokens = [
+            p.syncedCrosshairLine,
+            p.syncedCrosshairTimeLabelText,
+            p.syncedCrosshairHighlightBandFill,
+            p.syncedCrosshairHighlightBandBorder
+        ]
+        for color in derivedTokens {
+            #expect(color.alpha > 0 && color.alpha <= 1.0)
+            #expect(skin != .normal || (color != p.candleUp && color != p.candleDown))
+        }
+    }
+
     @Test("4 套皮肤日/夜间模式联动配色均从单色 text/background 派生、零红绿泄露")
     func syncedPaletteTokensAreMonochromeNeutralAcrossAllSkins() {
         for skin in AppChartSkin.allCases {
-            for scheme in [AppColorScheme.light, AppColorScheme.dark] {
-                let p = AppPalette.palette(for: scheme, skin: skin)
-                #expect(p.syncedCrosshairLine == p.text.withAlpha(0.75))
-                #expect(p.syncedCrosshairTimeLabelText == p.text)
-                #expect(p.syncedCrosshairHighlightBandFill == p.text.blended(with: p.background, fraction: 0.25).withAlpha(0.10))
-                #expect(p.syncedCrosshairHighlightBandBorder == p.text.blended(with: p.background, fraction: 0.35).withAlpha(0.22))
-                for color in [
-                    p.syncedCrosshairLine,
-                    p.syncedCrosshairTimeLabelText,
-                    p.syncedCrosshairHighlightBandFill,
-                    p.syncedCrosshairHighlightBandBorder
-                ] {
-                    #expect(color.alpha > 0 && color.alpha <= 1.0)
-                    if skin == .normal {
-                        #expect(color != p.candleUp && color != p.candleDown)
-                    }
-                }
-            }
+            assertPaletteNeutrality(skin: skin, scheme: .light)
+            assertPaletteNeutrality(skin: skin, scheme: .dark)
         }
     }
 
@@ -265,55 +263,51 @@ struct CrosshairSyncSkinSanitizationTests {
 @Suite("KLineView 联动渲染与脱敏重绘 (UIKit)")
 struct KLineViewSyncedRenderUIKitTests {
 
-    @Test("WP-A4-4 renderBand: KLineView 绘制联动竖线、大→小区间高亮带与主控十字星均不崩溃")
-    func rendersPrimarySyncedAndHighlightBand() {
+    private struct RenderedSyncedFixture {
+        let view: KLineView
+        let state: KLineRenderState
+        let image: UIImage
+        let bounds: CGRect
+    }
+
+    private func renderSyncedKLineView(
+        snappedIndex: Int,
+        highlightRange: ClosedRange<Int>?
+    ) -> RenderedSyncedFixture {
         let candles = makeRenderCandles(count: 60)
         let engine = makeTestEngine(candles: candles, tick: 59)
         let bounds = CGRect(x: 0, y: 0, width: 420, height: 320)
-
         let syncedState = RenderStateBuilder.make(
             engine: engine,
             panel: .lower,
             bounds: bounds,
             crosshairInput: CrosshairRenderInput(
                 primaryPoint: nil,
-                syncedTarget: SyncedCrosshairTarget(snappedIndex: 42, highlightIndexRange: 38...42)
+                syncedTarget: SyncedCrosshairTarget(snappedIndex: snappedIndex, highlightIndexRange: highlightRange)
             ),
             options: RenderBuildOptions()
         )
         let view = KLineView(frame: bounds)
         view.renderState = syncedState
         let renderer = UIGraphicsImageRenderer(size: bounds.size)
-        let img = renderer.image { ctx in
+        let image = renderer.image { ctx in
             view.layer.render(in: ctx.cgContext)
         }
-        #expect(img.size == bounds.size)
+        return RenderedSyncedFixture(view: view, state: syncedState, image: image, bounds: bounds)
+    }
+
+    @Test("WP-A4-4 renderBand: KLineView 绘制联动竖线、大→小区间高亮带与主控十字星均不崩溃")
+    func rendersPrimarySyncedAndHighlightBand() {
+        let result = renderSyncedKLineView(snappedIndex: 42, highlightRange: 38...42)
+        #expect(result.image.size == result.bounds.size)
     }
 
     @Test("WP-A4-5 sanitizeRedraw: copySanitizationMode 变更在仅存在 syncedCrosshair 时触发重绘且保留联动状态")
     func sanitizationChangeInvalidatesDisplayWhenSyncedActive() {
-        let candles = makeRenderCandles(count: 60)
-        let engine = makeTestEngine(candles: candles, tick: 59)
-        let bounds = CGRect(x: 0, y: 0, width: 420, height: 320)
-        let syncedState = RenderStateBuilder.make(
-            engine: engine,
-            panel: .lower,
-            bounds: bounds,
-            crosshairInput: CrosshairRenderInput(
-                primaryPoint: nil,
-                syncedTarget: SyncedCrosshairTarget(snappedIndex: 40, highlightIndexRange: nil)
-            ),
-            options: RenderBuildOptions()
-        )
-        let view = KLineView(frame: bounds)
-        view.renderState = syncedState
-        let renderer = UIGraphicsImageRenderer(size: bounds.size)
-        _ = renderer.image { ctx in
-            view.layer.render(in: ctx.cgContext)
-        }
-        view.copySanitizationMode = .neutralTerms
-        #expect(view.layer.needsDisplay())
-        #expect(view.renderState.syncedCrosshair == syncedState.syncedCrosshair)
+        let result = renderSyncedKLineView(snappedIndex: 40, highlightRange: nil)
+        result.view.copySanitizationMode = .neutralTerms
+        #expect(result.view.layer.needsDisplay())
+        #expect(result.view.renderState.syncedCrosshair == result.state.syncedCrosshair)
     }
 }
 #endif
