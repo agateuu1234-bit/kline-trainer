@@ -31,7 +31,7 @@
 - [x] Write formal Design Spec (`2026-12-15-wp-b3-sync-settled-stream-design.md`) & pass L3 Spec Review (`PASS` on Draft v8, Round 8/8)
 - [x] Write formal Implementation Plan (`2026-12-15-wp-b3-sync-settled-stream.md`) & pass L3 Plan Review (`PASS` on Plan v7, Round 7/8)
 - [x] Implement `0010_sync_settled_stream`, snapshot chain, M0.1 Solution B, A-path sync API & PG integration suite with TDD
-- [x] Run full verification (`pytest` 1486 passed / 29 skipped, FastAPI-free isolated `test_openapi.py` 22 passed, `0009/rehearse.sh` 31 assertions, `0010/rehearse.sh` PASS `SHA256=bfb467b3343fbee9a725c60b638e0577d06aa16814eee67cbc8057cc30dffbbe`, `pilot_pg_integration.py` 9 passed, live PG 15.12 `auth_core`+`apple_auth`+`sync_settled` 20 passed / 0 skipped, `swift test` 2707 tests / 325 suites passed, `quality-check.sh --incremental --enforce-mode lint` exit 0 with `blocking=0`)
+- [x] Run full verification (`pytest` 1487 passed / 29 skipped, FastAPI-free isolated `test_openapi.py` 22 passed, `0009/rehearse.sh` 31 assertions, `0010/rehearse.sh` PASS `SHA256=bfb467b3343fbee9a725c60b638e0577d06aa16814eee67cbc8057cc30dffbbe`, CI `kt_mig_0010_rehearsal` sequence PASS incl. `idx_tmp_invalid` & `rehearse_app_rw`/`rehearse_ro` privileges, `pilot_pg_integration.py` 9 passed, live PG 15.12 `auth_core`+`apple_auth`+`sync_settled` 20 passed / 0 skipped, `swift test` 2707 tests / 325 suites passed, `quality-check.sh --incremental --enforce-mode lint` exit 0 with `blocking=0`)
 - [ ] Pass L3 Pre-PR Review & open PR with WP-B5 disclaimer + non-dev Chinese acceptance checklist
 
 ## 4. Independent Review Records (L3 — Flagship)
@@ -89,3 +89,10 @@ Fallback / escalation: none
 Budget extensions: Round 3 -> 6 (coordinator for concrete closures); Round 6 -> 8 (+2 approved by user "批准" for final 2 literal Task 3 Settlement fixes)
 Unresolved blockers: none
 ```
+
+### 4.3 Pre-PR Review
+- Reviewer: `codex_sol_high` (`omp` CLI, `openai-codex/gpt-6.2-sol`, `effort=high`, read-only `--no-tools --tools read,grep,glob`)
+- Budget: `3 soft / 6 hard`
+- Rounds:
+  - Round 1 (commit `59e0090ce0453d64ba122dd4252c8ccf6a62b346`, 1/3 soft / 6 hard): `CHANGES_REQUIRED` — 3 Majors (canonicalize `[op_index, op_id]` digest in `sync_settled_repo.py`; replace `unicodedata` with static Unicode 16.0.0 UAX #29 property tables + full 1,093-vector UCD test; map `OverflowError`/`int_max_str_digits` `ValueError` to post-auth `422 validation_error`) + 3 Minors (`openapi.yaml` `'413'` on `/sync/settled/pull` & required `active_epoch_id`; `schema-smoke.yml` `NOT VALID` + counters-only rollback probes; PG `test_pg_04` `next_seq`/`has_more`/mixed closure/reordered `[1,0]` retry) + scope diff request. All remediated in `8261df52`.
+  - Round 2 (commit `8261df52ba999e91097f04bd053492f3174f13c6`, 2/3 soft / 6 hard): `CHANGES_REQUIRED` — Closed 5 of 6 Round 1 items and confirmed 7 iOS hunks within allowlist; 1 Major (`verify_record_and_fold` seed `swift_cash` from `float(record.totalCapital)` + exact `TrainingSessionCoordinator+Review.swift` endpoint checks `abs(profit_diff) <= 1e-4` & `abs(return_rate_diff) <= 1e-7`) + 2 Minors (`sync_settled_routes.py` catch `RecursionError` on JSON decode -> `422`; `schema-smoke.yml` `kt_mig_0010_rehearsal` add `idx_tmp_invalid` preflight probe & `rehearse_app_rw`/`rehearse_ro` privilege assertions) + non-iOS base-to-target diff sign-off request. Remediated for Round 3.

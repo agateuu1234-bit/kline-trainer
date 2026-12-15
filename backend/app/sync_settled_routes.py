@@ -173,7 +173,7 @@ async def sync_settled_push(
     raw_bytes = await request.body()
     try:
         raw_obj = json.loads(raw_bytes.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
+    except (UnicodeDecodeError, json.JSONDecodeError, ValueError, RecursionError) as exc:
         raise SyncError(422, "validation_error", "request body must be valid UTF-8 JSON") from exc
 
     push_req = parse_push_request(raw_obj, max_ops_per_push=settings.sync_max_ops_per_push)

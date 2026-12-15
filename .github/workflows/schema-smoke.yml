@@ -479,6 +479,15 @@ jobs:
           grep -q 'NOT VALID' "$ERR_10_PRE" || { cat "$ERR_10_PRE"; rm -f "$ERR_10_PRE"; exit 1; }
           rm -f "$ERR_10_PRE"
           psql -v ON_ERROR_STOP=1 -d kt_mig_0010_rehearsal -c "ALTER TABLE public.users DROP CONSTRAINT ck_tmp_not_valid;"
+          psql -v ON_ERROR_STOP=1 -d kt_mig_0010_rehearsal -c "INSERT INTO public.users (user_id, display_name) VALUES ('usr_11111111111111111111111111111111', 'dup'), ('usr_22222222222222222222222222222222', 'dup');"
+          psql -d kt_mig_0010_rehearsal -c "CREATE UNIQUE INDEX CONCURRENTLY idx_tmp_invalid ON public.users (display_name);" >/dev/null 2>&1 || true
+          ERR_10_IDX=$(mktemp)
+          if psql -v ON_ERROR_STOP=1 -d kt_mig_0010_rehearsal -f backend/sql/migrations/0010_sync_settled_stream/forward.sql 2>"$ERR_10_IDX"; then
+              rm -f "$ERR_10_IDX"; echo "FAIL: 0010 forward must abort on INVALID public.users index"; exit 1
+          fi
+          grep -q 'INVALID' "$ERR_10_IDX" || { cat "$ERR_10_IDX"; rm -f "$ERR_10_IDX"; exit 1; }
+          rm -f "$ERR_10_IDX"
+          psql -v ON_ERROR_STOP=1 -d kt_mig_0010_rehearsal -c "DROP INDEX public.idx_tmp_invalid; DELETE FROM public.users WHERE user_id IN ('usr_11111111111111111111111111111111', 'usr_22222222222222222222222222222222');"
           psql -v ON_ERROR_STOP=1 -d kt_mig_0010_rehearsal -f backend/sql/migrations/0010_sync_settled_stream/forward.sql
           P6B_10_FWD=$(psql -v ON_ERROR_STOP=1 -d kt_mig_0010_rehearsal -f docs/runbooks/2026-08-24-qmt-nas-p6b-schema-shape-check.sql 2>&1)
           printf '%s\n' "$P6B_10_FWD"
@@ -510,10 +519,23 @@ jobs:
           P6B_10_OLD=$(git show 649d7efc89defc43f0b10eea3e38976e5955e3d7:docs/runbooks/2026-08-24-qmt-nas-p6b-schema-shape-check.sql | psql -v ON_ERROR_STOP=1 -d kt_mig_0010_rehearsal -f - 2>&1)
           printf '%s\n' "$P6B_10_OLD"
           printf '%s\n' "$P6B_10_OLD" | grep -q 'P6b GATE PASS: 90 列 + 61 约束' || { echo "FAIL: post-0010 rollback P6b failed"; exit 1; }
+          psql -v ON_ERROR_STOP=1 -d kt_mig_0010_rehearsal <<'SQL'
+          DELETE FROM public.users WHERE user_id = 'usr_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+          CREATE ROLE rehearse_app_rw LOGIN PASSWORD 'rw';
+          CREATE ROLE rehearse_ro LOGIN PASSWORD 'ro';
+          GRANT USAGE ON SCHEMA public TO rehearse_app_rw, rehearse_ro;
+          GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.users, public.refresh_tokens TO rehearse_app_rw;
+          GRANT SELECT ON TABLE public.users, public.refresh_tokens TO rehearse_ro;
+          SQL
           psql -v ON_ERROR_STOP=1 -d kt_mig_0010_rehearsal -f backend/sql/migrations/0010_sync_settled_stream/forward.sql
           P6B_10_NEW=$(psql -v ON_ERROR_STOP=1 -d kt_mig_0010_rehearsal -f docs/runbooks/2026-08-24-qmt-nas-p6b-schema-shape-check.sql 2>&1)
           printf '%s\n' "$P6B_10_NEW"
           printf '%s\n' "$P6B_10_NEW" | grep -q 'P6b GATE PASS: 138 列 + 98 约束' || { echo "FAIL: second 0010 forward P6b failed"; exit 1; }
+          test "$(psql -X -At -d kt_mig_0010_rehearsal -c "SELECT pg_catalog.has_table_privilege('rehearse_app_rw', 'public.sync_training_epochs', 'INSERT');")" = "t"
+          test "$(psql -X -At -d kt_mig_0010_rehearsal -c "SELECT pg_catalog.has_table_privilege('rehearse_ro', 'public.sync_training_epochs', 'INSERT');")" = "f"
+          test "$(psql -X -At -d kt_mig_0010_rehearsal -c "SELECT pg_catalog.has_sequence_privilege('rehearse_app_rw', 'public.sync_settled_seq', 'USAGE');")" = "t"
+          test "$(psql -X -At -d kt_mig_0010_rehearsal -c "SELECT pg_catalog.has_sequence_privilege('rehearse_ro', 'public.sync_settled_seq', 'USAGE');")" = "f"
+          psql -v ON_ERROR_STOP=1 -d kt_mig_0010_rehearsal -c "REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA public FROM rehearse_app_rw, rehearse_ro; REVOKE ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public FROM rehearse_app_rw, rehearse_ro; REVOKE USAGE ON SCHEMA public FROM rehearse_app_rw, rehearse_ro; DROP ROLE rehearse_app_rw, rehearse_ro;"
       - name: Verify P11/P15 runbooks and shadow-schema public qualification (kt_p11_p15_smoke)
         run: |
           createdb kt_p11_p15_smoke

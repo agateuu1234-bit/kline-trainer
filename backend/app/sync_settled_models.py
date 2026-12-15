@@ -610,9 +610,10 @@ def verify_record_and_fold(
     shares = 0
     average_cost = 0.0
     total_invested = 0.0
-    # Mirror Swift ReviewLedger.swift exactly against persisted op values so accepted
-    # settlements can never throw AppError.persistence(.dbCorrupted) on device replay.
-    swift_cash = float(canonical_opening)
+    # Mirror Swift ReviewLedger.swift exactly against persisted op values and record.totalCapital
+    # so accepted settlements can never throw AppError.persistence(.dbCorrupted) on device replay.
+    swift_initial = float(record.totalCapital)
+    swift_cash = swift_initial
     swift_invested = 0.0
     swift_avg = 0.0
 
@@ -671,6 +672,8 @@ def verify_record_and_fold(
             cash = new_cash
             swift_invested = swift_next_invested
             swift_avg = swift_invested / shares
+            if not math.isfinite(swift_avg):
+                raise SyncError(422, "validation_error", "non-finite swift average cost on buy")
             swift_cash = swift_new_cash
             _check_position_invariants(shares, average_cost, total_invested)
         else:
@@ -730,4 +733,22 @@ def verify_record_and_fold(
     if abs(record.returnRate - expected_return_rate) > ret_tol:
         raise SyncError(422, "validation_error", "record.returnRate mismatch")
 
+    _verify_swift_review_endpoint(swift_cash, swift_initial, record)
+
     return max(0.0, next_capital_raw)
+
+
+def _verify_swift_review_endpoint(
+    swift_cash: float,
+    swift_initial: float,
+    record: RecordPayload,
+) -> None:
+    """Enforce TrainingSessionCoordinator+Review.swift endpoint invariants against Swift replay."""
+    swift_final_profit = swift_cash - swift_initial
+    swift_final_return_rate = 0.0 if swift_initial == 0.0 else swift_final_profit / swift_initial
+    if not math.isfinite(swift_final_profit) or not math.isfinite(swift_final_return_rate):
+        raise SyncError(422, "validation_error", "non-finite Swift ReviewLedger endpoint math")
+    if abs(swift_final_profit - record.profit) > 1e-4:
+        raise SyncError(422, "validation_error", "Swift ReviewLedger endpoint profit mismatch")
+    if abs(swift_final_return_rate - record.returnRate) > 1e-7:
+        raise SyncError(422, "validation_error", "Swift ReviewLedger endpoint returnRate mismatch")

@@ -1353,6 +1353,74 @@ def test_review_ledger_fully_invested_boundary_retry_order_and_numeric_overflow_
     )
     assert next_cap == opening - 50000.0
 
+    # record.totalCapital drift within 1e-6 + buy totalCost within quote tol can still push Swift
+    # cash (seeded from record.totalCapital) below -1e-6 while canonical cash stays >= -1e-6 -> 422.
+    drift_opening = 10_000.0
+    drift_rec_capital = drift_opening - 7.5e-7
+    buy_drift = TradeOpPushItem.model_validate(
+        {
+            "op_id": "33333333-3333-4333-8333-333333333333",
+            "op_index": 0,
+            "payloadVersion": 1,
+            "payload": dict(
+                t_buy_tpl,
+                direction="buy",
+                globalTick=1,
+                price=100.0,
+                shares=100,
+                commission=0.0,
+                stampDuty=0.0,
+                totalCost=10_000.0 + 5e-7,
+                createdAt=1730000001000,
+            ),
+        }
+    )
+    sell_drift = TradeOpPushItem.model_validate(
+        {
+            "op_id": "44444444-4444-4444-8444-444444444444",
+            "op_index": 1,
+            "payloadVersion": 1,
+            "payload": dict(
+                t_sell_tpl,
+                direction="sell",
+                globalTick=2,
+                price=100.0,
+                shares=100,
+                commission=0.0,
+                stampDuty=5.0,
+                totalCost=9995.0,
+                createdAt=1730000002000,
+            ),
+        }
+    )
+    with pytest.raises(SyncError) as exc_swift_seed:
+        verify_record_and_fold(
+            drift_opening,
+            RecordPayload.model_validate(
+                dict(
+                    base_rec,
+                    totalCapital=drift_rec_capital,
+                    profit=-5.0,
+                    returnRate=-5.0 / drift_rec_capital,
+                )
+            ),
+            [buy_drift, sell_drift],
+            max_ops_per_record=100,
+        )
+    assert exc_swift_seed.value.status_code == 422
+
+    # Altering returnRate by 5e-7 passes coarse 1e-6 tolerance yet breaches iOS 1e-7 endpoint guard -> 422.
+    with pytest.raises(SyncError) as exc_swift_ret:
+        verify_record_and_fold(
+            opening,
+            RecordPayload.model_validate(
+                dict(base_rec, profit=-50000.0, returnRate=(-50000.0 / opening) + 5e-7)
+            ),
+            [buy_exact, sell_exact],
+            max_ops_per_record=100,
+        )
+    assert exc_swift_ret.value.status_code == 422
+
     # Numeric overflow (10**400 -> OverflowError in float()) -> 422 validation_error
     with pytest.raises(SyncError) as exc_ov:
         parse_push_request(
@@ -1431,6 +1499,15 @@ def test_review_ledger_fully_invested_boundary_retry_order_and_numeric_overflow_
                 )
                 assert resp.status_code == 422 and resp.json()["error"] == "validation_error"
                 assert resp.headers.get("cache-control") == "no-store"
+
+                deep_json = ("[" * 1500) + ("]" * 1500)
+                resp_deep = await client.post(
+                    "/sync/settled/push",
+                    content=deep_json.encode("utf-8"),
+                    headers={"Authorization": f"Bearer {tok}", "Content-Type": "application/json"},
+                )
+                assert resp_deep.status_code == 422 and resp_deep.json()["error"] == "validation_error"
+                assert resp_deep.headers.get("cache-control") == "no-store"
 
         asyncio.run(_post_4500())
     finally:
