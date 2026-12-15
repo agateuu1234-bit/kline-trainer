@@ -277,6 +277,14 @@ public struct TrainingView: View {
     private var showsActivePanelHighlight: Bool { showsTradeButtons || engine.flow.mode == .review }
 
     /// 某 panel 当前下单周期（codex R2-high：买卖条捕获/比对用）。
+    private var isExplicitPadSingleCell: Bool {
+        PadGridSyncDecision.isExplicitSingleCell(
+            deviceFamily: deviceFamily,
+            containerSize: viewportSize,
+            config: engine.sessionMultiGridConfig
+        )
+    }
+
     private func currentPeriod(of id: PanelId) -> Period {
         engine.period(of: id)
     }
@@ -1345,7 +1353,8 @@ public struct TrainingView: View {
                              },
                              showsTextInputBar: showsDrawingShell && isDrawingActive && engine.drawingSession.isTextEditingActive,
                              onSelectSinglePanePeriod: { handleSelectSinglePanePeriod($0) },
-                             onReturnToDual: {
+                             allowsReturnToDual: !isExplicitPadSingleCell,
+                             onReturnToDual: isExplicitPadSingleCell ? nil : {
                                  tradeStrip = nil
                                  drawingSettingsPresented = false
                                  if case .single(let visible) = engine.paneMode {
@@ -1544,6 +1553,7 @@ public struct TrainingView: View {
     }
 
     private func handleTogglePane(for panel: PanelId) {
+        guard !isExplicitPadSingleCell else { return }
         periodSwipeController.cancelTransition()
         if engine.togglePaneMode(for: panel) == .stayedSingleOnlyOnePeriod {
             presentToast("当前训练集仅 1 个可用周期，保持单屏显示")
@@ -1808,6 +1818,7 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
     let onTogglePosition: () -> Void               // ⇅ 回调（替代已删的 onLongPressType）
     var showsTextInputBar: Bool = false
     var onSelectSinglePanePeriod: ((Period) -> Void)?
+    var allowsReturnToDual: Bool = true
     var onReturnToDual: (() -> Void)?
     var periodSwipeController: PeriodSwipeTransitionController? = nil
     var deviceFamily: AppDeviceFamily = .phone
@@ -2187,13 +2198,13 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
                         engine.selectSinglePanePeriod(period)
                     }
                 },
-                onReturnToDual: {
+                onReturnToDual: allowsReturnToDual ? {
                     if let onReturnToDual {
                         onReturnToDual()
                     } else {
                         _ = engine.togglePaneMode(for: visiblePanel)
                     }
-                },
+                } : nil,
                 barHeight: singlePanePeriodBarHeight,
                 horizontalLeadingInset: horizontalLeadingInset,
                 horizontalTrailingInset: horizontalTrailingInset

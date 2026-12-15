@@ -328,6 +328,28 @@ struct MultiGridLayoutConfigTests {
             isExplicitTrigger: false,
             config: legacyCfg
         ))
+
+        // isExplicitSingleCell distinguishes explicit 1x1 from inherited / split-view / phone
+        #expect(PadGridSyncDecision.isExplicitSingleCell(
+            deviceFamily: .padOrDesktop,
+            containerSize: portraitSize,
+            config: mixedCfg
+        ))
+        #expect(!PadGridSyncDecision.isExplicitSingleCell(
+            deviceFamily: .padOrDesktop,
+            containerSize: landscapeSize,
+            config: mixedCfg
+        ))
+        #expect(!PadGridSyncDecision.isExplicitSingleCell(
+            deviceFamily: .padOrDesktop,
+            containerSize: CGSize(width: 320, height: 900),
+            config: MultiGridLayoutConfig(portraitTemplate: .grid3x3, landscapeTemplate: .grid3x3)
+        ))
+        #expect(!PadGridSyncDecision.isExplicitSingleCell(
+            deviceFamily: .phone,
+            containerSize: portraitSize,
+            config: mixedCfg
+        ))
     }
 
     @Test("PaneDisplayMode and SessionPeriodPaneState Codable roundtrip preserves legacy and multiGrid payloads")

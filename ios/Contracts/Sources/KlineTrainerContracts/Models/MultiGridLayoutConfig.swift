@@ -205,11 +205,8 @@ public struct PadGridLayoutSyncKey: Equatable, Sendable {
     public let availableOrder: [Period]
 
     public init(
-        orientation: MultiGridOrientation,
-        desiredTemplate: MultiGridTemplate,
-        isCompactHorizontalSizeClass: Bool,
-        maxAllowedColumns: Int?,
-        availableOrder: [Period]
+        orientation: MultiGridOrientation, desiredTemplate: MultiGridTemplate,
+        isCompactHorizontalSizeClass: Bool, maxAllowedColumns: Int?, availableOrder: [Period]
     ) {
         self.orientation = orientation
         self.desiredTemplate = desiredTemplate
@@ -231,14 +228,9 @@ public struct ResolvedPadGridLayout: Equatable, Sendable {
     public let anchorPeriod: Period?
 
     public init(
-        desiredTemplate: MultiGridTemplate,
-        effectiveTemplate: MultiGridTemplate,
-        effectivePaneMode: PaneDisplayMode,
-        usesMultiGrid: Bool,
-        degradedForSplitView: Bool,
-        assignedPeriods: [Period],
-        resolvedWindowStartIndex: Int,
-        anchorPeriod: Period?
+        desiredTemplate: MultiGridTemplate, effectiveTemplate: MultiGridTemplate,
+        effectivePaneMode: PaneDisplayMode, usesMultiGrid: Bool, degradedForSplitView: Bool,
+        assignedPeriods: [Period], resolvedWindowStartIndex: Int, anchorPeriod: Period?
     ) {
         self.desiredTemplate = desiredTemplate
         self.effectiveTemplate = effectiveTemplate
@@ -282,6 +274,20 @@ public enum PadGridSyncDecision {
             return true
         }
         return false
+    }
+
+    public static func isExplicitSingleCell(
+        deviceFamily: AppDeviceFamily,
+        containerSize: CGSize,
+        config: MultiGridLayoutConfig
+    ) -> Bool {
+        guard deviceFamily == .padOrDesktop,
+              containerSize.width > 0,
+              containerSize.height > 0 else {
+            return false
+        }
+        let orientation = MultiGridLayoutResolver.orientation(for: containerSize)
+        return config.template(for: orientation) == .grid1x1
     }
 }
 

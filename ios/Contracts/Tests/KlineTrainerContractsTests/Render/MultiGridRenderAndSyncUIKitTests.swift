@@ -352,6 +352,45 @@ struct MultiGridRenderAndSyncUIKitTests {
         _ = mixedRenderer.uiImage
         RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
         #expect(mixedEngine.paneMode == .dual)
+
+        // SinglePanePeriodBar disables return-to-dual when onReturnToDual == nil (explicit 1x1),
+        // while keeping return-to-dual active when allowsReturnToDual == true (inherited / Split View)
+        let explicitSingleBar = SinglePanePeriodBar(
+            periods: [.m5, .m15, .daily],
+            currentPeriod: .daily,
+            onSelectPeriod: { _ in },
+            onReturnToDual: nil
+        )
+        .frame(width: 768)
+        let explicitBarRenderer = ImageRenderer(content: explicitSingleBar)
+        explicitBarRenderer.scale = 1
+        #expect(explicitBarRenderer.uiImage != nil)
+
+        let explicitSingleEngine = Self.makeMultiPeriodEngine(paneMode: .single(.upper), activePanel: .upper, config: mixedConfig)
+        var didReturnToDual = false
+        let guardedPanels = ChartPanelsContainer(
+            engine: explicitSingleEngine,
+            stylePanelVisible: false,
+            scheme: .light,
+            stylePanelPosition: .bottom,
+            style: DrawingDefaultStyle(),
+            styleEnabled: true,
+            toolType: .horizontal,
+            onStyleChange: { _ in },
+            onSelectTool: { _ in },
+            onTogglePosition: {},
+            allowsReturnToDual: false,
+            onReturnToDual: { didReturnToDual = true },
+            deviceFamily: .padOrDesktop,
+            upperPanel: { Color.clear.frame(height: 200) },
+            lowerPanel: { Color.clear.frame(height: 200) }
+        )
+        .frame(width: 768, height: 600)
+        let guardedRenderer = ImageRenderer(content: guardedPanels)
+        guardedRenderer.scale = 1
+        #expect(guardedRenderer.uiImage != nil)
+        #expect(!didReturnToDual)
+        #expect(explicitSingleEngine.paneMode == .single(.upper))
     }
 
     // MARK: - Block 4: CrosshairSyncBridge through real ChartContainerView.Coordinator instances
