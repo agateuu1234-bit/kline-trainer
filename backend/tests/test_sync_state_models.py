@@ -302,3 +302,80 @@ class TestSwiftDtoShapesAndByteDeterminism:
         ).payload
         _, bytes_524289 = canonical_json_bytes_text(canonical_pending_payload_to_dict("pending_training", obj_524289))
         assert bytes_524289 == 524_289
+
+    def test_l3_review_regressions_omitted_payload_future_period_indicator_types_and_depth(self):
+        fx = _load_fixture()
+
+        # 1) Omitting payload MUST raise 422 instead of defaulting to clear/tombstone
+        with pytest.raises(SyncError) as exc_omitted_arch:
+            parse_review_archive_put_request(b'{"expectedVersion":1}')
+        assert exc_omitted_arch.value.status_code == 422
+
+        for slot in ("pending_training", "pending_replay"):
+            with pytest.raises(SyncError) as exc_omitted_pend:
+                parse_pending_put_request(slot, b'{"expectedVersion":1}')
+            assert exc_omitted_pend.value.status_code == 422
+
+        # Explicit null clear still works cleanly
+        assert parse_review_archive_put_request(b'{"expectedVersion":1,"payload":null}').payload is None
+        assert parse_pending_put_request("pending_training", b'{"expectedVersion":1,"payload":null}').payload is None
+
+        # 2) Future unknown drawing periods on anchor, known drawing, and tailAnchor are preserved verbatim
+        future_drawings = json.loads(fx["validReviewArchivePayload"]["saved"]["lossyRaw"])
+        future_drawings[0]["period"] = "4h"
+        future_drawings[0]["anchors"][0]["period"] = "4h"
+        future_drawings[0]["tailAnchor"] = {"period": "12h", "candleIndex": 11, "price": 12.25}
+        raw_future_fragment = json.dumps(future_drawings[0], separators=(",", ":"))
+        future_arch = {
+            **fx["validReviewArchivePayload"],
+            "saved": {**fx["validReviewArchivePayload"]["saved"], "lossyRaw": f"[{raw_future_fragment}]"},
+        }
+        parsed_future = parse_review_archive_put_request(
+            json.dumps({"expectedVersion": 0, "payload": future_arch}).encode("utf-8")
+        )
+        assert parsed_future.payload is not None and parsed_future.payload.saved is not None
+        assert raw_future_fragment in parsed_future.payload.saved.lossyRaw
+
+        # 3) Nested ChartIndicatorConfig field type/key errors rejected with 422
+        bad_boll = json.loads(fx["validSettingsPayload"]["chartIndicatorConfigRaw"])
+        bad_boll["main"]["boll"]["period"] = "20"
+        with pytest.raises(SyncError) as exc_boll:
+            parse_settings_put_request(
+                json.dumps(
+                    {
+                        "expectedVersion": 0,
+                        "payload": {**fx["validSettingsPayload"], "chartIndicatorConfigRaw": json.dumps(bad_boll)},
+                    }
+                ).encode("utf-8")
+            )
+        assert exc_boll.value.status_code == 422
+
+        bad_lw = json.loads(fx["validSettingsPayload"]["chartIndicatorConfigRaw"])
+        bad_lw["main"]["maLines"][0]["lineWidth"] = "standard"
+        with pytest.raises(SyncError) as exc_lw:
+            parse_settings_put_request(
+                json.dumps(
+                    {
+                        "expectedVersion": 0,
+                        "payload": {**fx["validSettingsPayload"], "chartIndicatorConfigRaw": json.dumps(bad_lw)},
+                    }
+                ).encode("utf-8")
+            )
+        assert exc_lw.value.status_code == 422
+
+        # 4) Deeply nested JSON (>64 levels) fails cleanly with SyncError(422), never RecursionError
+        deep_raw = ("[" * 120) + "0" + ("]" * 120)
+        with pytest.raises(SyncError) as exc_depth_top:
+            parse_settings_put_request(f'{{"expectedVersion":0,"payload":{deep_raw}}}'.encode("utf-8"))
+        assert exc_depth_top.value.status_code == 422
+
+        deep_lossy = '[{"anchors":[],"toolType":"futureTool","nested":' + deep_raw + "}]"
+        bad_deep_arch = {
+            **fx["validReviewArchivePayload"],
+            "saved": {**fx["validReviewArchivePayload"]["saved"], "lossyRaw": deep_lossy},
+        }
+        with pytest.raises(SyncError) as exc_depth_lossy:
+            parse_review_archive_put_request(
+                json.dumps({"expectedVersion": 0, "payload": bad_deep_arch}).encode("utf-8")
+            )
+        assert exc_depth_lossy.value.status_code == 422

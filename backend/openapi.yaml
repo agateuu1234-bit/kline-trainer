@@ -1782,6 +1782,7 @@ paths:
               oneOf:
                 - $ref: '#/components/schemas/PendingTrainingPutRequest'
                 - $ref: '#/components/schemas/PendingReplayPutRequest'
+                - $ref: '#/components/schemas/PendingClearPutRequest'
       responses:
         '200':
           description: 写入或清档成功
@@ -3054,13 +3055,13 @@ components:
       additionalProperties: false
       properties:
         working:
-          nullable: true
-          allOf:
+          oneOf:
             - $ref: '#/components/schemas/SyncReviewArchiveWorking'
+            - $ref: '#/components/schemas/SyncNullableNull'
         saved:
-          nullable: true
-          allOf:
+          oneOf:
             - $ref: '#/components/schemas/SyncReviewArchiveSaved'
+            - $ref: '#/components/schemas/SyncNullableNull'
         reviewStateRaw:
           type: string
           nullable: true
@@ -3161,9 +3162,9 @@ components:
         drawdown:
           $ref: '#/components/schemas/SyncDrawdownState'
         drawingDefaultStyle:
-          nullable: true
-          allOf:
+          oneOf:
             - $ref: '#/components/schemas/SyncDrawingDefaultStyle'
+            - $ref: '#/components/schemas/SyncNullableNull'
         periodPaneStateRaw:
           type: string
           nullable: true
@@ -3244,9 +3245,9 @@ components:
         drawdown:
           $ref: '#/components/schemas/SyncDrawdownState'
         drawingDefaultStyle:
-          nullable: true
-          allOf:
+          oneOf:
             - $ref: '#/components/schemas/SyncDrawingDefaultStyle'
+            - $ref: '#/components/schemas/SyncNullableNull'
         periodPaneStateRaw:
           type: string
           nullable: true
@@ -3256,6 +3257,12 @@ components:
         recordClientId:
           type: string
           format: uuid
+
+    SyncNullableNull:
+      type: string
+      nullable: true
+      enum:
+        - null
 
     SettingsPutRequest:
       type: object
@@ -3279,9 +3286,9 @@ components:
           format: int64
           minimum: 0
         payload:
-          nullable: true
-          allOf:
+          oneOf:
             - $ref: '#/components/schemas/SyncReviewArchivePayload'
+            - $ref: '#/components/schemas/SyncNullableNull'
 
     PendingTrainingPutRequest:
       type: object
@@ -3293,9 +3300,7 @@ components:
           format: int64
           minimum: 0
         payload:
-          nullable: true
-          allOf:
-            - $ref: '#/components/schemas/SyncPendingTrainingPayload'
+          $ref: '#/components/schemas/SyncPendingTrainingPayload'
 
     PendingReplayPutRequest:
       type: object
@@ -3307,9 +3312,19 @@ components:
           format: int64
           minimum: 0
         payload:
-          nullable: true
-          allOf:
-            - $ref: '#/components/schemas/SyncPendingReplayPayload'
+          $ref: '#/components/schemas/SyncPendingReplayPayload'
+
+    PendingClearPutRequest:
+      type: object
+      additionalProperties: false
+      required: [expectedVersion, payload]
+      properties:
+        expectedVersion:
+          type: integer
+          format: int64
+          minimum: 0
+        payload:
+          $ref: '#/components/schemas/SyncNullableNull'
 
     SyncSettingsItem:
       type: object
@@ -3354,9 +3369,9 @@ components:
           type: string
           format: date-time
         payload:
-          nullable: true
-          allOf:
+          oneOf:
             - $ref: '#/components/schemas/SyncReviewArchivePayload'
+            - $ref: '#/components/schemas/SyncNullableNull'
 
     SyncPendingStateItem:
       type: object
@@ -3391,10 +3406,10 @@ components:
           type: string
           format: date-time
         payload:
-          nullable: true
           oneOf:
             - $ref: '#/components/schemas/SyncPendingTrainingPayload'
             - $ref: '#/components/schemas/SyncPendingReplayPayload'
+            - $ref: '#/components/schemas/SyncNullableNull'
 
     SettingsPutResponse:
       type: object
@@ -3477,9 +3492,9 @@ components:
           format: int64
           minimum: 0
         payload:
-          nullable: true
-          allOf:
+          oneOf:
             - $ref: '#/components/schemas/SyncReviewArchivePayload'
+            - $ref: '#/components/schemas/SyncNullableNull'
 
     PendingStatePutResponse:
       type: object
@@ -3529,10 +3544,10 @@ components:
           format: int64
           minimum: 0
         payload:
-          nullable: true
           oneOf:
             - $ref: '#/components/schemas/SyncPendingTrainingPayload'
             - $ref: '#/components/schemas/SyncPendingReplayPayload'
+            - $ref: '#/components/schemas/SyncNullableNull'
 
     PullStateResponse:
       type: object
@@ -3549,9 +3564,9 @@ components:
         - commitStateSeq
       properties:
         settings:
-          nullable: true
-          allOf:
+          oneOf:
             - $ref: '#/components/schemas/SyncSettingsItem'
+            - $ref: '#/components/schemas/SyncNullableNull'
         pendingStates:
           type: array
           items:
@@ -3622,9 +3637,9 @@ components:
           format: int64
           minimum: 0
         current:
-          nullable: true
-          allOf:
+          oneOf:
             - $ref: '#/components/schemas/SyncSettingsItem'
+            - $ref: '#/components/schemas/SyncNullableNull'
 
     SyncStateArchiveConflictResponse:
       type: object
@@ -3642,9 +3657,9 @@ components:
           format: int64
           minimum: 0
         current:
-          nullable: true
-          allOf:
+          oneOf:
             - $ref: '#/components/schemas/SyncReviewArchiveItem'
+            - $ref: '#/components/schemas/SyncNullableNull'
 
     SyncStatePendingConflictResponse:
       type: object
@@ -3665,6 +3680,6 @@ components:
           format: int64
           minimum: 0
         current:
-          nullable: true
-          allOf:
+          oneOf:
             - $ref: '#/components/schemas/SyncPendingStateItem'
+            - $ref: '#/components/schemas/SyncNullableNull'

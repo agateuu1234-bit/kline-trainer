@@ -360,6 +360,24 @@ def test_review_archive_pending_cross_stream_pull_and_precedence(isolated_app):
     assert ahead.status_code == 200
     assert ahead.json()["commitStateSeq"] == 999
 
+    # Non-ASCII cursor MUST return 422 (not 500) even when snapshot is stale
+    for bad_cur in ("中文.sig", "abc.中文", "!" * 10 + ".sig"):
+        r_cur = client.get(
+            "/sync/state",
+            params={"since_state_seq": 0, "max_state_seq": 0, "cursor": bad_cur},
+            headers=headers,
+        )
+        assert r_cur.status_code == 422
+        assert r_cur.json() == {"error": "validation_error"}
+
+    # Omitting payload on PUT archive / PUT pending MUST return 422 without mutating server state
+    snap_before = client.get("/sync/state?since_state_seq=0&namespaces=pending_states", headers=headers).json()
+    assert client.put(f"/sync/state/review-archives/{rid}", headers=headers, json={"expectedVersion": 2}).status_code == 422
+    assert client.put("/sync/state/pending/pending_training", headers=headers, json={"expectedVersion": 1}).status_code == 422
+    snap_after = client.get("/sync/state?since_state_seq=0&namespaces=pending_states", headers=headers).json()
+    assert snap_after["latestStateSeq"] == snap_before["latestStateSeq"]
+    assert snap_after["pendingStates"] == snap_before["pendingStates"]
+
 
 def test_review_archive_exact_single_row_524288_vs_524289_http_boundary(isolated_app):
     client, _auth, _settled, _state, _cfg = isolated_app

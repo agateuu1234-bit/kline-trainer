@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 import hashlib
 import hmac
 import json
+import re
 from typing import Any, Optional, Sequence
 
 from app.auth_routes import is_db_unavailable_error
@@ -54,6 +55,8 @@ from app.sync_state_models import (
 
 # Canonical stage order across GET /sync/state responses and resume cursors
 CANONICAL_STAGE_ORDER = ("settings", "pending_states", "review_archives")
+_CURSOR_B64URL_RE = re.compile(r"^[A-Za-z0-9_-]+$")
+MAX_CURSOR_TOKEN_CHARS = 4096
 
 
 def _iso_utc(dt: Optional[datetime]) -> Optional[str]:
@@ -67,8 +70,13 @@ def _b64url_encode(data: bytes) -> str:
 
 
 def _b64url_decode(token: str) -> bytes:
-    if not token or not isinstance(token, str):
-        raise ValueError("empty b64url segment")
+    if (
+        not token
+        or not isinstance(token, str)
+        or not token.isascii()
+        or _CURSOR_B64URL_RE.fullmatch(token) is None
+    ):
+        raise ValueError("invalid b64url segment")
     pad_len = (-len(token)) % 4
     return base64.urlsafe_b64decode((token + ("=" * pad_len)).encode("ascii"))
 
@@ -124,9 +132,19 @@ def decode_and_verify_state_cursor(
     max_state_seq: Optional[int],
     settings: AppSettings,
 ) -> _DecodedStateCursor:
-    if not isinstance(token, str) or token.count(".") != 1:
+    if (
+        not isinstance(token, str)
+        or len(token) > MAX_CURSOR_TOKEN_CHARS
+        or not token.isascii()
+        or token.count(".") != 1
+    ):
         raise SyncError(422, "validation_error", "invalid cursor token format")
     body_b64, sig_b64 = token.split(".", 1)
+    if (
+        _CURSOR_B64URL_RE.fullmatch(body_b64) is None
+        or _CURSOR_B64URL_RE.fullmatch(sig_b64) is None
+    ):
+        raise SyncError(422, "validation_error", "invalid cursor token format")
     expected_sig = _b64url_encode(
         hmac.new(settings.effective_sync_cursor_hmac_key(), body_b64.encode("ascii"), hashlib.sha256).digest()
     )

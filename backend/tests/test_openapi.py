@@ -411,6 +411,8 @@ def test_sync_state_endpoints_and_strict_schemas_in_openapi_1_9():
         "SyncPendingTrainingPayload",
         "SyncPendingReplayPayload",
         "SyncPendingStateItem",
+        "PendingClearPutRequest",
+        "SyncNullableNull",
         "SyncStateSnapshotExpiredResponse",
         "SyncStateSettingsConflictResponse",
         "SyncStateArchiveConflictResponse",
@@ -430,3 +432,97 @@ def test_sync_state_endpoints_and_strict_schemas_in_openapi_1_9():
         pull_op["responses"]["409"]["content"]["application/json"]["schema"]["$ref"]
         == "#/components/schemas/SyncStateSnapshotExpiredResponse"
     )
+
+
+def test_sync_state_openapi_schemas_validate_real_clears_nulls_and_reject_omission():
+    """Real OAS30Validator checks confirm clear/tombstone/empty-pull/absent-current valid & omission rejected."""
+    import json
+    import pytest
+    from openapi_schema_validator import OAS30Validator
+
+    spec = _load_spec()
+
+    def _walk_check_nullable_composition(node: object, path: str = "") -> None:
+        if isinstance(node, dict):
+            if node.get("nullable") is True and any(k in node for k in ("allOf", "oneOf", "anyOf")) and "type" not in node:
+                raise AssertionError(f"OAS3 nullable+composition without type at {path}: {node!r}")
+            for k, v in node.items():
+                _walk_check_nullable_composition(v, f"{path}.{k}")
+        elif isinstance(node, list):
+            for idx, item in enumerate(node):
+                _walk_check_nullable_composition(item, f"{path}[{idx}]")
+
+    _walk_check_nullable_composition(spec)
+
+    fx = json.loads((SPEC_PATH.parent / "tests" / "fixtures" / "sync_state_v1.json").read_text(encoding="utf-8"))
+
+    def _validate(schema_fragment: dict, instance: object) -> None:
+        root_doc = {"$schema": "http://json-schema.org/draft-04/schema#", **schema_fragment, "components": spec["components"]}
+        OAS30Validator(root_doc).validate(instance)
+
+    # 1) Archive clear valid, omission rejected
+    _validate({"$ref": "#/components/schemas/ReviewArchivePutRequest"}, {"expectedVersion": 1, "payload": None})
+    with pytest.raises(Exception):
+        _validate({"$ref": "#/components/schemas/ReviewArchivePutRequest"}, {"expectedVersion": 1})
+
+    # 2) Pending slot requestBody oneOf validates live training, live replay, and explicit null clear; rejects omission
+    pending_req_schema = spec["paths"]["/sync/state/pending/{slot}"]["put"]["requestBody"]["content"]["application/json"]["schema"]
+    _validate(pending_req_schema, {"expectedVersion": 0, "payload": fx["validPendingTrainingPayload"]})
+    _validate(pending_req_schema, {"expectedVersion": 0, "payload": fx["validPendingReplayPayload"]})
+    _validate(pending_req_schema, {"expectedVersion": 1, "payload": None})
+    with pytest.raises(Exception):
+        _validate(pending_req_schema, {"expectedVersion": 1})
+
+    # 3) Null-capable responses & conflict current: null
+    _validate(
+        {"$ref": "#/components/schemas/ReviewArchivePutResponse"},
+        {
+            "archiveId": "11111111-1111-4111-8111-111111111111",
+            "version": 2,
+            "stateSeq": 3,
+            "deletedAt": "2026-12-15T10:00:00Z",
+            "updatedAt": "2026-12-15T10:00:00Z",
+            "changed": True,
+            "settledSeqWatermark": 1,
+            "stateSeqWatermark": 3,
+            "payload": None,
+        },
+    )
+    _validate(
+        {"$ref": "#/components/schemas/PendingStatePutResponse"},
+        {
+            "slot": "pending_training",
+            "version": 0,
+            "stateSeq": None,
+            "trainingSetFilename": None,
+            "trainingSetSchemaVersion": None,
+            "updatedAt": None,
+            "changed": False,
+            "settledSeqWatermark": 0,
+            "stateSeqWatermark": 0,
+            "payload": None,
+        },
+    )
+    _validate(
+        {"$ref": "#/components/schemas/PullStateResponse"},
+        {
+            "settings": None,
+            "pendingStates": [],
+            "reviewArchives": [],
+            "hasMore": False,
+            "nextCursor": None,
+            "latestStateSeq": 0,
+            "settledSeqWatermark": 0,
+            "snapshotMaxStateSeq": 0,
+            "commitStateSeq": None,
+        },
+    )
+    for err_schema, code in (
+        ("SyncStateSettingsConflictResponse", "version_conflict"),
+        ("SyncStateArchiveConflictResponse", "settled_record_not_found"),
+        ("SyncStatePendingConflictResponse", "epoch_not_found"),
+    ):
+        _validate(
+            {"$ref": f"#/components/schemas/{err_schema}"},
+            {"error": code, "currentVersion": 0, "current": None},
+        )

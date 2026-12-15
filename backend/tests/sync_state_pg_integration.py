@@ -174,6 +174,48 @@ def test_pg_state_01_fresh_vs_migrated_parity_and_lossy_roundtrip_524288_boundar
                     assert ok_arch.payload["working"]["unknownTopLevel"][0]["key"] == r"\u0066utureKey"
                     assert "futureExperimentalTool" in ok_arch.payload["working"]["lossyRaw"]
 
+                    # Verify real PG JSONB readback via pull_state AND 409 current equals exact 524,288 canonical bytes
+                    pulled = await state_repo.pull_state(
+                        uid,
+                        since_state_seq=0,
+                        limit=10,
+                        namespaces=("review_archives",),
+                        at_settled_seq=None,
+                        max_state_seq=None,
+                        cursor=None,
+                        settings=settings,
+                    )
+                    assert len(pulled.reviewArchives) == 1
+                    pulled_arch = pulled.reviewArchives[0]
+                    assert pulled_arch.version == 1
+                    _, pulled_bytes = canonical_json_bytes_text(pulled_arch.payload)
+                    assert pulled_bytes == 524_288
+                    assert pulled_arch.payload == ok_arch.payload
+
+                    with pytest.raises(SyncError) as exc_409:
+                        await state_repo.put_review_archive(
+                            uid,
+                            r1,
+                            parse_review_archive_put_request(
+                                json.dumps({"expectedVersion": 0, "payload": base}).encode("utf-8")
+                            ),
+                            settings=settings,
+                        )
+                    assert exc_409.value.status_code == 409
+                    assert exc_409.value.extra["current"]["payload"] == ok_arch.payload
+                    _, conflict_bytes = canonical_json_bytes_text(exc_409.value.extra["current"]["payload"])
+                    assert conflict_bytes == 524_288
+
+                    before_413_row = await role_pool.fetchrow(
+                        "SELECT version, state_seq, payload_bytes FROM public.sync_review_archives WHERE user_id = $1 AND archive_id = $2",
+                        uid,
+                        r1,
+                    )
+                    before_413_user = await role_pool.fetchrow(
+                        "SELECT sync_payload_bytes, sync_live_review_archives, sync_total_review_archives, state_seq_watermark FROM public.users WHERE user_id = $1",
+                        uid,
+                    )
+
                     base["saved"]["unknownTopLevel"] = [{"key": "pad", "rawValue": json.dumps(pad_str + "b")}]
                     with pytest.raises(SyncError) as exc_413:
                         await state_repo.put_review_archive(
@@ -186,6 +228,19 @@ def test_pg_state_01_fresh_vs_migrated_parity_and_lossy_roundtrip_524288_boundar
                         )
                     assert exc_413.value.status_code == 413
                     assert exc_413.value.code == "payload_too_large"
+
+                    # Verify 524,289 rejection caused zero DB mutation across row & user counters/watermark
+                    after_413_row = await role_pool.fetchrow(
+                        "SELECT version, state_seq, payload_bytes FROM public.sync_review_archives WHERE user_id = $1 AND archive_id = $2",
+                        uid,
+                        r1,
+                    )
+                    after_413_user = await role_pool.fetchrow(
+                        "SELECT sync_payload_bytes, sync_live_review_archives, sync_total_review_archives, state_seq_watermark FROM public.users WHERE user_id = $1",
+                        uid,
+                    )
+                    assert dict(after_413_row) == dict(before_413_row)
+                    assert dict(after_413_user) == dict(before_413_user)
                 finally:
                     await role_pool.close()
                     await adm_conn.close()
@@ -623,13 +678,111 @@ def test_pg_state_04_http_cross_stream_watermark_and_account_delete_zero_residua
                     assert p2_exp.status_code == 409
                     assert p2_exp.json()["error"] == "snapshot_expired"
 
-                    # 422 invalid cursor precedence over 409 snapshot_expired
-                    bad_422 = await client.get(
+                    # Deterministic concurrent commit INSIDE page-1 REPEATABLE READ window (after users watermark read, before row SELECTs)
+                    race_fired = {"done": False}
+
+                    async def _commit_concurrent_write_mid_page1() -> None:
+                        await state_repo.put_settings(
+                            uid,
+                            parse_settings_put_request(
+                                json.dumps(
+                                    {
+                                        "expectedVersion": 1,
+                                        "payload": {**fx["validSettingsPayload"], "commissionRate": 0.00077},
+                                    }
+                                ).encode("utf-8")
+                            ),
+                            settings=settings,
+                        )
+                        await settled_repo.push_ops(
+                            uid,
+                            parse_push_request(
+                                {
+                                    "ops": [
+                                        {
+                                            "kind": "epoch_update",
+                                            "payloadVersion": 1,
+                                            "epoch_id": ep1,
+                                            "base_epoch_version": 2,
+                                            "custom_name": "MidPage1",
+                                            "note": None,
+                                        }
+                                    ]
+                                },
+                                max_ops_per_push=settings.sync_max_ops_per_push,
+                            ),
+                            settings=settings,
+                        )
+                        race_fired["done"] = True
+
+                    class _RaceConn:
+                        def __init__(self, inner: asyncpg.Connection) -> None:
+                            self._inner = inner
+
+                        def __getattr__(self, name: str) -> Any:
+                            return getattr(self._inner, name)
+
+                        async def fetchrow(self, query: str, *args: Any, **kwargs: Any) -> Any:
+                            row = await self._inner.fetchrow(query, *args, **kwargs)
+                            if (
+                                "settled_seq_watermark, state_seq_watermark" in query
+                                and not race_fired["done"]
+                            ):
+                                await _commit_concurrent_write_mid_page1()
+                            return row
+
+                    class _RaceAcq:
+                        def __init__(self, inner_acq: Any) -> None:
+                            self._inner_acq = inner_acq
+
+                        async def __aenter__(self) -> _RaceConn:
+                            conn = await self._inner_acq.__aenter__()
+                            return _RaceConn(conn)
+
+                        async def __aexit__(self, *args: Any) -> Any:
+                            return await self._inner_acq.__aexit__(*args)
+
+                    class _RacePool:
+                        def __init__(self, inner_pool: Any) -> None:
+                            self._inner_pool = inner_pool
+
+                        def __getattr__(self, name: str) -> Any:
+                            return getattr(self._inner_pool, name)
+
+                        def acquire(self) -> _RaceAcq:
+                            return _RaceAcq(self._inner_pool.acquire())
+
+                    raced_repo = AsyncpgSyncStateRepository(_RacePool(role_pool))
+                    main.app.dependency_overrides[sync_state_routes.get_state_repo] = lambda: raced_repo
+                    race_p1 = await client.get("/sync/state?since_state_seq=0&limit=2", headers=hdrs)
+                    assert race_p1.status_code == 200
+                    assert race_fired["done"] is True
+                    rd1 = race_p1.json()
+                    # REPEATABLE READ froze page 1 at pre-race watermarks and pre-race commissionRate (0.00025)!
+                    assert rd1["settings"]["payload"]["commissionRate"] == 0.00025
+                    assert rd1["hasMore"] is True
+                    race_cur = rd1["nextCursor"]
+
+                    # Resuming with page-1 cursor sees post-race committed watermarks -> 409 snapshot_expired
+                    main.app.dependency_overrides[sync_state_routes.get_state_repo] = lambda: state_repo
+                    race_p2 = await client.get(
                         "/sync/state",
-                        params={"since_state_seq": 0, "limit": 2, "max_state_seq": 0, "cursor": "bad"},
+                        params={"since_state_seq": 0, "limit": 2, "cursor": race_cur},
                         headers=hdrs,
                     )
-                    assert bad_422.status_code == 422
+                    assert race_p2.status_code == 409
+                    assert race_p2.json()["error"] == "snapshot_expired"
+                    assert race_p2.json()["settledSeqWatermark"] > rd1["settledSeqWatermark"]
+                    assert race_p2.json()["stateSeqWatermark"] > rd1["snapshotMaxStateSeq"]
+
+                    # 422 invalid/non-ASCII cursor precedence over 409 snapshot_expired
+                    for bad_cur in ("bad", "中文.sig"):
+                        bad_422 = await client.get(
+                            "/sync/state",
+                            params={"since_state_seq": 0, "limit": 2, "max_state_seq": 0, "cursor": bad_cur},
+                            headers=hdrs,
+                        )
+                        assert bad_422.status_code == 422
 
                     # Account delete removes all rows across all 3 B tables
                     del_r = await client.delete(

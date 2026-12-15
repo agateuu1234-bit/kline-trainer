@@ -30,6 +30,42 @@ from .sync_settled_models import (
 )
 
 INT64_MIN = -(2**63)
+MAX_JSON_DEPTH = 64
+
+VALID_MAIN_INDICATORS = frozenset(
+    {"ma", "ema", "wma", "tema", "hma", "boll", "bbi", "sar", "superTrend", "kc", "dc", "env", "vwap"}
+)
+VALID_SUB_CHART_INDICATORS = frozenset(
+    {
+        "none",
+        "vol",
+        "obv",
+        "vr",
+        "mfi",
+        "cmf",
+        "emv",
+        "macd",
+        "atr",
+        "dmi",
+        "dma",
+        "trix",
+        "mtm",
+        "kdj",
+        "rsi",
+        "wr",
+        "cci",
+        "bias",
+        "roc",
+        "stochRSI",
+        "psy",
+        "arbr",
+        "cr",
+    }
+)
+VALID_INDICATOR_DASH_STYLES = frozenset(
+    {"solid", "dashed", "longDashed", "dotted", "dashDot", "dashDotDot"}
+)
+VALID_VWAP_MODES = frozenset({"sessionDaily", "rolling"})
 
 VALID_DISPLAY_MODES = ("system", "light", "dark")
 VALID_CHART_SKINS = ("normal", "biReport", "grafana", "inkPaper")
@@ -159,7 +195,7 @@ def _strict_parse_int(token: str) -> int:
     return ival
 
 
-def _validate_decoded_strings(value: Any) -> Any:
+def _validate_decoded_scalar(value: Any) -> Any:
     if isinstance(value, str):
         return _check_clean_string(value, context="JSON string value")
     if isinstance(value, float):
@@ -170,14 +206,40 @@ def _validate_decoded_strings(value: Any) -> Any:
         if value < INT64_MIN or value > INT64_MAX:
             raise SyncError(422, "validation_error", "integer out of Swift Int64 bounds")
         return value
-    if isinstance(value, list):
-        return [_validate_decoded_strings(item) for item in value]
-    if isinstance(value, dict):
-        for k, v in value.items():
-            _check_clean_string(k, context="JSON object key")
-            value[k] = _validate_decoded_strings(v)
-        return value
     return value
+
+
+def _validate_decoded_strings(root: Any, *, max_depth: int = MAX_JSON_DEPTH) -> Any:
+    """Iteratively validate scalars, keys, and nesting depth without recursion overflow."""
+    root = _validate_decoded_scalar(root)
+    if not isinstance(root, (dict, list)):
+        return root
+
+    stack: list[tuple[Any, int]] = [(root, 1)]
+    while stack:
+        node, depth = stack.pop()
+        if depth > max_depth:
+            raise SyncError(422, "validation_error", f"JSON nesting depth exceeds limit ({max_depth})")
+        if isinstance(node, list):
+            for idx, item in enumerate(node):
+                cleaned = _validate_decoded_scalar(item)
+                if cleaned is not item:
+                    node[idx] = cleaned
+                if isinstance(cleaned, (dict, list)):
+                    if depth + 1 > max_depth:
+                        raise SyncError(422, "validation_error", f"JSON nesting depth exceeds limit ({max_depth})")
+                    stack.append((cleaned, depth + 1))
+        else:
+            for k, val in node.items():
+                _check_clean_string(k, context="JSON object key")
+                cleaned = _validate_decoded_scalar(val)
+                if cleaned is not val:
+                    node[k] = cleaned
+                if isinstance(cleaned, (dict, list)):
+                    if depth + 1 > max_depth:
+                        raise SyncError(422, "validation_error", f"JSON nesting depth exceeds limit ({max_depth})")
+                    stack.append((cleaned, depth + 1))
+    return root
 
 
 def _build_strict_decoder() -> json.JSONDecoder:
@@ -251,8 +313,8 @@ def _validate_drawing_anchor_dict(anchor: Any) -> None:
     if not isinstance(anchor, dict):
         raise SyncError(422, "validation_error", "drawing anchor must be an object")
     period = anchor.get("period")
-    if not isinstance(period, str) or (period != "" and period not in VALID_PERIODS):
-        raise SyncError(422, "validation_error", "drawing anchor.period must be empty or a valid Period")
+    if not isinstance(period, str):
+        raise SyncError(422, "validation_error", "drawing anchor.period must be a string")
     if "candleIndex" not in anchor:
         raise SyncError(422, "validation_error", "drawing anchor missing candleIndex")
     ci = anchor["candleIndex"]
@@ -291,9 +353,6 @@ def _validate_known_drawing_object(elem: dict[str, Any]) -> None:
     ):
         if opt_str in elem and elem[opt_str] is not None and not isinstance(elem[opt_str], str):
             raise SyncError(422, "validation_error", f"known drawing.{opt_str} must be string or null")
-    if "period" in elem and elem["period"] is not None:
-        if elem["period"] != "" and elem["period"] not in VALID_PERIODS:
-            raise SyncError(422, "validation_error", "known drawing.period must be empty or valid Period")
 
     for opt_int in ("thickness", "fontSize", "revealTick"):
         if opt_int in elem and elem[opt_int] is not None:
@@ -462,6 +521,177 @@ def _validate_and_canonicalize_drawing_global_defaults_raw(raw: str) -> str:
     return text
 
 
+_MAIN_OVERLAY_FIELD_SPECS: dict[str, dict[str, str]] = {
+    "boll": {
+        "isEnabled": "bool",
+        "period": "int",
+        "multiplier": "float",
+        "upperStyle": "lineStyle",
+        "midStyle": "lineStyle",
+        "lowerStyle": "lineStyle",
+    },
+    "bbi": {
+        "isEnabled": "bool",
+        "p1": "int",
+        "p2": "int",
+        "p3": "int",
+        "p4": "int",
+        "lineStyle": "lineStyle",
+    },
+    "sar": {
+        "isEnabled": "bool",
+        "afStep": "float",
+        "afMax": "float",
+        "pointStyle": "pointStyle",
+    },
+    "superTrend": {
+        "isEnabled": "bool",
+        "atrPeriod": "int",
+        "multiplier": "float",
+        "upStyle": "lineStyle",
+        "downStyle": "lineStyle",
+    },
+    "kc": {
+        "isEnabled": "bool",
+        "emaPeriod": "int",
+        "atrPeriod": "int",
+        "multiplier": "float",
+        "upperStyle": "lineStyle",
+        "midStyle": "lineStyle",
+        "lowerStyle": "lineStyle",
+    },
+    "dc": {
+        "isEnabled": "bool",
+        "period": "int",
+        "upperStyle": "lineStyle",
+        "midStyle": "lineStyle",
+        "lowerStyle": "lineStyle",
+    },
+    "env": {
+        "isEnabled": "bool",
+        "period": "int",
+        "shiftPercent": "float",
+        "useEMA": "bool",
+        "upperStyle": "lineStyle",
+        "midStyle": "lineStyle",
+        "lowerStyle": "lineStyle",
+    },
+    "vwap": {
+        "isEnabled": "bool",
+        "mode": "vwapMode",
+        "rollingPeriod": "int",
+        "lineStyle": "lineStyle",
+    },
+}
+
+_SUB_PARAM_FIELD_SPECS: dict[str, dict[str, str]] = {
+    "vol": {"maLines": "maSlots"},
+    "macd": {"fast": "int", "slow": "int", "signal": "int", "difStyle": "lineStyle", "deaStyle": "lineStyle"},
+    "kdj": {"period": "int", "kSmooth": "int", "dSmooth": "int", "kStyle": "lineStyle", "dStyle": "lineStyle", "jStyle": "lineStyle"},
+    "rsi": {"lines": "maSlots"},
+    "wr": {"lines": "maSlots"},
+    "atr": {"period": "int", "lineStyle": "lineStyle"},
+    "obv": {"maEnabled": "bool", "maPeriod": "int", "obvStyle": "lineStyle", "maStyle": "lineStyle"},
+    "cci": {"period": "int", "lineStyle": "lineStyle"},
+    "dmi": {"diPeriod": "int", "adxPeriod": "int", "pdiStyle": "lineStyle", "mdiStyle": "lineStyle", "adxStyle": "lineStyle", "adxrStyle": "lineStyle"},
+    "bias": {"lines": "maSlots"},
+    "dma": {"shortPeriod": "int", "longPeriod": "int", "signalPeriod": "int", "difStyle": "lineStyle", "amaStyle": "lineStyle"},
+    "trix": {"period": "int", "signalPeriod": "int", "trixStyle": "lineStyle", "trmaStyle": "lineStyle"},
+    "mtm": {"period": "int", "maPeriod": "int", "mtmStyle": "lineStyle", "maStyle": "lineStyle"},
+    "roc": {"period": "int", "maPeriod": "int", "rocStyle": "lineStyle", "maStyle": "lineStyle"},
+    "stochRSI": {"rsiPeriod": "int", "stochPeriod": "int", "kSmooth": "int", "dSmooth": "int", "kStyle": "lineStyle", "dStyle": "lineStyle"},
+    "vr": {"period": "int", "maPeriod": "int", "vrStyle": "lineStyle", "maStyle": "lineStyle"},
+    "mfi": {"period": "int", "lineStyle": "lineStyle"},
+    "cmf": {"period": "int", "lineStyle": "lineStyle"},
+    "psy": {"period": "int", "maPeriod": "int", "psyStyle": "lineStyle", "maStyle": "lineStyle"},
+    "arbr": {"period": "int", "arStyle": "lineStyle", "brStyle": "lineStyle"},
+    "cr": {"period": "int", "ma1Period": "int", "ma2Period": "int", "ma3Period": "int", "crStyle": "lineStyle", "ma1Style": "lineStyle", "ma2Style": "lineStyle", "ma3Style": "lineStyle"},
+    "emv": {"period": "int", "maPeriod": "int", "emvStyle": "lineStyle", "maStyle": "lineStyle"},
+}
+
+
+def _validate_optional_hex_field(d: dict[str, Any], key: str, *, context: str) -> None:
+    if key in d and d[key] is not None:
+        if not isinstance(d[key], str) or len(d[key]) == 0:
+            raise SyncError(422, "validation_error", f"{context}.{key} must be non-empty string or null")
+
+
+def _validate_indicator_line_style(d: Any, *, context: str) -> None:
+    if not isinstance(d, dict):
+        raise SyncError(422, "validation_error", f"{context} must be object")
+    required = {"colorIndex", "lineWidth", "dashStyle"}
+    allowed = required | {"customColorHex"}
+    keys = set(d.keys())
+    if not required <= keys or not keys <= allowed:
+        raise SyncError(422, "validation_error", f"{context} keys invalid")
+    _require_int64_range(d, "colorIndex", min_val=INT64_MIN, max_val=INT64_MAX, context=context)
+    _require_int64_range(d, "lineWidth", min_val=0, max_val=6, context=context)
+    if d["dashStyle"] not in VALID_INDICATOR_DASH_STYLES:
+        raise SyncError(422, "validation_error", f"{context}.dashStyle invalid")
+    _validate_optional_hex_field(d, "customColorHex", context=context)
+
+
+def _validate_indicator_point_style(d: Any, *, context: str) -> None:
+    if not isinstance(d, dict):
+        raise SyncError(422, "validation_error", f"{context} must be object")
+    required = {"bullishColorIndex", "bearishColorIndex", "sizeTier"}
+    allowed = required | {"bullishCustomColorHex", "bearishCustomColorHex"}
+    keys = set(d.keys())
+    if not required <= keys or not keys <= allowed:
+        raise SyncError(422, "validation_error", f"{context} keys invalid")
+    _require_int64_range(d, "bullishColorIndex", min_val=INT64_MIN, max_val=INT64_MAX, context=context)
+    _require_int64_range(d, "bearishColorIndex", min_val=INT64_MIN, max_val=INT64_MAX, context=context)
+    _require_int64_range(d, "sizeTier", min_val=1, max_val=4, context=context)
+    _validate_optional_hex_field(d, "bullishCustomColorHex", context=context)
+    _validate_optional_hex_field(d, "bearishCustomColorHex", context=context)
+
+
+def _validate_ma_line_slots(lines: Any, *, context: str) -> None:
+    if not isinstance(lines, list):
+        raise SyncError(422, "validation_error", f"{context} must be array")
+    required = {"slotIndex", "isEnabled", "period", "colorIndex", "lineWidth", "dashStyle"}
+    allowed = required | {"customColorHex"}
+    for idx, item in enumerate(lines):
+        ctx = f"{context}[{idx}]"
+        if not isinstance(item, dict):
+            raise SyncError(422, "validation_error", f"{ctx} must be object")
+        keys = set(item.keys())
+        if not required <= keys or not keys <= allowed:
+            raise SyncError(422, "validation_error", f"{ctx} keys invalid")
+        _require_int64_range(item, "slotIndex", min_val=0, max_val=INT64_MAX, context=ctx)
+        _require_bool(item, "isEnabled", context=ctx)
+        _require_int64_range(item, "period", min_val=1, max_val=INT64_MAX, context=ctx)
+        _require_int64_range(item, "colorIndex", min_val=INT64_MIN, max_val=INT64_MAX, context=ctx)
+        _require_int64_range(item, "lineWidth", min_val=0, max_val=6, context=ctx)
+        if item["dashStyle"] not in VALID_INDICATOR_DASH_STYLES:
+            raise SyncError(422, "validation_error", f"{ctx}.dashStyle invalid")
+        _validate_optional_hex_field(item, "customColorHex", context=ctx)
+
+
+def _validate_typed_chart_struct(d: Any, field_spec: dict[str, str], *, context: str) -> None:
+    if not isinstance(d, dict) or set(d.keys()) != set(field_spec.keys()):
+        raise SyncError(422, "validation_error", f"{context} keys invalid")
+    for field_name, kind in field_spec.items():
+        if kind == "bool":
+            _require_bool(d, field_name, context=context)
+        elif kind == "int":
+            _require_int64_range(d, field_name, min_val=INT64_MIN, max_val=INT64_MAX, context=context)
+        elif kind == "float":
+            try:
+                _validate_finite_float(d[field_name])
+            except ValueError as exc:
+                raise SyncError(422, "validation_error", f"{context}.{field_name}: {exc}") from exc
+        elif kind == "lineStyle":
+            _validate_indicator_line_style(d[field_name], context=f"{context}.{field_name}")
+        elif kind == "pointStyle":
+            _validate_indicator_point_style(d[field_name], context=f"{context}.{field_name}")
+        elif kind == "maSlots":
+            _validate_ma_line_slots(d[field_name], context=f"{context}.{field_name}")
+        elif kind == "vwapMode":
+            if d[field_name] not in VALID_VWAP_MODES:
+                raise SyncError(422, "validation_error", f"{context}.{field_name} invalid")
+
+
 def _validate_and_canonicalize_chart_indicator_config_raw(raw: str) -> str:
     obj = strict_json_loads(raw.encode("utf-8"))
     if not isinstance(obj, dict):
@@ -477,14 +707,14 @@ def _validate_and_canonicalize_chart_indicator_config_raw(raw: str) -> str:
         raise SyncError(422, "validation_error", "chartIndicatorConfig.main must match MainChartIndicatorStorage")
     _require_bool(main, "nakedMode", context="chartIndicatorConfig.main")
     main_order = main["mainOrder"]
-    if not isinstance(main_order, list) or not all(isinstance(x, str) and x for x in main_order):
+    if not isinstance(main_order, list) or not all(
+        isinstance(x, str) and x in VALID_MAIN_INDICATORS for x in main_order
+    ):
         raise SyncError(422, "validation_error", "chartIndicatorConfig.main.mainOrder invalid")
     for list_key in ("maLines", "emaLines", "wmaLines", "temaLines", "hmaLines"):
-        if not isinstance(main[list_key], list) or not all(isinstance(item, dict) for item in main[list_key]):
-            raise SyncError(422, "validation_error", f"chartIndicatorConfig.main.{list_key} must be array of objects")
-    for obj_key in ("boll", "bbi", "sar", "superTrend", "kc", "dc", "env", "vwap"):
-        if not isinstance(main[obj_key], dict):
-            raise SyncError(422, "validation_error", f"chartIndicatorConfig.main.{obj_key} must be object")
+        _validate_ma_line_slots(main[list_key], context=f"chartIndicatorConfig.main.{list_key}")
+    for obj_key, spec in _MAIN_OVERLAY_FIELD_SPECS.items():
+        _validate_typed_chart_struct(main[obj_key], spec, context=f"chartIndicatorConfig.main.{obj_key}")
 
     slots = obj["subChartSlots"]
     if not isinstance(slots, list) or len(slots) != 4:
@@ -494,7 +724,9 @@ def _validate_and_canonicalize_chart_indicator_config_raw(raw: str) -> str:
         if not isinstance(slot_obj, dict) or set(slot_obj.keys()) != {"items"}:
             raise SyncError(422, "validation_error", f"chartIndicatorConfig.subChartSlots[{idx}] invalid")
         items = slot_obj["items"]
-        if not isinstance(items, list) or not all(isinstance(it, str) and it and it != "none" for it in items):
+        if not isinstance(items, list) or not all(
+            isinstance(it, str) and it != "none" and it in VALID_SUB_CHART_INDICATORS for it in items
+        ):
             raise SyncError(422, "validation_error", f"chartIndicatorConfig.subChartSlots[{idx}].items invalid")
         normalized_slots.append({"items": items})
 
@@ -511,6 +743,9 @@ def _validate_and_canonicalize_chart_indicator_config_raw(raw: str) -> str:
     for pk, pv in sub_params.items():
         if not isinstance(pk, str) or not pk or not isinstance(pv, dict):
             raise SyncError(422, "validation_error", f"chartIndicatorConfig.subChartParams[{pk!r}] must be object")
+        sub_spec = _SUB_PARAM_FIELD_SPECS.get(pk)
+        if sub_spec is not None:
+            _validate_typed_chart_struct(pv, sub_spec, context=f"chartIndicatorConfig.subChartParams.{pk}")
 
     canonical_obj = {
         "main": main,
@@ -817,17 +1052,17 @@ class SettingsPutRequest(SyncSettledBaseModel):
 
 class ReviewArchivePutRequest(SyncSettledBaseModel):
     expectedVersion: StrictInt64 = Field(ge=0)
-    payload: Optional[ReviewArchivePayload] = None
+    payload: Optional[ReviewArchivePayload]
 
 
 class PendingTrainingPutRequest(SyncSettledBaseModel):
     expectedVersion: StrictInt64 = Field(ge=0)
-    payload: Optional[PendingTrainingPayload] = None
+    payload: Optional[PendingTrainingPayload]
 
 
 class PendingReplayPutRequest(SyncSettledBaseModel):
     expectedVersion: StrictInt64 = Field(ge=0)
-    payload: Optional[PendingReplayPayload] = None
+    payload: Optional[PendingReplayPayload]
 
 
 PendingStatePutRequest = Union[PendingTrainingPutRequest, PendingReplayPutRequest]
