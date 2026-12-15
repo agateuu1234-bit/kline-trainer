@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
-from typing import Mapping, Optional
+from typing import Any, Mapping, Optional
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
@@ -13,6 +13,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 import app.auth_routes as auth_routes
 import app.routes as routes
 import app.sync_settled_routes as sync_settled_routes
+import app.sync_state_routes as sync_state_routes
 from app.apple_auth import AppleAuthService
 from app.auth import AuthError
 from app.auth_repo import AsyncpgAuthRepository, InMemoryAuthRepository
@@ -27,6 +28,10 @@ from app.sync_settled_models import SyncError
 from app.sync_settled_repo import (
     AsyncpgSyncSettledRepository,
     InMemorySyncSettledRepository,
+)
+from app.sync_state_repo import (
+    AsyncpgSyncStateRepository,
+    InMemorySyncStateRepository,
 )
 from app.training_set_paths import verify_training_sets_root
 
@@ -86,30 +91,39 @@ async def lifespan(app: FastAPI):
                        AND to_regclass('public.sync_trade_operations') IS NOT NULL
                        AND to_regclass('public.sync_deleted_identities') IS NOT NULL
                        AND to_regclass('public.sync_settled_seq') IS NOT NULL
+                       AND to_regclass('public.sync_user_settings') IS NOT NULL
+                       AND to_regclass('public.sync_review_archives') IS NOT NULL
+                       AND to_regclass('public.sync_pending_states') IS NOT NULL
+                       AND to_regclass('public.sync_state_seq') IS NOT NULL
                     """
                 )
             finally:
                 await pool.release(conn)
             if not schema_ready:
                 raise RuntimeError(
-                    "Schema migration 0007/0008/0009/0010 required: "
+                    "Schema migration 0007/0008/0009/0010/0011 required: "
                     "public.user_training_sets, public.users, public.refresh_tokens, "
                     "public.user_identities, public.apple_auth_challenges, "
                     "public.apple_revocation_outbox, public.sync_training_epochs, "
                     "public.sync_training_records, public.sync_trade_operations, "
-                    "public.sync_deleted_identities, and public.sync_settled_seq must exist"
+                    "public.sync_deleted_identities, public.sync_settled_seq, "
+                    "public.sync_user_settings, public.sync_review_archives, "
+                    "public.sync_pending_states, and public.sync_state_seq must exist"
                 )
             routes.set_default_repo(AsyncpgLeaseRepository(pool))
             auth_routes.set_default_auth_repo(AsyncpgAuthRepository(pool))
             sync_settled_routes.set_default_sync_repo(AsyncpgSyncSettledRepository(pool))
+            sync_state_routes.set_default_state_repo(AsyncpgSyncStateRepository(pool))
         else:
             mem_auth = InMemoryAuthRepository()
             mem_lease = InMemoryLeaseRepository(auth_repo=mem_auth)
             mem_auth._lease_repo = mem_lease
             mem_sync = InMemorySyncSettledRepository(auth_repo=mem_auth)
+            mem_state = InMemorySyncStateRepository(auth_repo=mem_auth, settled_repo=mem_sync)
             routes.set_default_repo(mem_lease)
             auth_routes.set_default_auth_repo(mem_auth)
             sync_settled_routes.set_default_sync_repo(mem_sync)
+            sync_state_routes.set_default_state_repo(mem_state)
 
         apple_auth_service = (
             AppleAuthService.from_settings(settings)
@@ -136,6 +150,9 @@ async def lifespan(app: FastAPI):
                 mem_lease_reset = InMemoryLeaseRepository(auth_repo=mem_auth_reset)
                 mem_auth_reset._lease_repo = mem_lease_reset
                 mem_sync_reset = InMemorySyncSettledRepository(auth_repo=mem_auth_reset)
+                mem_state_reset = InMemorySyncStateRepository(
+                    auth_repo=mem_auth_reset, settled_repo=mem_sync_reset
+                )
                 routes.set_default_repo(mem_lease_reset)
                 routes.set_default_training_sets_dir(None)
                 routes.set_default_settings(None)
@@ -145,9 +162,10 @@ async def lifespan(app: FastAPI):
                 auth_routes.set_default_scrypt_pool(None)
                 auth_routes.set_default_apple_auth_service(None)
                 sync_settled_routes.set_default_sync_repo(mem_sync_reset)
+                sync_state_routes.set_default_state_repo(mem_state_reset)
 
 
-app = FastAPI(title="Kline Trainer API", version="1.8", lifespan=lifespan)
+app = FastAPI(title="Kline Trainer API", version="1.9", lifespan=lifespan)
 
 # 默认 repo：无 DATABASE_URL 时用 InMemory（本地 dev / 测试基线）；
 # 有 DSN 时 lifespan startup 覆盖为 Asyncpg*Repository(pool)。
@@ -155,9 +173,13 @@ _init_auth_repo = InMemoryAuthRepository()
 _init_lease_repo = InMemoryLeaseRepository(auth_repo=_init_auth_repo)
 _init_auth_repo._lease_repo = _init_lease_repo
 _init_sync_repo = InMemorySyncSettledRepository(auth_repo=_init_auth_repo)
+_init_state_repo = InMemorySyncStateRepository(
+    auth_repo=_init_auth_repo, settled_repo=_init_sync_repo
+)
 routes.set_default_repo(_init_lease_repo)
 auth_routes.set_default_auth_repo(_init_auth_repo)
 sync_settled_routes.set_default_sync_repo(_init_sync_repo)
+sync_state_routes.set_default_state_repo(_init_state_repo)
 
 # 注册顺序：先加内层 BodyLimitMiddleware，再注册外层 rate_limit_middleware（后注册在最外层）
 app.add_middleware(auth_routes.AuthBodyLimitMiddleware)
@@ -230,9 +252,12 @@ async def auth_exception_handler(request: Request, exc: AuthError):
 
 @app.exception_handler(SyncError)
 async def sync_exception_handler(request: Request, exc: SyncError):
+    body: dict[str, Any] = {"error": exc.code}
+    if exc.extra:
+        body.update(exc.extra)
     return JSONResponse(
         status_code=exc.status_code,
-        content={"error": exc.code},
+        content=body,
         headers=_with_auth_headers(request, force_no_store=True),
     )
 
@@ -298,6 +323,7 @@ async def internal_exception_handler(request: Request, _exc: Exception):
 app.include_router(routes.router)
 app.include_router(auth_routes.router)
 app.include_router(sync_settled_routes.router)
+app.include_router(sync_state_routes.router)
 
 
 @app.get("/health")

@@ -16,12 +16,14 @@ on:
       - 'backend/tests/auth_core_pg_integration.py'
       - 'backend/tests/apple_auth_pg_integration.py'
       - 'backend/tests/sync_settled_pg_integration.py'
+      - 'backend/tests/sync_state_pg_integration.py'
       - 'backend/tests/pilot_pg_integration.py'
       - 'backend/tests/publish_compose_e2e.py'
       - 'backend/tests/linux_bind_mount_integration.py'
       - 'backend/tests/_qmt_fixtures.py'
       - 'backend/tests/fixtures/business_catalog_fingerprint.txt'
       - 'backend/tests/fixtures/sync_settled_v1.json'
+      - 'backend/tests/fixtures/sync_state_v1.json'
       - 'backend/tests/fixtures/uax29_grapheme_break_test_v16.txt'
       - 'backend/tests/test_schema.py'
       - 'docs/runbooks/2026-08-24-qmt-nas-p6b-schema-shape-check.sql'
@@ -77,17 +79,17 @@ jobs:
           pg_isready -h 127.0.0.1 -p 5432 -U postgres
       - name: Deploy schema.sql
         run: psql -v ON_ERROR_STOP=1 -f backend/sql/schema.sql
-      - name: Verify fresh schema against P6b shape check (14 tables + seq)
+      - name: Verify fresh schema against P6b shape check (17 tables + seq)
         run: |
           OUT=$(psql -v ON_ERROR_STOP=1 -f docs/runbooks/2026-08-24-qmt-nas-p6b-schema-shape-check.sql 2>&1)
           printf '%s\n' "$OUT"
-          printf '%s\n' "$OUT" | grep -q 'P6b GATE PASS: 138 列 + 98 约束' || { echo "FAIL: fresh P6b gate did not pass"; exit 1; }
-      - name: Assert 14 application tables and sync_settled_seq
+          printf '%s\n' "$OUT" | grep -q 'P6b GATE PASS: 165 列 + 119 约束' || { echo "FAIL: fresh P6b gate did not pass"; exit 1; }
+      - name: Assert 17 application tables and sync sequences
         run: |
-          COUNT=$(psql -tAc "SELECT count(*) FROM pg_tables WHERE schemaname='public' AND tablename IN ('stocks','klines','stock_coverage','training_sets','user_training_sets','users','refresh_tokens','user_identities','apple_auth_challenges','apple_revocation_outbox','sync_training_epochs','sync_training_records','sync_trade_operations','sync_deleted_identities');")
-          [[ "$COUNT" == "14" ]] || { echo "FAIL: expected 14 tables, got $COUNT"; exit 1; }
-          SEQ=$(psql -tAc "SELECT to_regclass('public.sync_settled_seq') IS NOT NULL;")
-          [[ "$SEQ" == "t" ]] || { echo "FAIL: public.sync_settled_seq missing"; exit 1; }
+          COUNT=$(psql -tAc "SELECT count(*) FROM pg_tables WHERE schemaname='public' AND tablename IN ('stocks','klines','stock_coverage','training_sets','user_training_sets','users','refresh_tokens','user_identities','apple_auth_challenges','apple_revocation_outbox','sync_training_epochs','sync_training_records','sync_trade_operations','sync_deleted_identities','sync_user_settings','sync_review_archives','sync_pending_states');")
+          [[ "$COUNT" == "17" ]] || { echo "FAIL: expected 17 tables, got $COUNT"; exit 1; }
+          SEQ=$(psql -tAc "SELECT to_regclass('public.sync_settled_seq') IS NOT NULL AND to_regclass('public.sync_state_seq') IS NOT NULL;")
+          [[ "$SEQ" == "t" ]] || { echo "FAIL: public sync sequences missing"; exit 1; }
       - name: Assert uq_stock_start constraint
         run: |
           COUNT=$(psql -tAc "SELECT count(*) FROM pg_constraint WHERE conname='uq_stock_start';")
@@ -490,7 +492,7 @@ jobs:
           rm -f "$ERR_10_IDX"
           psql -v ON_ERROR_STOP=1 -d kt_mig_0010_rehearsal -c "DROP INDEX public.idx_tmp_invalid; DELETE FROM public.users WHERE user_id IN ('usr_11111111111111111111111111111111', 'usr_22222222222222222222222222222222');"
           psql -v ON_ERROR_STOP=1 -d kt_mig_0010_rehearsal -f backend/sql/migrations/0010_sync_settled_stream/forward.sql
-          P6B_10_FWD=$(psql -v ON_ERROR_STOP=1 -d kt_mig_0010_rehearsal -f docs/runbooks/2026-08-24-qmt-nas-p6b-schema-shape-check.sql 2>&1)
+          P6B_10_FWD=$(git show 025e4fc804bb9b48259893098daf945affd6dc2c:docs/runbooks/2026-08-24-qmt-nas-p6b-schema-shape-check.sql | psql -v ON_ERROR_STOP=1 -d kt_mig_0010_rehearsal -f - 2>&1)
           printf '%s\n' "$P6B_10_FWD"
           printf '%s\n' "$P6B_10_FWD" | grep -q 'P6b GATE PASS: 138 列 + 98 约束' || { echo "FAIL: 0010 forward P6b failed"; exit 1; }
           psql -v ON_ERROR_STOP=1 -d kt_mig_0010_rehearsal <<'SQL'
@@ -529,7 +531,7 @@ jobs:
           GRANT SELECT ON TABLE public.users, public.refresh_tokens TO rehearse_ro;
           SQL
           psql -v ON_ERROR_STOP=1 -d kt_mig_0010_rehearsal -f backend/sql/migrations/0010_sync_settled_stream/forward.sql
-          P6B_10_NEW=$(psql -v ON_ERROR_STOP=1 -d kt_mig_0010_rehearsal -f docs/runbooks/2026-08-24-qmt-nas-p6b-schema-shape-check.sql 2>&1)
+          P6B_10_NEW=$(git show 025e4fc804bb9b48259893098daf945affd6dc2c:docs/runbooks/2026-08-24-qmt-nas-p6b-schema-shape-check.sql | psql -v ON_ERROR_STOP=1 -d kt_mig_0010_rehearsal -f - 2>&1)
           printf '%s\n' "$P6B_10_NEW"
           printf '%s\n' "$P6B_10_NEW" | grep -q 'P6b GATE PASS: 138 列 + 98 约束' || { echo "FAIL: second 0010 forward P6b failed"; exit 1; }
           test "$(psql -X -At -d kt_mig_0010_rehearsal -c "SELECT pg_catalog.has_table_privilege('rehearse_app_rw', 'public.sync_training_epochs', 'INSERT');")" = "t"
@@ -537,6 +539,36 @@ jobs:
           test "$(psql -X -At -d kt_mig_0010_rehearsal -c "SELECT pg_catalog.has_sequence_privilege('rehearse_app_rw', 'public.sync_settled_seq', 'USAGE');")" = "t"
           test "$(psql -X -At -d kt_mig_0010_rehearsal -c "SELECT pg_catalog.has_sequence_privilege('rehearse_ro', 'public.sync_settled_seq', 'USAGE');")" = "f"
           psql -v ON_ERROR_STOP=1 -d kt_mig_0010_rehearsal -c "REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA public FROM rehearse_app_rw, rehearse_ro; REVOKE ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public FROM rehearse_app_rw, rehearse_ro; REVOKE USAGE ON SCHEMA public FROM rehearse_app_rw, rehearse_ro; DROP ROLE rehearse_app_rw, rehearse_ro;"
+      - name: Rehearse 0011 migration and rollback in isolated database (kt_mig_0011_rehearsal)
+        run: |
+          createdb kt_mig_0011_rehearsal
+          git show 025e4fc804bb9b48259893098daf945affd6dc2c:backend/sql/schema.sql | psql -v ON_ERROR_STOP=1 -d kt_mig_0011_rehearsal -f -
+          psql -v ON_ERROR_STOP=1 -d kt_mig_0011_rehearsal -f backend/sql/migrations/0011_sync_state_stream/forward.sql
+          P6B_11_FWD=$(psql -v ON_ERROR_STOP=1 -d kt_mig_0011_rehearsal -f docs/runbooks/2026-08-24-qmt-nas-p6b-schema-shape-check.sql 2>&1)
+          printf '%s\n' "$P6B_11_FWD"
+          printf '%s\n' "$P6B_11_FWD" | grep -q 'P6b GATE PASS: 165 列 + 119 约束' || { echo "FAIL: 0011 forward P6b failed"; exit 1; }
+          psql -v ON_ERROR_STOP=1 -d kt_mig_0011_rehearsal <<'SQL'
+          INSERT INTO public.users (user_id, display_name, sync_payload_bytes, sync_live_epochs, sync_total_epochs, sync_live_review_archives, sync_total_review_archives)
+          VALUES ('usr_11111111111111111111111111111111', 'b4mig', 224, 0, 0, 1, 1);
+          INSERT INTO public.sync_user_settings (user_id, version, state_seq, payload, payload_bytes)
+          VALUES ('usr_11111111111111111111111111111111', 1, nextval('public.sync_state_seq'), '{"displayMode":"dark"}'::jsonb, 64);
+          INSERT INTO public.sync_pending_states (user_id, slot, version, state_seq, payload, training_set_filename, training_set_schema_version, payload_bytes)
+          VALUES ('usr_11111111111111111111111111111111', 'pending_training', 1, nextval('public.sync_state_seq'), '{"session":{}}'::jsonb, 'train_01.json', 1, 160);
+          SQL
+          ERR_11=$(mktemp)
+          if psql -v ON_ERROR_STOP=1 -d kt_mig_0011_rehearsal -f backend/sql/migrations/0011_sync_state_stream/rollback.sql 2>"$ERR_11"; then
+              rm -f "$ERR_11"; echo "FAIL: 0011 rollback must abort when populated without confirmation"; exit 1
+          fi
+          grep -q 'ALLOW_DROP_POPULATED_SYNC_STATE' "$ERR_11" || { cat "$ERR_11"; rm -f "$ERR_11"; exit 1; }
+          rm -f "$ERR_11"
+          PGOPTIONS="-c search_path=public -c kline.rollback_confirm=ALLOW_DROP_POPULATED_SYNC_STATE" psql -v ON_ERROR_STOP=1 -d kt_mig_0011_rehearsal -f backend/sql/migrations/0011_sync_state_stream/rollback.sql
+          P6B_11_OLD=$(git show 025e4fc804bb9b48259893098daf945affd6dc2c:docs/runbooks/2026-08-24-qmt-nas-p6b-schema-shape-check.sql | psql -v ON_ERROR_STOP=1 -d kt_mig_0011_rehearsal -f - 2>&1)
+          printf '%s\n' "$P6B_11_OLD"
+          printf '%s\n' "$P6B_11_OLD" | grep -q 'P6b GATE PASS: 138 列 + 98 约束' || { echo "FAIL: post-0011 rollback P6b failed"; exit 1; }
+          psql -v ON_ERROR_STOP=1 -d kt_mig_0011_rehearsal -f backend/sql/migrations/0011_sync_state_stream/forward.sql
+          P6B_11_NEW=$(psql -v ON_ERROR_STOP=1 -d kt_mig_0011_rehearsal -f docs/runbooks/2026-08-24-qmt-nas-p6b-schema-shape-check.sql 2>&1)
+          printf '%s\n' "$P6B_11_NEW"
+          printf '%s\n' "$P6B_11_NEW" | grep -q 'P6b GATE PASS: 165 列 + 119 约束' || { echo "FAIL: second 0011 forward P6b failed"; exit 1; }
       - name: Verify P11/P15 runbooks and shadow-schema public qualification (kt_p11_p15_smoke)
         run: |
           createdb kt_p11_p15_smoke
@@ -896,6 +928,31 @@ jobs:
           python - <<'PY' || rc=1
           import os, sys, xml.etree.ElementTree as ET
           path = os.path.join(os.environ.get("RUNNER_TEMP") or "/tmp", "sync-settled-pg-pytest.xml")
+          root = ET.parse(path).getroot()
+          def total(attr):
+              return sum(int(s.get(attr, 0)) for s in root.iter("testsuite"))
+          tests = total("tests")
+          bad = [f"{n} {label}" for n, label in
+                 ((total("skipped"), "skipped"),
+                  (total("failures"), "failed"),
+                  (total("errors"), "errored")) if n]
+          if tests == 0:
+              bad.append("0 tests collected")
+          if bad:
+              print("FAIL: " + " / ".join(bad))
+              sys.exit(1)
+          print(f"OK: {tests} passed / 0 skipped / 0 failed / 0 errored")
+          PY
+          exit $rc
+      - name: Run sync_state_pg_integration.py (0-skip)
+        env:
+          AUTH_TEST_DATABASE_URL: postgresql://postgres:auth_int@127.0.0.1:15432/kt_auth_int
+        run: |
+          rc=0
+          python -m pytest backend/tests/sync_state_pg_integration.py -q -rs --junitxml="${RUNNER_TEMP:-/tmp}/sync-state-pg-pytest.xml" || rc=$?
+          python - <<'PY' || rc=1
+          import os, sys, xml.etree.ElementTree as ET
+          path = os.path.join(os.environ.get("RUNNER_TEMP") or "/tmp", "sync-state-pg-pytest.xml")
           root = ET.parse(path).getroot()
           def total(attr):
               return sum(int(s.get(attr, 0)) for s in root.iter("testsuite"))

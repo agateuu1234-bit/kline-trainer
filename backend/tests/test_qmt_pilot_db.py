@@ -144,7 +144,7 @@ class _FakeConn:
 
 
 def test_contract_constants_and_lock_keys_match_repo() -> None:
-    assert CONTRACT_VERSION == "1.23"
+    assert CONTRACT_VERSION == "1.24"
     expected_required = (
         "stocks",
         "klines",
@@ -160,10 +160,13 @@ def test_contract_constants_and_lock_keys_match_repo() -> None:
         "sync_training_records",
         "sync_trade_operations",
         "sync_deleted_identities",
+        "sync_user_settings",
+        "sync_review_archives",
+        "sync_pending_states",
         "pilot_meta",
         "pilot_stock_source",
     )
-    assert len(qmt_pilot_db.PILOT_REQUIRED_TABLES) == 16
+    assert len(qmt_pilot_db.PILOT_REQUIRED_TABLES) == 19
     for tbl in expected_required:
         assert tbl in qmt_pilot_db.PILOT_REQUIRED_TABLES
     for tbl in (
@@ -177,6 +180,9 @@ def test_contract_constants_and_lock_keys_match_repo() -> None:
         "public.sync_trade_operations",
         "public.sync_training_records",
         "public.sync_training_epochs",
+        "public.sync_pending_states",
+        "public.sync_review_archives",
+        "public.sync_user_settings",
     ):
         assert tbl in qmt_pilot_db.PILOT_RESET_TABLES
     assert (
@@ -649,48 +655,62 @@ def test_schema_smoke_wires_0008_0009_and_auth_core_pg_integration() -> None:
 
 
 def test_qmt_pilot_db_sync_settled_contract_and_reset():
-    """WP-B3：CONTRACT_VERSION='1.23'、16 REQUIRED、15 RESET 与 sync_settled_seq 归零。"""
+    """WP-B4：CONTRACT_VERSION='1.24'、19 REQUIRED、18 RESET 与 sync_settled_seq + sync_state_seq 归零。"""
     import qmt_pilot_db
 
-    assert qmt_pilot_db.CONTRACT_VERSION == "1.23"
-    assert len(qmt_pilot_db.PILOT_REQUIRED_TABLES) == 16
+    assert qmt_pilot_db.CONTRACT_VERSION == "1.24"
+    assert len(qmt_pilot_db.PILOT_REQUIRED_TABLES) == 19
     assert {
         "sync_training_epochs",
         "sync_training_records",
         "sync_trade_operations",
         "sync_deleted_identities",
+        "sync_user_settings",
+        "sync_review_archives",
+        "sync_pending_states",
     } <= set(qmt_pilot_db.PILOT_REQUIRED_TABLES)
 
-    assert len(qmt_pilot_db.PILOT_RESET_TABLES) == 15
+    assert len(qmt_pilot_db.PILOT_RESET_TABLES) == 18
     assert {
         "public.sync_deleted_identities",
         "public.sync_trade_operations",
         "public.sync_training_records",
         "public.sync_training_epochs",
+        "public.sync_user_settings",
+        "public.sync_review_archives",
+        "public.sync_pending_states",
     } <= set(qmt_pilot_db.PILOT_RESET_TABLES)
     assert "public.pilot_locks" not in qmt_pilot_db.PILOT_RESET_TABLES
     assert "public.pilot_meta" not in qmt_pilot_db.PILOT_RESET_TABLES
     assert "sync_settled_seq" in qmt_pilot_db._BUSINESS_CATALOG_FINGERPRINT_SQL
+    assert "sync_state_seq" in qmt_pilot_db._BUSINESS_CATALOG_FINGERPRINT_SQL
 
     conn = _FakeConn()
     asyncio.run(qmt_pilot_db.reset_pilot_db_conn(conn))
     executed = [ev[1] for ev in conn.events if ev[0] == "execute"]
-    assert executed == ["SET", "SET", "TRUNCATE", "ALTER"]
+    assert executed == ["SET", "SET", "TRUNCATE", "ALTER", "ALTER"]
     assert "public.sync_deleted_identities" in qmt_pilot_db._RESET_TRUNCATE_SQL
     assert "public.sync_training_epochs" in qmt_pilot_db._RESET_TRUNCATE_SQL
+    assert "public.sync_user_settings" in qmt_pilot_db._RESET_TRUNCATE_SQL
+    assert "public.sync_review_archives" in qmt_pilot_db._RESET_TRUNCATE_SQL
+    assert "public.sync_pending_states" in qmt_pilot_db._RESET_TRUNCATE_SQL
 
 
 def test_schema_smoke_wires_0010_and_sync_settled_pg_integration() -> None:
-    """schema-smoke.yml 须衔接 14 表部署、649d7efc 锚定 0009、0010 演练与 sync_settled PG 集成作业。"""
+    """schema-smoke.yml 须衔接 17 表部署、025e4fc8 锚定 0010、0011 演练与 sync_state PG 集成作业。"""
     doc = _load_schema_smoke_doc()
     jobs = _assert_schema_smoke_triggers(
         doc,
         (
             "backend/sql/schema.sql",
             "backend/sql/migrations/0010_sync_settled_stream/forward.sql",
+            "backend/sql/migrations/0011_sync_state_stream/forward.sql",
             "backend/tests/sync_settled_pg_integration.py",
+            "backend/tests/sync_state_pg_integration.py",
             "backend/tests/fixtures/sync_settled_v1.json",
+            "backend/tests/fixtures/sync_state_v1.json",
             "backend/app/sync_settled_routes.py",
+            "backend/app/sync_state_routes.py",
             ".github/workflows/schema-smoke.yml",
         ),
     )
@@ -700,7 +720,7 @@ def test_schema_smoke_wires_0010_and_sync_settled_pg_integration() -> None:
         if "Verify fresh schema against P6b shape check" in (s.get("name") or "")
     ]
     assert len(fresh_steps) == 1
-    assert "P6b GATE PASS: 138 列 + 98 约束" in (fresh_steps[0].get("run") or "")
+    assert "P6b GATE PASS: 165 列 + 119 约束" in (fresh_steps[0].get("run") or "")
 
     smoke_all_runs = "".join(s.get("run", "") for s in smoke_steps)
     for token in (
@@ -708,8 +728,12 @@ def test_schema_smoke_wires_0010_and_sync_settled_pg_integration() -> None:
         "'sync_training_records'",
         "'sync_trade_operations'",
         "'sync_deleted_identities'",
-        '"$COUNT" == "14"',
+        "'sync_user_settings'",
+        "'sync_review_archives'",
+        "'sync_pending_states'",
+        '"$COUNT" == "17"',
         "sync_settled_seq",
+        "sync_state_seq",
     ):
         assert token in smoke_all_runs
 
@@ -733,11 +757,32 @@ def test_schema_smoke_wires_0010_and_sync_settled_pg_integration() -> None:
         "0010_sync_settled_stream/rollback.sql",
         "ALLOW_DROP_POPULATED_SYNC_SETTLED",
         "649d7efc89defc43f0b10eea3e38976e5955e3d7:docs/runbooks/2026-08-24-qmt-nas-p6b-schema-shape-check.sql",
+        "025e4fc804bb9b48259893098daf945affd6dc2c:docs/runbooks/2026-08-24-qmt-nas-p6b-schema-shape-check.sql",
         "P6b GATE PASS: 90 列 + 61 约束",
         "P6b GATE PASS: 138 列 + 98 约束",
     ):
         assert token in mig10_run
+    assert mig10_run.count(
+        "025e4fc804bb9b48259893098daf945affd6dc2c:docs/runbooks/2026-08-24-qmt-nas-p6b-schema-shape-check.sql"
+    ) == 2
+
+    mig11_steps = [
+        s for s in smoke_steps
+        if "0011_sync_state_stream/forward.sql" in (s.get("run") or "")
+    ]
+    assert len(mig11_steps) == 1
+    mig11_run = mig11_steps[0]["run"]
+    for token in (
+        "025e4fc804bb9b48259893098daf945affd6dc2c:backend/sql/schema.sql",
+        "0011_sync_state_stream/rollback.sql",
+        "ALLOW_DROP_POPULATED_SYNC_STATE",
+        "025e4fc804bb9b48259893098daf945affd6dc2c:docs/runbooks/2026-08-24-qmt-nas-p6b-schema-shape-check.sql",
+        "P6b GATE PASS: 138 列 + 98 约束",
+        "P6b GATE PASS: 165 列 + 119 约束",
+    ):
+        assert token in mig11_run
 
     auth_steps = jobs["auth-core-pg-integration"].get("steps") or []
     _assert_junit_zero_skip_step(auth_steps, "backend/tests/sync_settled_pg_integration.py")
+    _assert_junit_zero_skip_step(auth_steps, "backend/tests/sync_state_pg_integration.py")
 

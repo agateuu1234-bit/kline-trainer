@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import hashlib
 import hmac
 import ipaddress
 import os
@@ -418,6 +419,12 @@ class AppSettings:
     sync_max_live_records: int = 20000
     sync_max_live_trade_ops: int = 200000
 
+    # WP-B4: 跨设备同步 B 路配额与游标 HMAC 签名
+    sync_state_max_row_bytes: int = 524_288
+    sync_max_live_review_archives: int = 20_000
+    sync_max_total_review_archives: int = 50_000
+    sync_cursor_hmac_secret: str = field(default="", repr=False)
+
     database_url: Optional[str] = None
 
     def __post_init__(self) -> None:
@@ -618,6 +625,7 @@ class AppSettings:
             sval = getattr(self, sync_name)
             if isinstance(sval, bool) or not isinstance(sval, int) or sval < low or sval > high:
                 raise ConfigError(f"{sync_name} must be an integer in [{low}, {high}]")
+        self._validate_sync_state_settings()
 
         keyring = dict(self.apple_token_encryption_keys)
         if keyring or self.apple_token_encryption_active_key_id is not None:
@@ -748,9 +756,36 @@ class AppSettings:
             f"sync_max_live_epochs={self.sync_max_live_epochs!r}, "
             f"sync_max_live_records={self.sync_max_live_records!r}, "
             f"sync_max_live_trade_ops={self.sync_max_live_trade_ops!r}, "
+            f"sync_state_max_row_bytes={self.sync_state_max_row_bytes!r}, "
+            f"sync_max_live_review_archives={self.sync_max_live_review_archives!r}, "
+            f"sync_max_total_review_archives={self.sync_max_total_review_archives!r}, "
+            f"sync_cursor_hmac_secret={'***' if self.sync_cursor_hmac_secret else ''!r}, "
             f"database_url={masked_dsn!r}"
             ")"
         )
+
+    def _validate_sync_state_settings(self) -> None:
+        for sync_name, low, high in (
+            ("sync_state_max_row_bytes", 65_536, 1_048_576),
+            ("sync_max_live_review_archives", 1, 1_000_000),
+            ("sync_max_total_review_archives", 1, 5_000_000),
+        ):
+            sval = getattr(self, sync_name)
+            if isinstance(sval, bool) or not isinstance(sval, int) or sval < low or sval > high:
+                raise ConfigError(f"{sync_name} must be an integer in [{low}, {high}]")
+        if not isinstance(self.sync_cursor_hmac_secret, str):
+            raise ConfigError("sync_cursor_hmac_secret must be a string")
+        if self.sync_cursor_hmac_secret and len(self.sync_cursor_hmac_secret) < 16:
+            raise ConfigError("SYNC_CURSOR_HMAC_SECRET must be at least 16 characters when set")
+
+    def effective_sync_cursor_hmac_key(self) -> bytes:
+        """Derive a 32-byte HMAC key for B-path pagination cursors."""
+        secret = (
+            self.sync_cursor_hmac_secret
+            or self.auth_jwt_secret
+            or "kline-legacy-compat-cursor-fallback"
+        )
+        return hashlib.sha256(b"kline-sync-state-cursor:" + secret.encode("utf-8")).digest()
 
     def __deepcopy__(self, _memo: dict[int, Any]) -> AppSettings:
         """All fields on frozen AppSettings are immutable (including MappingProxyType)."""
@@ -995,7 +1030,13 @@ def load_settings_from_env(environ: Optional[Mapping[str, str]] = None) -> AppSe
     )
 
 
-def _parse_sync_fields_from_env(environ: Mapping[str, str]) -> dict[str, int]:
+def _parse_sync_fields_from_env(environ: Mapping[str, str]) -> dict[str, Any]:
+    raw_cursor_secret = environ.get("SYNC_CURSOR_HMAC_SECRET", "")
+    if raw_cursor_secret is None:
+        raw_cursor_secret = ""
+    cursor_secret = raw_cursor_secret.strip()
+    if cursor_secret and len(cursor_secret) < 16:
+        raise ConfigError("SYNC_CURSOR_HMAC_SECRET must be at least 16 characters when set")
     return {
         "sync_max_ops_per_push": _parse_int(
             environ.get("SYNC_MAX_OPS_PER_PUSH"),
@@ -1053,6 +1094,28 @@ def _parse_sync_fields_from_env(environ: Mapping[str, str]) -> dict[str, int]:
             min_value=1,
             max_value=100_000_000,
         ),
+        "sync_state_max_row_bytes": _parse_int(
+            environ.get("SYNC_STATE_MAX_ROW_BYTES"),
+            name="SYNC_STATE_MAX_ROW_BYTES",
+            default=524_288,
+            min_value=65_536,
+            max_value=1_048_576,
+        ),
+        "sync_max_live_review_archives": _parse_int(
+            environ.get("SYNC_MAX_LIVE_REVIEW_ARCHIVES"),
+            name="SYNC_MAX_LIVE_REVIEW_ARCHIVES",
+            default=20_000,
+            min_value=1,
+            max_value=1_000_000,
+        ),
+        "sync_max_total_review_archives": _parse_int(
+            environ.get("SYNC_MAX_TOTAL_REVIEW_ARCHIVES"),
+            name="SYNC_MAX_TOTAL_REVIEW_ARCHIVES",
+            default=50_000,
+            min_value=1,
+            max_value=5_000_000,
+        ),
+        "sync_cursor_hmac_secret": cursor_secret,
     }
 
 

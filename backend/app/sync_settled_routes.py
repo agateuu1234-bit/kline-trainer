@@ -21,6 +21,7 @@ from app.sync_settled_repo import SyncSettledRepository
 MAX_SYNC_BODY_BYTES = 2_097_152  # 2 MiB
 _ASCII_UINT_RE = re.compile(r"^[0-9]{1,20}$")
 _NO_STORE_HEADERS = {"Cache-Control": "no-store", "Pragma": "no-cache"}
+NO_STORE_HEADERS = _NO_STORE_HEADERS
 
 router = APIRouter(tags=["sync"])
 
@@ -54,6 +55,9 @@ def _parse_strict_uint_query(raw_values: list[str], *, name: str, minimum: int, 
     if val < minimum or val > maximum:
         raise SyncError(422, "validation_error", f"{name} must be in [{minimum}, {maximum}]")
     return val
+
+
+parse_strict_uint_query = _parse_strict_uint_query
 
 
 class SyncBodyLimitMiddleware:

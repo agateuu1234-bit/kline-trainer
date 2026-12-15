@@ -1199,6 +1199,9 @@ def test_pg_11_restricted_runtime_role_and_malformed_metadata_persistence(tmp_pa
         forward_0010_sql = (
             repo_root / "backend/sql/migrations/0010_sync_settled_stream/forward.sql"
         ).read_text(encoding="utf-8")
+        forward_0011_sql = (
+            repo_root / "backend/sql/migrations/0011_sync_state_stream/forward.sql"
+        ).read_text(encoding="utf-8")
 
         admin_conn = await asyncpg.connect(admin_dsn)
         mock_srv = _PgMockAppleHttpsServer(tmp_path)
@@ -1223,9 +1226,10 @@ def test_pg_11_restricted_runtime_role_and_malformed_metadata_persistence(tmp_pa
                 f"public.user_training_sets, public.users, public.refresh_tokens TO {app_role}; "
                 f"GRANT USAGE, SELECT ON SEQUENCE public.klines_id_seq, public.training_sets_id_seq TO {app_role};"
             )
-            # Apply 0009 & 0010 forward migrations as DB owner (postgres)
+            # Apply 0009, 0010 & 0011 forward migrations as DB owner (postgres)
             await temp_admin_conn.execute(forward_0009_sql)
             await temp_admin_conn.execute(forward_0010_sql)
+            await temp_admin_conn.execute(forward_0011_sql)
             await temp_admin_conn.close()
             temp_admin_conn = None
 

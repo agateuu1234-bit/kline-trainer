@@ -37,10 +37,18 @@ VALID_ENTITY_TYPES = ("epoch", "record", "trade_operation")
 class SyncError(Exception):
     """Domain error with explicit HTTP status code and machine-readable code."""
 
-    def __init__(self, status_code: int, code: str, message: str = "") -> None:
+    def __init__(
+        self,
+        status_code: int,
+        code: str,
+        message: str = "",
+        *,
+        extra: dict[str, Any] | None = None,
+    ) -> None:
         self.status_code = status_code
         self.code = code
         self.message = message or code
+        self.extra = extra
         super().__init__(self.message)
 
 
@@ -78,6 +86,9 @@ StrictInt = Annotated[int, BeforeValidator(_validate_strict_int)]
 FiniteFloat = Annotated[float, BeforeValidator(_validate_finite_float)]
 StrictBool = Annotated[bool, BeforeValidator(_validate_strict_bool)]
 CanonicalUUID = Annotated[str, BeforeValidator(_validate_canonical_uuid)]
+
+validate_strict_int = _validate_strict_int
+validate_finite_float = _validate_finite_float
 
 
 def normalize_signed_zero(value: Any) -> Any:
@@ -169,6 +180,9 @@ def _validate_training_set_filename(value: str) -> str:
     if not stem:
         raise ValueError("trainingSetFilename stem must be non-empty")
     return value
+
+
+validate_training_set_filename = _validate_training_set_filename
 
 
 class SyncSettledBaseModel(BaseModel):

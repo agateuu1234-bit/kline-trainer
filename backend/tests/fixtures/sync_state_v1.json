@@ -1,0 +1,110 @@
+{
+  "contractVersion": "1.24",
+  "payloadVersion": 1,
+  "validSettingsPayload": {
+    "commissionRate": 0.00025,
+    "minCommissionEnabled": true,
+    "displayMode": "dark",
+    "initialCapital": 100000.0,
+    "candleGlyphStyle": "allSolid",
+    "subChartBarStyle": "classicBars",
+    "chartSkin": "normal",
+    "copySanitizationMode": "colorsOnly",
+    "drawingGlobalDefaultsRaw": "{\"continuousDrawingEnabled\":false,\"geometricStyles\":{\"trend\":{\"colorToken\":\"orange\",\"labelMode\":\"hidden\",\"lineStyle\":\"solid\",\"lineSubType\":\"straight\",\"thickness\":1}},\"loupeMagnification\":2.0,\"snapEnabled\":true,\"snapTargets\":{\"close\":true,\"high\":true,\"low\":true,\"open\":true},\"textStyle\":{\"fontSize\":14,\"textColorToken\":\"orange\",\"textForm\":\"borderTransparent\"},\"version\":1}",
+    "chartIndicatorConfigRaw": "{\"main\":{\"bbi\":{\"isEnabled\":false,\"lineStyle\":{\"colorIndex\":0,\"dashStyle\":\"solid\",\"lineWidth\":2},\"p1\":3,\"p2\":6,\"p3\":12,\"p4\":24},\"boll\":{\"isEnabled\":true,\"lowerStyle\":{\"colorIndex\":2,\"dashStyle\":\"dashed\",\"lineWidth\":2},\"midStyle\":{\"colorIndex\":1,\"dashStyle\":\"solid\",\"lineWidth\":2},\"multiplier\":2,\"period\":20,\"upperStyle\":{\"colorIndex\":4,\"dashStyle\":\"dashed\",\"lineWidth\":2}},\"dc\":{\"isEnabled\":false,\"lowerStyle\":{\"colorIndex\":11,\"dashStyle\":\"dashed\",\"lineWidth\":2},\"midStyle\":{\"colorIndex\":8,\"dashStyle\":\"solid\",\"lineWidth\":2},\"period\":20,\"upperStyle\":{\"colorIndex\":12,\"dashStyle\":\"dashed\",\"lineWidth\":2}},\"emaLines\":[{\"colorIndex\":0,\"dashStyle\":\"solid\",\"isEnabled\":false,\"lineWidth\":2,\"period\":12,\"slotIndex\":0},{\"colorIndex\":1,\"dashStyle\":\"solid\",\"isEnabled\":false,\"lineWidth\":2,\"period\":26,\"slotIndex\":1},{\"colorIndex\":2,\"dashStyle\":\"solid\",\"isEnabled\":false,\"lineWidth\":2,\"period\":50,\"slotIndex\":2},{\"colorIndex\":3,\"dashStyle\":\"solid\",\"isEnabled\":false,\"lineWidth\":2,\"period\":100,\"slotIndex\":3},{\"colorIndex\":4,\"dashStyle\":\"solid\",\"isEnabled\":false,\"lineWidth\":2,\"period\":144,\"slotIndex\":4},{\"colorIndex\":5,\"dashStyle\":\"solid\",\"isEnabled\":false,\"lineWidth\":2,\"period\":200,\"slotIndex\":5}],\"env\":{\"isEnabled\":false,\"lowerStyle\":{\"colorIndex\":9,\"dashStyle\":\"dashed\",\"lineWidth\":2},\"midStyle\":{\"colorIndex\":0,\"dashStyle\":\"solid\",\"lineWidth\":2},\"period\":20,\"shiftPercent\":6,\"upperStyle\":{\"colorIndex\":3,\"dashStyle\":\"dashed\",\"lineWidth\":2},\"useEMA\":false},\"hmaLines\":[{\"colorIndex\":0,\"dashStyle\":\"solid\",\"isEnabled\":false,\"lineWidth\":2,\"period\":9,\"slotIndex\":0},{\"colorIndex\":1,\"dashStyle\":\"solid\",\"isEnabled\":false,\"lineWidth\":2,\"period\":21,\"slotIndex\":1},{\"colorIndex\":2,\"dashStyle\":\"solid\",\"isEnabled\":false,\"lineWidth\":2,\"period\":55,\"slotIndex\":2}],\"kc\":{\"atrPeriod\":10,\"emaPeriod\":20,\"isEnabled\":false,\"lowerStyle\":{\"colorIndex\":10,\"dashStyle\":\"dashed\",\"lineWidth\":2},\"midStyle\":{\"colorIndex\":1,\"dashStyle\":\"solid\",\"lineWidth\":2},\"multiplier\":2,\"upperStyle\":{\"colorIndex\":8,\"dashStyle\":\"dashed\",\"lineWidth\":2}},\"maLines\":[{\"colorIndex\":0,\"dashStyle\":\"solid\",\"isEnabled\":false,\"lineWidth\":2,\"period\":5,\"slotIndex\":0},{\"colorIndex\":1,\"dashStyle\":\"solid\",\"isEnabled\":false,\"lineWidth\":2,\"period\":10,\"slotIndex\":1},{\"colorIndex\":2,\"dashStyle\":\"solid\",\"isEnabled\":false,\"lineWidth\":2,\"period\":20,\"slotIndex\":2},{\"colorIndex\":3,\"dashStyle\":\"solid\",\"isEnabled\":false,\"lineWidth\":2,\"period\":60,\"slotIndex\":3},{\"colorIndex\":4,\"dashStyle\":\"solid\",\"isEnabled\":true,\"lineWidth\":2,\"period\":66,\"slotIndex\":4},{\"colorIndex\":5,\"dashStyle\":\"solid\",\"isEnabled\":false,\"lineWidth\":2,\"period\":120,\"slotIndex\":5}],\"mainOrder\":[\"ma\",\"ema\",\"wma\",\"tema\",\"hma\",\"boll\",\"bbi\",\"sar\",\"superTrend\",\"kc\",\"dc\",\"env\",\"vwap\"],\"nakedMode\":false,\"sar\":{\"afMax\":0.2,\"afStep\":0.02,\"isEnabled\":false,\"pointStyle\":{\"bearishColorIndex\":5,\"bullishColorIndex\":7,\"sizeTier\":2}},\"superTrend\":{\"atrPeriod\":10,\"downStyle\":{\"colorIndex\":5,\"dashStyle\":\"solid\",\"lineWidth\":2},\"isEnabled\":false,\"multiplier\":3,\"upStyle\":{\"colorIndex\":7,\"dashStyle\":\"solid\",\"lineWidth\":2}},\"temaLines\":[{\"colorIndex\":0,\"dashStyle\":\"solid\",\"isEnabled\":false,\"lineWidth\":2,\"period\":12,\"slotIndex\":0},{\"colorIndex\":1,\"dashStyle\":\"solid\",\"isEnabled\":false,\"lineWidth\":2,\"period\":26,\"slotIndex\":1},{\"colorIndex\":2,\"dashStyle\":\"solid\",\"isEnabled\":false,\"lineWidth\":2,\"period\":50,\"slotIndex\":2}],\"vwap\":{\"isEnabled\":false,\"lineStyle\":{\"colorIndex\":6,\"dashStyle\":\"solid\",\"lineWidth\":2},\"mode\":\"sessionDaily\",\"rollingPeriod\":20},\"wmaLines\":[{\"colorIndex\":0,\"dashStyle\":\"solid\",\"isEnabled\":false,\"lineWidth\":2,\"period\":5,\"slotIndex\":0},{\"colorIndex\":1,\"dashStyle\":\"solid\",\"isEnabled\":false,\"lineWidth\":2,\"period\":10,\"slotIndex\":1},{\"colorIndex\":2,\"dashStyle\":\"solid\",\"isEnabled\":false,\"lineWidth\":2,\"period\":20,\"slotIndex\":2},{\"colorIndex\":3,\"dashStyle\":\"solid\",\"isEnabled\":false,\"lineWidth\":2,\"period\":60,\"slotIndex\":3}]},\"subChart1\":\"vol\",\"subChart2\":\"macd\",\"subChartParams\":{\"arbr\":{\"arStyle\":{\"colorIndex\":0,\"dashStyle\":\"solid\",\"lineWidth\":2},\"brStyle\":{\"colorIndex\":1,\"dashStyle\":\"solid\",\"lineWidth\":2},\"period\":26},\"atr\":{\"lineStyle\":{\"colorIndex\":1,\"dashStyle\":\"solid\",\"lineWidth\":2},\"period\":14},\"bias\":{\"lines\":[{\"colorIndex\":0,\"dashStyle\":\"solid\",\"isEnabled\":true,\"lineWidth\":2,\"period\":6,\"slotIndex\":0},{\"colorIndex\":1,\"dashStyle\":\"solid\",\"isEnabled\":true,\"lineWidth\":2,\"period\":12,\"slotIndex\":1},{\"colorIndex\":2,\"dashStyle\":\"solid\",\"isEnabled\":true,\"lineWidth\":2,\"period\":24,\"slotIndex\":2}]},\"cci\":{\"lineStyle\":{\"colorIndex\":0,\"dashStyle\":\"solid\",\"lineWidth\":2},\"period\":14},\"cmf\":{\"lineStyle\":{\"colorIndex\":8,\"dashStyle\":\"solid\",\"lineWidth\":2},\"period\":20},\"cr\":{\"crStyle\":{\"colorIndex\":6,\"dashStyle\":\"solid\",\"lineWidth\":2},\"ma1Period\":10,\"ma1Style\":{\"colorIndex\":0,\"dashStyle\":\"solid\",\"lineWidth\":2},\"ma2Period\":20,\"ma2Style\":{\"colorIndex\":1,\"dashStyle\":\"solid\",\"lineWidth\":2},\"ma3Period\":40,\"ma3Style\":{\"colorIndex\":2,\"dashStyle\":\"solid\",\"lineWidth\":2},\"period\":26},\"dma\":{\"amaStyle\":{\"colorIndex\":1,\"dashStyle\":\"solid\",\"lineWidth\":2},\"difStyle\":{\"colorIndex\":0,\"dashStyle\":\"solid\",\"lineWidth\":2},\"longPeriod\":50,\"shortPeriod\":10,\"signalPeriod\":10},\"dmi\":{\"adxPeriod\":6,\"adxStyle\":{\"colorIndex\":2,\"dashStyle\":\"solid\",\"lineWidth\":2},\"adxrStyle\":{\"colorIndex\":3,\"dashStyle\":\"solid\",\"lineWidth\":2},\"diPeriod\":14,\"mdiStyle\":{\"colorIndex\":1,\"dashStyle\":\"solid\",\"lineWidth\":2},\"pdiStyle\":{\"colorIndex\":0,\"dashStyle\":\"solid\",\"lineWidth\":2}},\"emv\":{\"emvStyle\":{\"colorIndex\":0,\"dashStyle\":\"solid\",\"lineWidth\":2},\"maPeriod\":9,\"maStyle\":{\"colorIndex\":1,\"dashStyle\":\"solid\",\"lineWidth\":2},\"period\":14},\"kdj\":{\"dSmooth\":3,\"dStyle\":{\"colorIndex\":1,\"dashStyle\":\"solid\",\"lineWidth\":2},\"jStyle\":{\"colorIndex\":2,\"dashStyle\":\"solid\",\"lineWidth\":2},\"kSmooth\":3,\"kStyle\":{\"colorIndex\":0,\"dashStyle\":\"solid\",\"lineWidth\":2},\"period\":9},\"macd\":{\"deaStyle\":{\"colorIndex\":0,\"dashStyle\":\"solid\",\"lineWidth\":2},\"difStyle\":{\"colorIndex\":6,\"dashStyle\":\"solid\",\"lineWidth\":2},\"fast\":12,\"signal\":9,\"slow\":26},\"mfi\":{\"lineStyle\":{\"colorIndex\":1,\"dashStyle\":\"solid\",\"lineWidth\":2},\"period\":14},\"mtm\":{\"maPeriod\":6,\"maStyle\":{\"colorIndex\":1,\"dashStyle\":\"solid\",\"lineWidth\":2},\"mtmStyle\":{\"colorIndex\":0,\"dashStyle\":\"solid\",\"lineWidth\":2},\"period\":12},\"obv\":{\"maEnabled\":true,\"maPeriod\":30,\"maStyle\":{\"colorIndex\":2,\"dashStyle\":\"solid\",\"lineWidth\":2},\"obvStyle\":{\"colorIndex\":0,\"dashStyle\":\"solid\",\"lineWidth\":2}},\"psy\":{\"maPeriod\":6,\"maStyle\":{\"colorIndex\":1,\"dashStyle\":\"solid\",\"lineWidth\":2},\"period\":12,\"psyStyle\":{\"colorIndex\":0,\"dashStyle\":\"solid\",\"lineWidth\":2}},\"roc\":{\"maPeriod\":6,\"maStyle\":{\"colorIndex\":1,\"dashStyle\":\"solid\",\"lineWidth\":2},\"period\":12,\"rocStyle\":{\"colorIndex\":0,\"dashStyle\":\"solid\",\"lineWidth\":2}},\"rsi\":{\"lines\":[{\"colorIndex\":0,\"dashStyle\":\"solid\",\"isEnabled\":true,\"lineWidth\":2,\"period\":6,\"slotIndex\":0},{\"colorIndex\":1,\"dashStyle\":\"solid\",\"isEnabled\":true,\"lineWidth\":2,\"period\":12,\"slotIndex\":1},{\"colorIndex\":4,\"dashStyle\":\"solid\",\"isEnabled\":true,\"lineWidth\":2,\"period\":24,\"slotIndex\":2}]},\"stochRSI\":{\"dSmooth\":3,\"dStyle\":{\"colorIndex\":1,\"dashStyle\":\"solid\",\"lineWidth\":2},\"kSmooth\":3,\"kStyle\":{\"colorIndex\":0,\"dashStyle\":\"solid\",\"lineWidth\":2},\"rsiPeriod\":14,\"stochPeriod\":14},\"trix\":{\"period\":12,\"signalPeriod\":9,\"trixStyle\":{\"colorIndex\":0,\"dashStyle\":\"solid\",\"lineWidth\":2},\"trmaStyle\":{\"colorIndex\":1,\"dashStyle\":\"solid\",\"lineWidth\":2}},\"vol\":{\"maLines\":[{\"colorIndex\":0,\"dashStyle\":\"solid\",\"isEnabled\":true,\"lineWidth\":2,\"period\":5,\"slotIndex\":0},{\"colorIndex\":4,\"dashStyle\":\"solid\",\"isEnabled\":true,\"lineWidth\":2,\"period\":10,\"slotIndex\":1}]},\"vr\":{\"maPeriod\":6,\"maStyle\":{\"colorIndex\":1,\"dashStyle\":\"solid\",\"lineWidth\":2},\"period\":26,\"vrStyle\":{\"colorIndex\":0,\"dashStyle\":\"solid\",\"lineWidth\":2}},\"wr\":{\"lines\":[{\"colorIndex\":0,\"dashStyle\":\"solid\",\"isEnabled\":true,\"lineWidth\":2,\"period\":6,\"slotIndex\":0},{\"colorIndex\":1,\"dashStyle\":\"solid\",\"isEnabled\":true,\"lineWidth\":2,\"period\":10,\"slotIndex\":1}]}},\"subChartSlots\":[{\"items\":[\"vol\"]},{\"items\":[\"macd\"]},{\"items\":[]},{\"items\":[]}]}",
+    "periodPaneConfigRaw": "{\"defaultDualPair\":{\"lower\":\"60m\",\"upper\":\"daily\"},\"defaultPaneMode\":\"dual\",\"defaultSinglePeriod\":\"daily\",\"enabledOrder\":[\"monthly\",\"weekly\",\"daily\",\"60m\",\"30m\",\"15m\",\"5m\"],\"schemaVersion\":1}",
+    "unknownFieldsRaw": "{\"futureAppearanceFlag\":true}"
+  },
+  "validReviewArchivePayload": {
+    "working": {
+      "stepTick": 12,
+      "lossyRaw": "[{\"anchors\":[{\"candleIndex\":5,\"period\":\"daily\",\"price\":10.5}],\"colorToken\":\"orange\",\"id\":\"11111111-1111-4111-8111-111111111111\",\"isExtended\":false,\"panelPosition\":0,\"toolType\":\"horizontal\"},{\"anchors\":[],\"customPayload\":1e20,\"toolType\":\"futureExperimentalTool\"}]",
+      "hiddenIds": [
+        "legacy-idx-0"
+      ],
+      "unknownTopLevel": [
+        {
+          "key": "\\u0066utureKey",
+          "rawValue": "{\"nested\":true}"
+        }
+      ]
+    },
+    "saved": {
+      "lossyRaw": "[{\"anchors\":[{\"candleIndex\":3,\"period\":\"\",\"price\":9.8},{\"candleIndex\":8,\"period\":\"daily\",\"price\":10.9}],\"id\":\"g1\",\"isExtended\":true,\"lineStyle\":\"dash1\",\"lineSubType\":\"ray\",\"panelPosition\":0,\"thickness\":2,\"toolType\":\"trend\"}]",
+      "hiddenIds": [],
+      "unknownTopLevel": []
+    },
+    "reviewStateRaw": "{\"playbackSpeed\":1.0,\"showTrades\":true}"
+  },
+  "validPendingTrainingPayload": {
+    "trainingSetFilename": "000001.SZ_1756656000.ZIP",
+    "trainingSetSchemaVersion": 3,
+    "globalTickIndex": 42,
+    "upperPeriod": "daily",
+    "lowerPeriod": "60m",
+    "positionData": "e30=",
+    "cashBalance": 89950.0,
+    "feeSnapshot": {
+      "commissionRate": 0.00025,
+      "minCommissionEnabled": true
+    },
+    "tradeOperations": [
+      {
+        "globalTick": 10,
+        "period": "daily",
+        "direction": "buy",
+        "price": 10.0,
+        "shares": 1000,
+        "positionTier": "1/5",
+        "commission": 5.0,
+        "stampDuty": 0.0,
+        "totalCost": 10005.0,
+        "createdAt": 1730000001000
+      }
+    ],
+    "lossyRaw": "[{\"anchors\":[{\"candleIndex\":10,\"period\":\"daily\",\"price\":10.0}],\"id\":\"draw-1\",\"isExtended\":false,\"panelPosition\":0,\"toolType\":\"horizontal\"}]",
+    "startedAt": 1730000000000,
+    "accumulatedCapital": 100000.0,
+    "drawdown": {
+      "peakCapital": 101000.0,
+      "maxDrawdown": 0.025
+    },
+    "drawingDefaultStyle": {
+      "lineSubType": "straight",
+      "lineStyle": "solid",
+      "thickness": 2,
+      "colorToken": "orange",
+      "labelMode": "hidden"
+    },
+    "periodPaneStateRaw": "{\"activePanel\":\"upper\",\"paneMode\":{\"kind\":\"dual\"},\"periodOrder\":[\"weekly\",\"daily\",\"60m\"],\"singlePaneReturnSide\":\"upper\"}",
+    "unknownFieldsRaw": "{\"hintBannerDismissed\":false}",
+    "sessionKey": "sess-000001-sz-1",
+    "epochClientId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    "epochRevision": 1
+  },
+  "validPendingReplayPayload": {
+    "trainingSetFilename": "000001.SZ_1756656000.ZIP",
+    "trainingSetSchemaVersion": 3,
+    "globalTickIndex": 18,
+    "upperPeriod": "daily",
+    "lowerPeriod": "60m",
+    "positionData": "e30=",
+    "cashBalance": 100000.0,
+    "feeSnapshot": {
+      "commissionRate": 0.00025,
+      "minCommissionEnabled": true
+    },
+    "tradeOperations": [],
+    "lossyRaw": "[]",
+    "startedAt": 1730000010000,
+    "accumulatedCapital": 99000.0,
+    "drawdown": {
+      "peakCapital": 100000.0,
+      "maxDrawdown": 0.01
+    },
+    "drawingDefaultStyle": null,
+    "periodPaneStateRaw": "{\"activePanel\":\"lower\",\"paneMode\":{\"kind\":\"single\",\"panel\":\"lower\"},\"periodOrder\":[\"daily\",\"60m\"],\"singlePaneReturnSide\":\"lower\"}",
+    "unknownFieldsRaw": null,
+    "recordClientId": "11111111-1111-4111-8111-111111111111"
+  }
+}

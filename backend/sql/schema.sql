@@ -177,8 +177,11 @@ CREATE TABLE IF NOT EXISTS public.users (
     sync_live_records        BIGINT NOT NULL DEFAULT 0,
     sync_deleted_records     BIGINT NOT NULL DEFAULT 0,
     sync_live_trade_ops      BIGINT NOT NULL DEFAULT 0,
-    sync_deleted_trade_ops   BIGINT NOT NULL DEFAULT 0,
-    settled_seq_watermark    BIGINT NOT NULL DEFAULT 0,
+    sync_deleted_trade_ops      BIGINT NOT NULL DEFAULT 0,
+    settled_seq_watermark       BIGINT NOT NULL DEFAULT 0,
+    sync_live_review_archives   BIGINT NOT NULL DEFAULT 0,
+    sync_total_review_archives  BIGINT NOT NULL DEFAULT 0,
+    state_seq_watermark         BIGINT NOT NULL DEFAULT 0,
     CONSTRAINT ck_users_user_id CHECK (user_id ~ '^usr_[0-9a-f]{32}$'),
     CONSTRAINT ck_users_email_normalized CHECK (
         email IS NULL OR (
@@ -207,7 +210,13 @@ CREATE TABLE IF NOT EXISTS public.users (
         AND sync_deleted_trade_ops >= 0
         AND settled_seq_watermark >= 0
     ),
-    CONSTRAINT ck_users_sync_epochs_total_ge_live CHECK (sync_total_epochs >= sync_live_epochs)
+    CONSTRAINT ck_users_sync_epochs_total_ge_live CHECK (sync_total_epochs >= sync_live_epochs),
+    CONSTRAINT ck_users_sync_state_nonneg CHECK (
+        sync_live_review_archives >= 0
+        AND sync_total_review_archives >= 0
+        AND state_seq_watermark >= 0
+    ),
+    CONSTRAINT ck_users_sync_archives_total_ge_live CHECK (sync_total_review_archives >= sync_live_review_archives)
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS uq_users_email_lower
@@ -486,5 +495,86 @@ CREATE TABLE IF NOT EXISTS public.sync_deleted_identities (
 CREATE INDEX IF NOT EXISTS idx_sync_deleted_identities_pull_seq
   ON public.sync_deleted_identities (user_id, deleted_seq, entity_type, entity_id)
   WHERE cascade_parent_epoch_id IS NULL;
+
+-- WP-B4 (migration 0011): 跨设备同步 B 路（可变状态、画线载体、乐观锁版本与 1 个独立序列）
+
+CREATE SEQUENCE IF NOT EXISTS public.sync_state_seq
+    AS BIGINT
+    START WITH 1
+    INCREMENT BY 1
+    MINVALUE 1
+    NO MAXVALUE
+    CACHE 1;
+
+CREATE TABLE IF NOT EXISTS public.sync_user_settings (
+    user_id       TEXT PRIMARY KEY REFERENCES public.users(user_id) ON DELETE CASCADE,
+    version       BIGINT NOT NULL DEFAULT 1 CONSTRAINT ck_sync_user_settings_version CHECK (version >= 1),
+    state_seq     BIGINT NOT NULL CONSTRAINT ck_sync_user_settings_state_seq CHECK (state_seq >= 1),
+    payload       JSONB NOT NULL CONSTRAINT ck_sync_user_settings_payload_obj CHECK (jsonb_typeof(payload) = 'object'),
+    payload_bytes INTEGER NOT NULL CONSTRAINT ck_sync_user_settings_payload_bytes CHECK (payload_bytes > 0),
+    updated_at    TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_sync_user_settings_seq
+  ON public.sync_user_settings (user_id, state_seq);
+
+CREATE TABLE IF NOT EXISTS public.sync_review_archives (
+    user_id       TEXT NOT NULL REFERENCES public.users(user_id) ON DELETE CASCADE,
+    archive_id    UUID NOT NULL,
+    version       BIGINT NOT NULL DEFAULT 1 CONSTRAINT ck_sync_review_archives_version CHECK (version >= 1),
+    state_seq     BIGINT NOT NULL CONSTRAINT ck_sync_review_archives_state_seq CHECK (state_seq >= 1),
+    payload       JSONB NULL,
+    payload_bytes INTEGER NOT NULL DEFAULT 0 CONSTRAINT ck_sync_review_archives_payload_bytes CHECK (payload_bytes >= 0),
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    deleted_at    TIMESTAMPTZ NULL,
+    PRIMARY KEY (user_id, archive_id),
+    CONSTRAINT ck_sync_review_archives_tombstone_state CHECK (
+        (deleted_at IS NULL AND payload IS NOT NULL AND jsonb_typeof(payload) = 'object' AND payload_bytes > 0)
+        OR
+        (deleted_at IS NOT NULL AND payload IS NULL AND payload_bytes = 0)
+    )
+);
+
+CREATE INDEX IF NOT EXISTS idx_sync_review_archives_user_seq
+  ON public.sync_review_archives (user_id, state_seq, archive_id);
+
+CREATE INDEX IF NOT EXISTS idx_sync_review_archives_live
+  ON public.sync_review_archives (user_id, archive_id)
+  WHERE deleted_at IS NULL;
+
+CREATE TABLE IF NOT EXISTS public.sync_pending_states (
+    user_id                     TEXT NOT NULL REFERENCES public.users(user_id) ON DELETE CASCADE,
+    slot                        VARCHAR(32) NOT NULL CONSTRAINT ck_sync_pending_states_slot CHECK (slot IN ('pending_training', 'pending_replay')),
+    version                     BIGINT NOT NULL DEFAULT 1 CONSTRAINT ck_sync_pending_states_version CHECK (version >= 1),
+    state_seq                   BIGINT NOT NULL CONSTRAINT ck_sync_pending_states_state_seq CHECK (state_seq >= 1),
+    payload                     JSONB NULL,
+    training_set_filename       TEXT NULL,
+    training_set_schema_version INTEGER NULL,
+    payload_bytes               INTEGER NOT NULL DEFAULT 0 CONSTRAINT ck_sync_pending_states_payload_bytes CHECK (payload_bytes >= 0),
+    updated_at                  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (user_id, slot),
+    CONSTRAINT ck_sync_pending_states_triple CHECK (
+        (
+            payload IS NULL
+            AND training_set_filename IS NULL
+            AND training_set_schema_version IS NULL
+            AND payload_bytes = 0
+        )
+        OR (
+            payload IS NOT NULL
+            AND jsonb_typeof(payload) = 'object'
+            AND training_set_filename IS NOT NULL
+            AND length(training_set_filename) BETWEEN 5 AND 255
+            AND training_set_filename = btrim(training_set_filename)
+            AND training_set_schema_version IS NOT NULL
+            AND training_set_schema_version >= 1
+            AND payload_bytes > 0
+        )
+    )
+);
+
+CREATE INDEX IF NOT EXISTS idx_sync_pending_states_user_seq
+  ON public.sync_pending_states (user_id, state_seq, slot);
 
 COMMIT;

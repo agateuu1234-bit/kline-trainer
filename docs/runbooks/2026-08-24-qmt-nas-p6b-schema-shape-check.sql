@@ -16,10 +16,10 @@
 --   ② 约束：PRIMARY KEY / FOREIGN KEY / UNIQUE / CHECK 全部四类，按 (所属表, 名字)
 --      匹配、比对 pg_get_constraintdef() 完整定义，限定 connamespace='public'；
 --   ③ 索引：pg_indexes 的完整 indexdef（**含部分索引的 WHERE 谓词与有序列**）；
---   ④ 表持久性：十四张应用表必须均为常规持久表（relpersistence = 'p'，严禁 UNLOGGED）。
+--   ④ 表持久性：十七张应用表必须均为常规持久表（relpersistence = 'p'，严禁 UNLOGGED）。
 --
 -- ⚠️ 本文件是 backend/sql/schema.sql 在 PostgreSQL 15.12 上产出形状的**快照**：
---    schema.sql md5 = 5fb8fe1e9fd816b0df3938c40f326c50
+--    schema.sql md5 = cf73b3d7b73bb693eff7a17f6a96adc2
 --    若 schema.sql 变了，本文件必须重新生成（症状：在**全新空卷**上本门也会红 ——
 --    全新卷还红就说明是快照过期，不是部署有问题）。
 --
@@ -88,6 +88,24 @@ CREATE TEMP VIEW p6b_want_col(tbl, col, want_type, want_null, want_default) AS V
     ('sync_deleted_identities', 'cascade_parent_epoch_id', $p6b$uuid$p6b$, $p6b$NULL$p6b$, $p6b$$p6b$),
     ('sync_deleted_identities', 'deleted_seq', $p6b$bigint$p6b$, $p6b$NOT NULL$p6b$, $p6b$$p6b$),
     ('sync_deleted_identities', 'deleted_at', $p6b$timestamp with time zone$p6b$, $p6b$NOT NULL$p6b$, $p6b$now()$p6b$),
+    ('sync_pending_states', 'user_id', $p6b$text$p6b$, $p6b$NOT NULL$p6b$, $p6b$$p6b$),
+    ('sync_pending_states', 'slot', $p6b$character varying(32)$p6b$, $p6b$NOT NULL$p6b$, $p6b$$p6b$),
+    ('sync_pending_states', 'version', $p6b$bigint$p6b$, $p6b$NOT NULL$p6b$, $p6b$1$p6b$),
+    ('sync_pending_states', 'state_seq', $p6b$bigint$p6b$, $p6b$NOT NULL$p6b$, $p6b$$p6b$),
+    ('sync_pending_states', 'payload', $p6b$jsonb$p6b$, $p6b$NULL$p6b$, $p6b$$p6b$),
+    ('sync_pending_states', 'training_set_filename', $p6b$text$p6b$, $p6b$NULL$p6b$, $p6b$$p6b$),
+    ('sync_pending_states', 'training_set_schema_version', $p6b$integer$p6b$, $p6b$NULL$p6b$, $p6b$$p6b$),
+    ('sync_pending_states', 'payload_bytes', $p6b$integer$p6b$, $p6b$NOT NULL$p6b$, $p6b$0$p6b$),
+    ('sync_pending_states', 'updated_at', $p6b$timestamp with time zone$p6b$, $p6b$NOT NULL$p6b$, $p6b$now()$p6b$),
+    ('sync_review_archives', 'user_id', $p6b$text$p6b$, $p6b$NOT NULL$p6b$, $p6b$$p6b$),
+    ('sync_review_archives', 'archive_id', $p6b$uuid$p6b$, $p6b$NOT NULL$p6b$, $p6b$$p6b$),
+    ('sync_review_archives', 'version', $p6b$bigint$p6b$, $p6b$NOT NULL$p6b$, $p6b$1$p6b$),
+    ('sync_review_archives', 'state_seq', $p6b$bigint$p6b$, $p6b$NOT NULL$p6b$, $p6b$$p6b$),
+    ('sync_review_archives', 'payload', $p6b$jsonb$p6b$, $p6b$NULL$p6b$, $p6b$$p6b$),
+    ('sync_review_archives', 'payload_bytes', $p6b$integer$p6b$, $p6b$NOT NULL$p6b$, $p6b$0$p6b$),
+    ('sync_review_archives', 'created_at', $p6b$timestamp with time zone$p6b$, $p6b$NOT NULL$p6b$, $p6b$now()$p6b$),
+    ('sync_review_archives', 'updated_at', $p6b$timestamp with time zone$p6b$, $p6b$NOT NULL$p6b$, $p6b$now()$p6b$),
+    ('sync_review_archives', 'deleted_at', $p6b$timestamp with time zone$p6b$, $p6b$NULL$p6b$, $p6b$$p6b$),
     ('sync_trade_operations', 'user_id', $p6b$text$p6b$, $p6b$NOT NULL$p6b$, $p6b$$p6b$),
     ('sync_trade_operations', 'op_id', $p6b$uuid$p6b$, $p6b$NOT NULL$p6b$, $p6b$$p6b$),
     ('sync_trade_operations', 'record_id', $p6b$uuid$p6b$, $p6b$NOT NULL$p6b$, $p6b$$p6b$),
@@ -122,6 +140,12 @@ CREATE TEMP VIEW p6b_want_col(tbl, col, want_type, want_null, want_default) AS V
     ('sync_training_records', 'payload', $p6b$jsonb$p6b$, $p6b$NOT NULL$p6b$, $p6b$$p6b$),
     ('sync_training_records', 'payload_bytes', $p6b$integer$p6b$, $p6b$NOT NULL$p6b$, $p6b$$p6b$),
     ('sync_training_records', 'created_at', $p6b$timestamp with time zone$p6b$, $p6b$NOT NULL$p6b$, $p6b$now()$p6b$),
+    ('sync_user_settings', 'user_id', $p6b$text$p6b$, $p6b$NOT NULL$p6b$, $p6b$$p6b$),
+    ('sync_user_settings', 'version', $p6b$bigint$p6b$, $p6b$NOT NULL$p6b$, $p6b$1$p6b$),
+    ('sync_user_settings', 'state_seq', $p6b$bigint$p6b$, $p6b$NOT NULL$p6b$, $p6b$$p6b$),
+    ('sync_user_settings', 'payload', $p6b$jsonb$p6b$, $p6b$NOT NULL$p6b$, $p6b$$p6b$),
+    ('sync_user_settings', 'payload_bytes', $p6b$integer$p6b$, $p6b$NOT NULL$p6b$, $p6b$$p6b$),
+    ('sync_user_settings', 'updated_at', $p6b$timestamp with time zone$p6b$, $p6b$NOT NULL$p6b$, $p6b$now()$p6b$),
     ('training_sets', 'id', $p6b$integer$p6b$, $p6b$NOT NULL$p6b$, $p6b$nextval('training_sets_id_seq'::regclass)$p6b$),
     ('training_sets', 'stock_code', $p6b$character varying(10)$p6b$, $p6b$NOT NULL$p6b$, $p6b$$p6b$),
     ('training_sets', 'stock_name', $p6b$character varying(50)$p6b$, $p6b$NOT NULL$p6b$, $p6b$$p6b$),
@@ -165,7 +189,10 @@ CREATE TEMP VIEW p6b_want_col(tbl, col, want_type, want_null, want_default) AS V
     ('users', 'sync_deleted_records', $p6b$bigint$p6b$, $p6b$NOT NULL$p6b$, $p6b$0$p6b$),
     ('users', 'sync_live_trade_ops', $p6b$bigint$p6b$, $p6b$NOT NULL$p6b$, $p6b$0$p6b$),
     ('users', 'sync_deleted_trade_ops', $p6b$bigint$p6b$, $p6b$NOT NULL$p6b$, $p6b$0$p6b$),
-    ('users', 'settled_seq_watermark', $p6b$bigint$p6b$, $p6b$NOT NULL$p6b$, $p6b$0$p6b$);
+    ('users', 'settled_seq_watermark', $p6b$bigint$p6b$, $p6b$NOT NULL$p6b$, $p6b$0$p6b$),
+    ('users', 'sync_live_review_archives', $p6b$bigint$p6b$, $p6b$NOT NULL$p6b$, $p6b$0$p6b$),
+    ('users', 'sync_total_review_archives', $p6b$bigint$p6b$, $p6b$NOT NULL$p6b$, $p6b$0$p6b$),
+    ('users', 'state_seq_watermark', $p6b$bigint$p6b$, $p6b$NOT NULL$p6b$, $p6b$0$p6b$);
 
 CREATE TEMP VIEW p6b_want_con(tbl, conname, want_def) AS VALUES
     ('apple_auth_challenges', 'apple_auth_challenges_pkey', $p6b$PRIMARY KEY (nonce_hash)$p6b$),
@@ -207,6 +234,19 @@ CREATE TEMP VIEW p6b_want_con(tbl, conname, want_def) AS VALUES
     ('sync_deleted_identities', 'ck_sync_deleted_seq', $p6b$CHECK ((deleted_seq >= 1))$p6b$),
     ('sync_deleted_identities', 'sync_deleted_identities_pkey', $p6b$PRIMARY KEY (user_id, entity_type, entity_id)$p6b$),
     ('sync_deleted_identities', 'sync_deleted_identities_user_id_fkey', $p6b$FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE$p6b$),
+    ('sync_pending_states', 'ck_sync_pending_states_payload_bytes', $p6b$CHECK ((payload_bytes >= 0))$p6b$),
+    ('sync_pending_states', 'ck_sync_pending_states_slot', $p6b$CHECK (((slot)::text = ANY ((ARRAY['pending_training'::character varying, 'pending_replay'::character varying])::text[])))$p6b$),
+    ('sync_pending_states', 'ck_sync_pending_states_state_seq', $p6b$CHECK ((state_seq >= 1))$p6b$),
+    ('sync_pending_states', 'ck_sync_pending_states_triple', $p6b$CHECK ((((payload IS NULL) AND (training_set_filename IS NULL) AND (training_set_schema_version IS NULL) AND (payload_bytes = 0)) OR ((payload IS NOT NULL) AND (jsonb_typeof(payload) = 'object'::text) AND (training_set_filename IS NOT NULL) AND ((length(training_set_filename) >= 5) AND (length(training_set_filename) <= 255)) AND (training_set_filename = btrim(training_set_filename)) AND (training_set_schema_version IS NOT NULL) AND (training_set_schema_version >= 1) AND (payload_bytes > 0))))$p6b$),
+    ('sync_pending_states', 'ck_sync_pending_states_version', $p6b$CHECK ((version >= 1))$p6b$),
+    ('sync_pending_states', 'sync_pending_states_pkey', $p6b$PRIMARY KEY (user_id, slot)$p6b$),
+    ('sync_pending_states', 'sync_pending_states_user_id_fkey', $p6b$FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE$p6b$),
+    ('sync_review_archives', 'ck_sync_review_archives_payload_bytes', $p6b$CHECK ((payload_bytes >= 0))$p6b$),
+    ('sync_review_archives', 'ck_sync_review_archives_state_seq', $p6b$CHECK ((state_seq >= 1))$p6b$),
+    ('sync_review_archives', 'ck_sync_review_archives_tombstone_state', $p6b$CHECK ((((deleted_at IS NULL) AND (payload IS NOT NULL) AND (jsonb_typeof(payload) = 'object'::text) AND (payload_bytes > 0)) OR ((deleted_at IS NOT NULL) AND (payload IS NULL) AND (payload_bytes = 0))))$p6b$),
+    ('sync_review_archives', 'ck_sync_review_archives_version', $p6b$CHECK ((version >= 1))$p6b$),
+    ('sync_review_archives', 'sync_review_archives_pkey', $p6b$PRIMARY KEY (user_id, archive_id)$p6b$),
+    ('sync_review_archives', 'sync_review_archives_user_id_fkey', $p6b$FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE$p6b$),
     ('sync_trade_operations', 'ck_sync_trade_ops_index', $p6b$CHECK ((op_index >= 0))$p6b$),
     ('sync_trade_operations', 'ck_sync_trade_ops_payload_bytes', $p6b$CHECK ((payload_bytes > 0))$p6b$),
     ('sync_trade_operations', 'ck_sync_trade_ops_payload_obj', $p6b$CHECK ((jsonb_typeof(payload) = 'object'::text))$p6b$),
@@ -237,6 +277,12 @@ CREATE TEMP VIEW p6b_want_con(tbl, conname, want_def) AS VALUES
     ('sync_training_records', 'fk_sync_records_epoch', $p6b$FOREIGN KEY (user_id, epoch_id) REFERENCES sync_training_epochs(user_id, epoch_id) ON DELETE CASCADE$p6b$),
     ('sync_training_records', 'sync_training_records_pkey', $p6b$PRIMARY KEY (user_id, record_id)$p6b$),
     ('sync_training_records', 'sync_training_records_user_id_fkey', $p6b$FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE$p6b$),
+    ('sync_user_settings', 'ck_sync_user_settings_payload_bytes', $p6b$CHECK ((payload_bytes > 0))$p6b$),
+    ('sync_user_settings', 'ck_sync_user_settings_payload_obj', $p6b$CHECK ((jsonb_typeof(payload) = 'object'::text))$p6b$),
+    ('sync_user_settings', 'ck_sync_user_settings_state_seq', $p6b$CHECK ((state_seq >= 1))$p6b$),
+    ('sync_user_settings', 'ck_sync_user_settings_version', $p6b$CHECK ((version >= 1))$p6b$),
+    ('sync_user_settings', 'sync_user_settings_pkey', $p6b$PRIMARY KEY (user_id)$p6b$),
+    ('sync_user_settings', 'sync_user_settings_user_id_fkey', $p6b$FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE$p6b$),
     ('training_sets', 'ck_content_hash_crc32_lowercase', $p6b$CHECK ((content_hash ~ '^[0-9a-f]{8}$'::text))$p6b$),
     ('training_sets', 'ck_lease_state_invariant', $p6b$CHECK (((((status)::text = 'unsent'::text) AND (lease_id IS NULL) AND (lease_expires_at IS NULL) AND (reserved_at IS NULL)) OR (((status)::text = ANY ((ARRAY['reserved'::character varying, 'sent'::character varying])::text[])) AND (lease_id IS NOT NULL) AND (lease_expires_at IS NOT NULL) AND (reserved_at IS NOT NULL))))$p6b$),
     ('training_sets', 'ck_status_enum', $p6b$CHECK (((status)::text = ANY ((ARRAY['unsent'::character varying, 'reserved'::character varying, 'sent'::character varying])::text[])))$p6b$),
@@ -262,8 +308,10 @@ CREATE TEMP VIEW p6b_want_con(tbl, conname, want_def) AS VALUES
     ('users', 'ck_users_email_password_pair', $p6b$CHECK (((email IS NULL) = (password_hash IS NULL)))$p6b$),
     ('users', 'ck_users_password_hash_nonempty', $p6b$CHECK (((password_hash IS NULL) OR (length(password_hash) > 0)))$p6b$),
     ('users', 'ck_users_status', $p6b$CHECK (((status)::text = ANY ((ARRAY['active'::character varying, 'disabled'::character varying])::text[])))$p6b$),
+    ('users', 'ck_users_sync_archives_total_ge_live', $p6b$CHECK ((sync_total_review_archives >= sync_live_review_archives))$p6b$),
     ('users', 'ck_users_sync_epochs_total_ge_live', $p6b$CHECK ((sync_total_epochs >= sync_live_epochs))$p6b$),
     ('users', 'ck_users_sync_settled_nonneg', $p6b$CHECK (((sync_payload_bytes >= 0) AND (sync_live_epochs >= 0) AND (sync_total_epochs >= 0) AND (sync_live_records >= 0) AND (sync_deleted_records >= 0) AND (sync_live_trade_ops >= 0) AND (sync_deleted_trade_ops >= 0) AND (settled_seq_watermark >= 0)))$p6b$),
+    ('users', 'ck_users_sync_state_nonneg', $p6b$CHECK (((sync_live_review_archives >= 0) AND (sync_total_review_archives >= 0) AND (state_seq_watermark >= 0)))$p6b$),
     ('users', 'ck_users_user_id', $p6b$CHECK ((user_id ~ '^usr_[0-9a-f]{32}$'::text))$p6b$),
     ('users', 'users_pkey', $p6b$PRIMARY KEY (user_id)$p6b$);
 
@@ -284,6 +332,11 @@ CREATE TEMP VIEW p6b_want_idx(tbl, idxname, want_def) AS VALUES
     ('stocks', 'stocks_pkey', $p6b$CREATE UNIQUE INDEX stocks_pkey ON public.stocks USING btree (code)$p6b$),
     ('sync_deleted_identities', 'idx_sync_deleted_identities_pull_seq', $p6b$CREATE INDEX idx_sync_deleted_identities_pull_seq ON public.sync_deleted_identities USING btree (user_id, deleted_seq, entity_type, entity_id) WHERE (cascade_parent_epoch_id IS NULL)$p6b$),
     ('sync_deleted_identities', 'sync_deleted_identities_pkey', $p6b$CREATE UNIQUE INDEX sync_deleted_identities_pkey ON public.sync_deleted_identities USING btree (user_id, entity_type, entity_id)$p6b$),
+    ('sync_pending_states', 'idx_sync_pending_states_user_seq', $p6b$CREATE INDEX idx_sync_pending_states_user_seq ON public.sync_pending_states USING btree (user_id, state_seq, slot)$p6b$),
+    ('sync_pending_states', 'sync_pending_states_pkey', $p6b$CREATE UNIQUE INDEX sync_pending_states_pkey ON public.sync_pending_states USING btree (user_id, slot)$p6b$),
+    ('sync_review_archives', 'idx_sync_review_archives_live', $p6b$CREATE INDEX idx_sync_review_archives_live ON public.sync_review_archives USING btree (user_id, archive_id) WHERE (deleted_at IS NULL)$p6b$),
+    ('sync_review_archives', 'idx_sync_review_archives_user_seq', $p6b$CREATE INDEX idx_sync_review_archives_user_seq ON public.sync_review_archives USING btree (user_id, state_seq, archive_id)$p6b$),
+    ('sync_review_archives', 'sync_review_archives_pkey', $p6b$CREATE UNIQUE INDEX sync_review_archives_pkey ON public.sync_review_archives USING btree (user_id, archive_id)$p6b$),
     ('sync_trade_operations', 'idx_sync_trade_operations_user_seq', $p6b$CREATE INDEX idx_sync_trade_operations_user_seq ON public.sync_trade_operations USING btree (user_id, sync_seq, record_id, op_index)$p6b$),
     ('sync_trade_operations', 'sync_trade_operations_pkey', $p6b$CREATE UNIQUE INDEX sync_trade_operations_pkey ON public.sync_trade_operations USING btree (user_id, op_id)$p6b$),
     ('sync_trade_operations', 'uq_sync_trade_ops_record_index', $p6b$CREATE UNIQUE INDEX uq_sync_trade_ops_record_index ON public.sync_trade_operations USING btree (user_id, record_id, op_index)$p6b$),
@@ -295,6 +348,8 @@ CREATE TEMP VIEW p6b_want_idx(tbl, idxname, want_def) AS VALUES
     ('sync_training_records', 'idx_sync_training_records_epoch_lookup', $p6b$CREATE INDEX idx_sync_training_records_epoch_lookup ON public.sync_training_records USING btree (user_id, epoch_id, epoch_revision)$p6b$),
     ('sync_training_records', 'idx_sync_training_records_user_seq', $p6b$CREATE INDEX idx_sync_training_records_user_seq ON public.sync_training_records USING btree (user_id, sync_seq, record_id)$p6b$),
     ('sync_training_records', 'sync_training_records_pkey', $p6b$CREATE UNIQUE INDEX sync_training_records_pkey ON public.sync_training_records USING btree (user_id, record_id)$p6b$),
+    ('sync_user_settings', 'idx_sync_user_settings_seq', $p6b$CREATE INDEX idx_sync_user_settings_seq ON public.sync_user_settings USING btree (user_id, state_seq)$p6b$),
+    ('sync_user_settings', 'sync_user_settings_pkey', $p6b$CREATE UNIQUE INDEX sync_user_settings_pkey ON public.sync_user_settings USING btree (user_id)$p6b$),
     ('training_sets', 'idx_training_sets_lease', $p6b$CREATE INDEX idx_training_sets_lease ON public.training_sets USING btree (lease_id) WHERE (lease_id IS NOT NULL)$p6b$),
     ('training_sets', 'idx_training_sets_lease_expire', $p6b$CREATE INDEX idx_training_sets_lease_expire ON public.training_sets USING btree (lease_expires_at) WHERE ((status)::text = 'reserved'::text)$p6b$),
     ('training_sets', 'training_sets_pkey', $p6b$CREATE UNIQUE INDEX training_sets_pkey ON public.training_sets USING btree (id)$p6b$),
@@ -379,7 +434,7 @@ SELECT * FROM p6b_col_report
 UNION ALL SELECT * FROM p6b_con_report
 UNION ALL SELECT * FROM p6b_idx_report;
 
--- 只打印不合格项（合格项 277 条，全打出来会淹没结论）
+-- 只打印不合格项（合格项 332 条，全打出来会淹没结论）
 SELECT kind, name, verdict, left(expected, 70) AS expected_head, left(actual, 70) AS actual_head
 FROM p6b WHERE verdict <> 'pass' ORDER BY kind, name;
 
@@ -389,8 +444,8 @@ BEGIN
     SELECT count(*) INTO n_col FROM p6b_want_col;
     SELECT count(*) INTO n_con FROM p6b_want_con;
     SELECT count(*) INTO n_idx FROM p6b_want_idx;
-    IF n_col <> 138 OR n_con <> 98 OR n_idx <> 41 THEN
-        RAISE EXCEPTION 'P6b GATE FAIL: 期望表被改坏了（列 %/138，约束 %/98，索引 %/41）', n_col, n_con, n_idx;
+    IF n_col <> 165 OR n_con <> 119 OR n_idx <> 48 THEN
+        RAISE EXCEPTION 'P6b GATE FAIL: 期望表被改坏了（列 %/165，约束 %/119，索引 %/48）', n_col, n_con, n_idx;
     END IF;
     SELECT count(*) FILTER (WHERE verdict <> 'pass'), count(*) FILTER (WHERE verdict = 'pass')
       INTO bad, n_pass FROM p6b;
@@ -403,13 +458,13 @@ BEGIN
       JOIN pg_namespace n ON n.oid = c.relnamespace
      WHERE n.nspname = 'public'
        AND c.relkind = 'r'
-       AND c.relname IN ('apple_auth_challenges', 'apple_revocation_outbox', 'klines', 'refresh_tokens', 'stock_coverage', 'stocks', 'sync_deleted_identities', 'sync_trade_operations', 'sync_training_epochs', 'sync_training_records', 'training_sets', 'user_identities', 'user_training_sets', 'users')
+       AND c.relname IN ('apple_auth_challenges', 'apple_revocation_outbox', 'klines', 'refresh_tokens', 'stock_coverage', 'stocks', 'sync_deleted_identities', 'sync_pending_states', 'sync_review_archives', 'sync_trade_operations', 'sync_training_epochs', 'sync_training_records', 'sync_user_settings', 'training_sets', 'user_identities', 'user_training_sets', 'users')
        AND c.relpersistence <> 'p';
     IF unlogged_tbls IS NOT NULL THEN
         RAISE EXCEPTION 'P6b GATE FAIL: 业务表非持久 logged 表（relpersistence <> p）：% —— 停止，不得往下插数据；全新空卷经授权后走 P6-RESET 重建，已有生产卷严禁销毁，请人工只读排查恢复', unlogged_tbls;
     END IF;
-    IF n_pass <> 277 THEN
-        RAISE EXCEPTION 'P6b GATE FAIL: 合格项 % 条，期望 277 条 —— 判据本身没跑满', n_pass;
+    IF n_pass <> 332 THEN
+        RAISE EXCEPTION 'P6b GATE FAIL: 合格项 % 条，期望 332 条 —— 判据本身没跑满', n_pass;
     END IF;
-    RAISE NOTICE 'P6b GATE PASS: 138 列 + 98 约束（含主键/外键）+ 41 索引，逐条吻合且无多余项';
+    RAISE NOTICE 'P6b GATE PASS: 165 列 + 119 约束（含主键/外键）+ 48 索引，逐条吻合且无多余项';
 END $$;

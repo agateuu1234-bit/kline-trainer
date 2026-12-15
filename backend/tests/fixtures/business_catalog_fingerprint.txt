@@ -5,13 +5,16 @@ refresh_tokens@r:p:heap:default:-:false:false:false:false:false:true:true:5:9
 stock_coverage@r:p:heap:default:-:false:false:false:false:false:false:true:3:5
 stocks@r:p:heap:default:-:false:false:false:false:false:true:true:0:2
 sync_deleted_identities@r:p:heap:default:-:false:false:false:false:false:true:true:3:6
+sync_pending_states@r:p:heap:default:-:false:false:false:false:false:true:true:5:9
+sync_review_archives@r:p:heap:default:-:false:false:false:false:false:true:true:4:9
 sync_trade_operations@r:p:heap:default:-:false:false:false:false:false:true:true:4:8
 sync_training_epochs@r:p:heap:default:-:false:false:false:false:false:true:true:13:18
 sync_training_records@r:p:heap:default:-:false:false:false:false:false:true:true:4:8
+sync_user_settings@r:p:heap:default:-:false:false:false:false:false:true:true:4:6
 training_sets@r:p:heap:default:-:false:false:false:false:false:true:true:4:13
 user_identities@r:p:heap:default:-:false:false:false:false:false:true:true:4:8
 user_training_sets@r:p:heap:default:-:false:false:false:false:false:true:true:4:8
-users@r:p:heap:default:-:false:false:false:false:false:true:true:8:15
+users@r:p:heap:default:-:false:false:false:false:false:true:true:10:18
 --columns--
 apple_auth_challenges.nonce_hash:character(64):true
 apple_auth_challenges.purpose:character varying(16):true
@@ -73,6 +76,24 @@ sync_deleted_identities.entity_id:uuid:true
 sync_deleted_identities.cascade_parent_epoch_id:uuid:false
 sync_deleted_identities.deleted_seq:bigint:true
 sync_deleted_identities.deleted_at:timestamp with time zone:true
+sync_pending_states.user_id:text:true
+sync_pending_states.slot:character varying(32):true
+sync_pending_states.version:bigint:true
+sync_pending_states.state_seq:bigint:true
+sync_pending_states.payload:jsonb:false
+sync_pending_states.training_set_filename:text:false
+sync_pending_states.training_set_schema_version:integer:false
+sync_pending_states.payload_bytes:integer:true
+sync_pending_states.updated_at:timestamp with time zone:true
+sync_review_archives.user_id:text:true
+sync_review_archives.archive_id:uuid:true
+sync_review_archives.version:bigint:true
+sync_review_archives.state_seq:bigint:true
+sync_review_archives.payload:jsonb:false
+sync_review_archives.payload_bytes:integer:true
+sync_review_archives.created_at:timestamp with time zone:true
+sync_review_archives.updated_at:timestamp with time zone:true
+sync_review_archives.deleted_at:timestamp with time zone:false
 sync_trade_operations.user_id:text:true
 sync_trade_operations.op_id:uuid:true
 sync_trade_operations.record_id:uuid:true
@@ -107,6 +128,12 @@ sync_training_records.sync_seq:bigint:true
 sync_training_records.payload:jsonb:true
 sync_training_records.payload_bytes:integer:true
 sync_training_records.created_at:timestamp with time zone:true
+sync_user_settings.user_id:text:true
+sync_user_settings.version:bigint:true
+sync_user_settings.state_seq:bigint:true
+sync_user_settings.payload:jsonb:true
+sync_user_settings.payload_bytes:integer:true
+sync_user_settings.updated_at:timestamp with time zone:true
 training_sets.id:integer:true
 training_sets.stock_code:character varying(10):true
 training_sets.stock_name:character varying(50):true
@@ -151,6 +178,9 @@ users.sync_deleted_records:bigint:true
 users.sync_live_trade_ops:bigint:true
 users.sync_deleted_trade_ops:bigint:true
 users.settled_seq_watermark:bigint:true
+users.sync_live_review_archives:bigint:true
+users.sync_total_review_archives:bigint:true
+users.state_seq_watermark:bigint:true
 --constraints--
 apple_auth_challenges|apple_auth_challenges_pkey|PRIMARY KEY (nonce_hash)
 apple_auth_challenges|apple_auth_challenges_user_id_fkey|FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE
@@ -191,6 +221,19 @@ sync_deleted_identities|ck_sync_deleted_root_shape|CHECK (((((entity_type)::text
 sync_deleted_identities|ck_sync_deleted_seq|CHECK ((deleted_seq >= 1))
 sync_deleted_identities|sync_deleted_identities_pkey|PRIMARY KEY (user_id, entity_type, entity_id)
 sync_deleted_identities|sync_deleted_identities_user_id_fkey|FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE
+sync_pending_states|ck_sync_pending_states_payload_bytes|CHECK ((payload_bytes >= 0))
+sync_pending_states|ck_sync_pending_states_slot|CHECK (((slot)::text = ANY ((ARRAY['pending_training'::character varying, 'pending_replay'::character varying])::text[])))
+sync_pending_states|ck_sync_pending_states_state_seq|CHECK ((state_seq >= 1))
+sync_pending_states|ck_sync_pending_states_triple|CHECK ((((payload IS NULL) AND (training_set_filename IS NULL) AND (training_set_schema_version IS NULL) AND (payload_bytes = 0)) OR ((payload IS NOT NULL) AND (jsonb_typeof(payload) = 'object'::text) AND (training_set_filename IS NOT NULL) AND ((length(training_set_filename) >= 5) AND (length(training_set_filename) <= 255)) AND (training_set_filename = btrim(training_set_filename)) AND (training_set_schema_version IS NOT NULL) AND (training_set_schema_version >= 1) AND (payload_bytes > 0))))
+sync_pending_states|ck_sync_pending_states_version|CHECK ((version >= 1))
+sync_pending_states|sync_pending_states_pkey|PRIMARY KEY (user_id, slot)
+sync_pending_states|sync_pending_states_user_id_fkey|FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE
+sync_review_archives|ck_sync_review_archives_payload_bytes|CHECK ((payload_bytes >= 0))
+sync_review_archives|ck_sync_review_archives_state_seq|CHECK ((state_seq >= 1))
+sync_review_archives|ck_sync_review_archives_tombstone_state|CHECK ((((deleted_at IS NULL) AND (payload IS NOT NULL) AND (jsonb_typeof(payload) = 'object'::text) AND (payload_bytes > 0)) OR ((deleted_at IS NOT NULL) AND (payload IS NULL) AND (payload_bytes = 0))))
+sync_review_archives|ck_sync_review_archives_version|CHECK ((version >= 1))
+sync_review_archives|sync_review_archives_pkey|PRIMARY KEY (user_id, archive_id)
+sync_review_archives|sync_review_archives_user_id_fkey|FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE
 sync_trade_operations|ck_sync_trade_ops_index|CHECK ((op_index >= 0))
 sync_trade_operations|ck_sync_trade_ops_payload_bytes|CHECK ((payload_bytes > 0))
 sync_trade_operations|ck_sync_trade_ops_payload_obj|CHECK ((jsonb_typeof(payload) = 'object'::text))
@@ -221,6 +264,12 @@ sync_training_records|ck_sync_records_sync_seq|CHECK ((sync_seq >= 1))
 sync_training_records|fk_sync_records_epoch|FOREIGN KEY (user_id, epoch_id) REFERENCES sync_training_epochs(user_id, epoch_id) ON DELETE CASCADE
 sync_training_records|sync_training_records_pkey|PRIMARY KEY (user_id, record_id)
 sync_training_records|sync_training_records_user_id_fkey|FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE
+sync_user_settings|ck_sync_user_settings_payload_bytes|CHECK ((payload_bytes > 0))
+sync_user_settings|ck_sync_user_settings_payload_obj|CHECK ((jsonb_typeof(payload) = 'object'::text))
+sync_user_settings|ck_sync_user_settings_state_seq|CHECK ((state_seq >= 1))
+sync_user_settings|ck_sync_user_settings_version|CHECK ((version >= 1))
+sync_user_settings|sync_user_settings_pkey|PRIMARY KEY (user_id)
+sync_user_settings|sync_user_settings_user_id_fkey|FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE
 training_sets|ck_content_hash_crc32_lowercase|CHECK ((content_hash ~ '^[0-9a-f]{8}$'::text))
 training_sets|ck_lease_state_invariant|CHECK (((((status)::text = 'unsent'::text) AND (lease_id IS NULL) AND (lease_expires_at IS NULL) AND (reserved_at IS NULL)) OR (((status)::text = ANY ((ARRAY['reserved'::character varying, 'sent'::character varying])::text[])) AND (lease_id IS NOT NULL) AND (lease_expires_at IS NOT NULL) AND (reserved_at IS NOT NULL))))
 training_sets|ck_status_enum|CHECK (((status)::text = ANY ((ARRAY['unsent'::character varying, 'reserved'::character varying, 'sent'::character varying])::text[])))
@@ -246,8 +295,10 @@ users|ck_users_email_normalized|CHECK (((email IS NULL) OR ((email = lower(btrim
 users|ck_users_email_password_pair|CHECK (((email IS NULL) = (password_hash IS NULL)))
 users|ck_users_password_hash_nonempty|CHECK (((password_hash IS NULL) OR (length(password_hash) > 0)))
 users|ck_users_status|CHECK (((status)::text = ANY ((ARRAY['active'::character varying, 'disabled'::character varying])::text[])))
+users|ck_users_sync_archives_total_ge_live|CHECK ((sync_total_review_archives >= sync_live_review_archives))
 users|ck_users_sync_epochs_total_ge_live|CHECK ((sync_total_epochs >= sync_live_epochs))
 users|ck_users_sync_settled_nonneg|CHECK (((sync_payload_bytes >= 0) AND (sync_live_epochs >= 0) AND (sync_total_epochs >= 0) AND (sync_live_records >= 0) AND (sync_deleted_records >= 0) AND (sync_live_trade_ops >= 0) AND (sync_deleted_trade_ops >= 0) AND (settled_seq_watermark >= 0)))
+users|ck_users_sync_state_nonneg|CHECK (((sync_live_review_archives >= 0) AND (sync_total_review_archives >= 0) AND (state_seq_watermark >= 0)))
 users|ck_users_user_id|CHECK ((user_id ~ '^usr_[0-9a-f]{32}$'::text))
 users|users_pkey|PRIMARY KEY (user_id)
 --defaults--
@@ -262,12 +313,21 @@ refresh_tokens.auth_time=now()
 refresh_tokens.created_at=now()
 stock_coverage.dropped_1m_dates='[]'::jsonb
 sync_deleted_identities.deleted_at=now()
+sync_pending_states.payload_bytes=0
+sync_pending_states.updated_at=now()
+sync_pending_states.version=1
+sync_review_archives.created_at=now()
+sync_review_archives.payload_bytes=0
+sync_review_archives.updated_at=now()
+sync_review_archives.version=1
 sync_trade_operations.created_at=now()
 sync_training_epochs.created_at=now()
 sync_training_epochs.epoch_version=1
 sync_training_epochs.revision=1
 sync_training_epochs.updated_at=now()
 sync_training_records.created_at=now()
+sync_user_settings.updated_at=now()
+sync_user_settings.version=1
 training_sets.created_at=now()
 training_sets.id=nextval('training_sets_id_seq'::regclass)
 training_sets.status='unsent'::character varying
@@ -277,18 +337,22 @@ user_identities.updated_at=now()
 user_training_sets.updated_at=now()
 users.created_at=now()
 users.settled_seq_watermark=0
+users.state_seq_watermark=0
 users.status='active'::character varying
 users.sync_deleted_records=0
 users.sync_deleted_trade_ops=0
 users.sync_live_epochs=0
 users.sync_live_records=0
+users.sync_live_review_archives=0
 users.sync_live_trade_ops=0
 users.sync_payload_bytes=0
 users.sync_total_epochs=0
+users.sync_total_review_archives=0
 users.updated_at=now()
 --sequences--
 klines_id_seq:bigint:1:1:9223372036854775807:1:false:1:p
 sync_settled_seq:bigint:1:1:9223372036854775807:1:false:1:p
+sync_state_seq:bigint:1:1:9223372036854775807:1:false:1:p
 training_sets_id_seq:integer:1:1:2147483647:1:false:1:p
 user_identities_id_seq:bigint:1:1:9223372036854775807:1:false:1:p
 --indexes--
@@ -300,11 +364,15 @@ CREATE INDEX idx_refresh_tokens_expires_at ON public.refresh_tokens USING btree 
 CREATE INDEX idx_refresh_tokens_family_id ON public.refresh_tokens USING btree (family_id)
 CREATE INDEX idx_refresh_tokens_user_id ON public.refresh_tokens USING btree (user_id)
 CREATE INDEX idx_sync_deleted_identities_pull_seq ON public.sync_deleted_identities USING btree (user_id, deleted_seq, entity_type, entity_id) WHERE (cascade_parent_epoch_id IS NULL)
+CREATE INDEX idx_sync_pending_states_user_seq ON public.sync_pending_states USING btree (user_id, state_seq, slot)
+CREATE INDEX idx_sync_review_archives_live ON public.sync_review_archives USING btree (user_id, archive_id) WHERE (deleted_at IS NULL)
+CREATE INDEX idx_sync_review_archives_user_seq ON public.sync_review_archives USING btree (user_id, state_seq, archive_id)
 CREATE INDEX idx_sync_trade_operations_user_seq ON public.sync_trade_operations USING btree (user_id, sync_seq, record_id, op_index)
 CREATE INDEX idx_sync_training_epochs_user_number ON public.sync_training_epochs USING btree (user_id, epoch_number DESC)
 CREATE INDEX idx_sync_training_epochs_user_seq ON public.sync_training_epochs USING btree (user_id, sync_seq, epoch_id) WHERE (deleted_at IS NULL)
 CREATE INDEX idx_sync_training_records_epoch_lookup ON public.sync_training_records USING btree (user_id, epoch_id, epoch_revision)
 CREATE INDEX idx_sync_training_records_user_seq ON public.sync_training_records USING btree (user_id, sync_seq, record_id)
+CREATE INDEX idx_sync_user_settings_seq ON public.sync_user_settings USING btree (user_id, state_seq)
 CREATE INDEX idx_training_sets_lease_expire ON public.training_sets USING btree (lease_expires_at) WHERE ((status)::text = 'reserved'::text)
 CREATE INDEX idx_training_sets_lease ON public.training_sets USING btree (lease_id) WHERE (lease_id IS NOT NULL)
 CREATE INDEX idx_user_identities_user_id ON public.user_identities USING btree (user_id)
@@ -319,9 +387,12 @@ CREATE UNIQUE INDEX refresh_tokens_pkey ON public.refresh_tokens USING btree (to
 CREATE UNIQUE INDEX stock_coverage_pkey ON public.stock_coverage USING btree (stock_code)
 CREATE UNIQUE INDEX stocks_pkey ON public.stocks USING btree (code)
 CREATE UNIQUE INDEX sync_deleted_identities_pkey ON public.sync_deleted_identities USING btree (user_id, entity_type, entity_id)
+CREATE UNIQUE INDEX sync_pending_states_pkey ON public.sync_pending_states USING btree (user_id, slot)
+CREATE UNIQUE INDEX sync_review_archives_pkey ON public.sync_review_archives USING btree (user_id, archive_id)
 CREATE UNIQUE INDEX sync_trade_operations_pkey ON public.sync_trade_operations USING btree (user_id, op_id)
 CREATE UNIQUE INDEX sync_training_epochs_pkey ON public.sync_training_epochs USING btree (user_id, epoch_id)
 CREATE UNIQUE INDEX sync_training_records_pkey ON public.sync_training_records USING btree (user_id, record_id)
+CREATE UNIQUE INDEX sync_user_settings_pkey ON public.sync_user_settings USING btree (user_id)
 CREATE UNIQUE INDEX training_sets_pkey ON public.training_sets USING btree (id)
 CREATE UNIQUE INDEX uq_stock_start ON public.training_sets USING btree (stock_code, start_datetime)
 CREATE UNIQUE INDEX uq_sync_trade_ops_record_index ON public.sync_trade_operations USING btree (user_id, record_id, op_index)
