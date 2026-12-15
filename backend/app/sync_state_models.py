@@ -297,6 +297,12 @@ class _PendingBasePayload(SyncSettledBaseModel):
 
     @model_validator(mode="after")
     def _validate_shared_pending(self) -> _PendingBasePayload:
+        if self.trainingSetFilename != self.trainingSetFilename.strip():
+            raise SyncError(
+                422,
+                "validation_error",
+                "trainingSetFilename must not have leading or trailing whitespace",
+            )
         self.trainingSetFilename = validate_training_set_filename(self.trainingSetFilename)
         self.lossyRaw = validate_lossy_drawing_array_raw(self.lossyRaw)
         if self.periodPaneStateRaw is not None:

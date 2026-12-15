@@ -413,3 +413,18 @@ class TestSwiftDtoShapesAndByteDeterminism:
                         ).encode("utf-8")
                     )
                 assert exc_enum.value.status_code == 422
+
+
+def test_pending_rejects_untrimmed_training_set_filename() -> None:
+    fx = _load_fixture()
+    for slot, payload_key in (
+        ("pending_training", "validPendingTrainingPayload"),
+        ("pending_replay", "validPendingReplayPayload"),
+    ):
+        for bad_name in (" train.zip", "train.zip ", "\ttrain.zip", " .zip"):
+            payload = {**fx[payload_key], "trainingSetFilename": bad_name}
+            raw = json.dumps({"expectedVersion": 0, "payload": payload}).encode("utf-8")
+            with pytest.raises(SyncError) as exc_info:
+                parse_pending_put_request(slot, raw)
+            assert exc_info.value.status_code == 422
+            assert exc_info.value.code == "validation_error"

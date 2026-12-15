@@ -115,6 +115,7 @@ def _check_quotas(
         or projected.sync_deleted_trade_ops < 0
     ):
         raise SyncError(500, "internal_error", "negative sync counter projection")
+    _assert_b_counter_invariants(projected)
 
     if delta_bytes > 0 and projected.sync_payload_bytes > settings.sync_max_payload_bytes:
         raise SyncError(409, "sync_quota_exceeded", "sync payload byte quota exceeded")
@@ -141,22 +142,24 @@ def _check_quotas(
     return projected
 
 
+def _assert_b_counter_invariants(projected: SyncUserCounters) -> None:
+    if (
+        projected.sync_payload_bytes < 0
+        or projected.sync_live_review_archives < 0
+        or projected.sync_total_review_archives < projected.sync_live_review_archives
+        or projected.settled_seq_watermark < 0
+        or projected.state_seq_watermark < 0
+    ):
+        raise SyncError(500, "internal_error", "negative sync state counter projection")
+
+
 def _check_b_quota_bounds(
     projected: SyncUserCounters,
     settings: AppSettings,
     deltas: tuple[int, int, int],
 ) -> None:
     delta_bytes, delta_live, delta_total = deltas
-    non_negative = (
-        projected.sync_payload_bytes,
-        projected.sync_live_review_archives,
-        projected.settled_seq_watermark,
-        projected.state_seq_watermark,
-    )
-    if any(v < 0 for v in non_negative) or (
-        projected.sync_total_review_archives < projected.sync_live_review_archives
-    ):
-        raise SyncError(500, "internal_error", "negative sync state counter projection")
+    _assert_b_counter_invariants(projected)
     checks = (
         (
             delta_bytes,

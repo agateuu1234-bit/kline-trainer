@@ -294,6 +294,51 @@ def test_pg_state_01_fresh_vs_migrated_parity_and_lossy_roundtrip_524288_boundar
                         assert dict(after_413_row) == dict(before_413_row)
                         assert dict(after_413_user) == dict(before_413_user)
                         assert dict(after_413_seq) == dict(before_413_seq)
+
+                        # 6) Untrimmed pending trainingSetFilename -> 422 before PG write/sequence alloc
+                        before_ws_pending = await role_pool.fetch(
+                            "SELECT slot, version, payload FROM public.sync_pending_states WHERE user_id = $1",
+                            uid,
+                        )
+                        before_ws_user = await role_pool.fetchrow(
+                            "SELECT sync_payload_bytes, sync_live_review_archives, "
+                            "sync_total_review_archives, state_seq_watermark "
+                            "FROM public.users WHERE user_id = $1",
+                            uid,
+                        )
+                        before_ws_seq = await role_pool.fetchrow(
+                            "SELECT last_value, is_called FROM public.sync_state_seq"
+                        )
+                        for slot_name, bad_name, fx_key in (
+                            ("pending_training", " train.zip", "validPendingTrainingPayload"),
+                            ("pending_replay", "train.zip ", "validPendingReplayPayload"),
+                        ):
+                            bad_payload = {**fx[fx_key], "trainingSetFilename": bad_name}
+                            if slot_name == "pending_replay":
+                                bad_payload["recordClientId"] = r1
+                            resp_ws = await client.put(
+                                f"/sync/state/pending/{slot_name}",
+                                headers=hdrs,
+                                json={"expectedVersion": 0, "payload": bad_payload},
+                            )
+                            assert resp_ws.status_code == 422
+                            assert resp_ws.json()["error"] == "validation_error"
+                        after_ws_pending = await role_pool.fetch(
+                            "SELECT slot, version, payload FROM public.sync_pending_states WHERE user_id = $1",
+                            uid,
+                        )
+                        after_ws_user = await role_pool.fetchrow(
+                            "SELECT sync_payload_bytes, sync_live_review_archives, "
+                            "sync_total_review_archives, state_seq_watermark "
+                            "FROM public.users WHERE user_id = $1",
+                            uid,
+                        )
+                        after_ws_seq = await role_pool.fetchrow(
+                            "SELECT last_value, is_called FROM public.sync_state_seq"
+                        )
+                        assert after_ws_pending == before_ws_pending
+                        assert dict(after_ws_user) == dict(before_ws_user)
+                        assert dict(after_ws_seq) == dict(before_ws_seq)
                 finally:
                     main.app.dependency_overrides.clear()
                     main.app.dependency_overrides.update(orig_overrides)
