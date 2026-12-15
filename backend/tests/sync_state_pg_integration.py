@@ -173,7 +173,28 @@ def test_pg_state_01_fresh_vs_migrated_parity_and_lossy_roundtrip_524288_boundar
                         assert s_put.json()["version"] == 1
                         s_pull = await client.get("/sync/state?since_state_seq=0&limit=10", headers=hdrs)
                         assert s_pull.status_code == 200
-                        cfg_pulled = json.loads(s_pull.json()["settings"]["payload"]["chartIndicatorConfigRaw"])
+                        pulled_settings_payload = s_pull.json()["settings"]["payload"]
+                        assert pulled_settings_payload == s_put.json()["payload"]
+                        expected_settings = fx["validSettingsPayload"]
+                        for scalar_key in (
+                            "commissionRate",
+                            "minCommissionEnabled",
+                            "displayMode",
+                            "initialCapital",
+                            "candleGlyphStyle",
+                            "subChartBarStyle",
+                            "chartSkin",
+                            "copySanitizationMode",
+                        ):
+                            assert pulled_settings_payload[scalar_key] == expected_settings[scalar_key]
+                        for raw_key in (
+                            "drawingGlobalDefaultsRaw",
+                            "chartIndicatorConfigRaw",
+                            "periodPaneConfigRaw",
+                            "unknownFieldsRaw",
+                        ):
+                            assert json.loads(pulled_settings_payload[raw_key]) == json.loads(expected_settings[raw_key])
+                        cfg_pulled = json.loads(pulled_settings_payload["chartIndicatorConfigRaw"])
                         assert len(cfg_pulled["main"]["maLines"]) == 6
                         assert len(cfg_pulled["subChartParams"]) == 22
 
@@ -229,7 +250,7 @@ def test_pg_state_01_fresh_vs_migrated_parity_and_lossy_roundtrip_524288_boundar
                         assert conflict_bytes == 524_288
 
                         before_413_row = await role_pool.fetchrow(
-                            "SELECT version, state_seq, payload_bytes FROM public.sync_review_archives WHERE user_id = $1 AND archive_id = $2",
+                            "SELECT * FROM public.sync_review_archives WHERE user_id = $1 AND archive_id = $2",
                             uid,
                             r1,
                         )
@@ -252,7 +273,7 @@ def test_pg_state_01_fresh_vs_migrated_parity_and_lossy_roundtrip_524288_boundar
                         assert resp_413.json()["error"] == "payload_too_large"
 
                         after_413_row = await role_pool.fetchrow(
-                            "SELECT version, state_seq, payload_bytes FROM public.sync_review_archives WHERE user_id = $1 AND archive_id = $2",
+                            "SELECT * FROM public.sync_review_archives WHERE user_id = $1 AND archive_id = $2",
                             uid,
                             r1,
                         )

@@ -540,6 +540,27 @@ def test_http_unhashable_chart_and_pane_enum_values_return_422_and_full_swift_fi
     assert ok_put.status_code == 200
     pulled = client.get("/sync/state", headers=headers)
     assert pulled.status_code == 200
-    cfg_back = json.loads(pulled.json()["settings"]["payload"]["chartIndicatorConfigRaw"])
+    pulled_payload = pulled.json()["settings"]["payload"]
+    assert pulled_payload == ok_put.json()["payload"]
+    expected_settings = fx["validSettingsPayload"]
+    for scalar_key in (
+        "commissionRate",
+        "minCommissionEnabled",
+        "displayMode",
+        "initialCapital",
+        "candleGlyphStyle",
+        "subChartBarStyle",
+        "chartSkin",
+        "copySanitizationMode",
+    ):
+        assert pulled_payload[scalar_key] == expected_settings[scalar_key]
+    for raw_key in (
+        "drawingGlobalDefaultsRaw",
+        "chartIndicatorConfigRaw",
+        "periodPaneConfigRaw",
+        "unknownFieldsRaw",
+    ):
+        assert json.loads(pulled_payload[raw_key]) == json.loads(expected_settings[raw_key])
+    cfg_back = json.loads(pulled_payload["chartIndicatorConfigRaw"])
     assert len(cfg_back["main"]["maLines"]) == 6
     assert len(cfg_back["subChartParams"]) == 22
