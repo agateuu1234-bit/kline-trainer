@@ -353,13 +353,34 @@ def _install_fake_asyncpg(
                 if "IS NOT NULL" in q:
                     return schema_ready
                 return "public.user_training_sets" if schema_ready else None
+            if "COUNT(" in q.upper():
+                return 100
             return lock_result          # pg_try_advisory_lock 结果
+
+        async def fetch(self, q, *a):
+            return []
+
         async def execute(self, q, *a):
+            if "DELETE" in q.upper():
+                return "DELETE 0"
             return "ok"                 # pg_advisory_unlock
 
-    class _FakePool:
-        async def acquire(self):
+    class _FakeAcquire:
+        async def _get(self):
             return _FakeConn()
+
+        def __await__(self):
+            return self._get().__await__()
+
+        async def __aenter__(self):
+            return _FakeConn()
+
+        async def __aexit__(self, *a):
+            return False
+
+    class _FakePool:
+        def acquire(self):
+            return _FakeAcquire()
         async def release(self, conn):
             return None
         async def close(self):

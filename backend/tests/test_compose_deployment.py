@@ -39,6 +39,7 @@ def _build_type_services(path: Path = COMPOSE_PATH) -> dict:
 
 _COMPOSE_SCRUB_PREFIXES = (
     "AUTH_",
+    "APPLE_",
     "LEGACY_",
     "ALLOW_LEGACY_",
     "POSTGRES_",
@@ -340,6 +341,63 @@ def test_local_compose_db_no_env_file_and_api_forwards_wp_b1_auth_vars(tmp_path:
     assert p_ovr.returncode == 0, p_ovr.stderr
     rendered_ovr = yaml.safe_load(p_ovr.stdout)["services"]["api"]["environment"]
     assert rendered_ovr["AUTH_DELETE_REAUTH_MAX_AGE_SECONDS"] == "45"
+
+
+def test_local_compose_apple_vars_default_safe_and_never_forward_secrets(tmp_path: Path):
+    """本地 Compose：db 与 api 均不透传 Apple 私钥/加密密钥环，且 api 固定 APPLE_AUTH_ENABLED=false。"""
+    services = _services()
+    db_env_raw = services["db"].get("environment") or {}
+    assert not any(k.startswith("APPLE_") or k.startswith("AUTH_") for k in db_env_raw)
+
+    api_env_raw = services["api"]["environment"]
+    assert api_env_raw.get("APPLE_AUTH_ENABLED") == "false"
+    for forbidden_secret in (
+        "APPLE_PRIVATE_KEY_PEM",
+        "APPLE_TOKEN_ENCRYPTION_KEYS",
+        "APPLE_TOKEN_ENCRYPTION_ACTIVE_KEY_ID",
+        "APPLE_TEAM_ID",
+        "APPLE_KEY_ID",
+        "APPLE_STATIC_JWKS_JSON",
+    ):
+        assert forbidden_secret not in api_env_raw, f"local api must not auto-forward {forbidden_secret}"
+
+    cli, run_env = _compose_cli(tmp_path)
+    compose_copy = tmp_path / "docker-compose.yml"
+    compose_copy.write_text(COMPOSE_PATH.read_text(encoding="utf-8"), encoding="utf-8")
+    ts_dir = tmp_path / "training-sets"
+    ts_dir.mkdir()
+
+    env_file = _write_env_file(
+        tmp_path / "apple_hostile.env",
+        {
+            "POSTGRES_USER": "kline",
+            "POSTGRES_PASSWORD": "strong_pg_password_123",
+            "POSTGRES_DB": "kline_trainer",
+            "DATABASE_URL": "postgresql://kline:strong_pg_password_123@db:5432/kline_trainer",
+            "TRAINING_SETS_HOST_DIR": str(ts_dir),
+            "APPLE_AUTH_ENABLED": "true",
+            "APPLE_PRIVATE_KEY_PEM": "prod-private-key-must-never-enter-local-api",
+            "APPLE_TOKEN_ENCRYPTION_KEYS": "k1:prod-encryption-key-must-not-enter-local-api",
+            "APPLE_TOKEN_ENCRYPTION_ACTIVE_KEY_ID": "k1",
+        },
+    )
+    proc = subprocess.run(
+        [*cli, "--env-file", str(env_file), "-f", str(compose_copy), "config"],
+        capture_output=True,
+        text=True,
+        env=run_env,
+    )
+    assert proc.returncode == 0, proc.stderr
+    rendered_api_env = yaml.safe_load(proc.stdout)["services"]["api"]["environment"]
+    assert str(rendered_api_env["APPLE_AUTH_ENABLED"]).lower() == "false"
+    assert rendered_api_env["APPLE_ALLOWED_ORIGIN"] == "https://appleid.apple.com"
+    assert rendered_api_env["APPLE_JWKS_URL"] == "https://appleid.apple.com/auth/keys"
+    for forbidden_secret in (
+        "APPLE_PRIVATE_KEY_PEM",
+        "APPLE_TOKEN_ENCRYPTION_KEYS",
+        "APPLE_TOKEN_ENCRYPTION_ACTIVE_KEY_ID",
+    ):
+        assert forbidden_secret not in rendered_api_env
 
 
 # ── 生产 docker-compose.prod.yml & Caddyfile 守卫 ─────────────────────────

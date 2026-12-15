@@ -9,11 +9,14 @@ from uuid import uuid4
 import pytest
 
 from app.auth_repo import (
+    AppleIdentityConflictError,
+    AppleOutboxHandoffCommittedError,
     AsyncpgAuthRepository,
     EmailAlreadyExistsError,
     InMemoryAuthRepository,
     InvalidRefreshTokenError,
     UserNotFoundError,
+    hash_apple_nonce,
     hash_refresh_token,
     normalize_email,
 )
@@ -371,3 +374,364 @@ def test_asyncpg_auth_repo_lock_order_and_reuse_commit_contracts() -> None:
     i_del_uts = next(i for i, s in enumerate(del_sqls) if "DELETE FROM public.user_training_sets WHERE user_id = $1" in s)
     i_del_u = next(i for i, s in enumerate(del_sqls) if "DELETE FROM public.users WHERE user_id = $1 RETURNING user_id" in s)
     assert i_u_lock < i_adv < i_del_uts < i_del_u
+
+
+# ── WP-B2 Apple auth, challenges, identities, and outbox repo tests ───────────
+
+
+def test_apple_challenges_single_use_purpose_and_prune_in_memory() -> None:
+    async def scenario() -> None:
+        repo = InMemoryAuthRepository()
+        raw_login = await repo.create_apple_challenge(
+            purpose="login",
+            user_id=None,
+            expires_at=NOW + timedelta(seconds=300),
+            now=NOW,
+        )
+        assert hash_apple_nonce(raw_login) != raw_login
+        # Link consume rejects login nonce
+        assert (
+            await repo.consume_apple_challenge(
+                raw_login,
+                purpose="link",
+                user_id="usr_" + "a" * 32,
+                now=NOW + timedelta(seconds=10),
+            )
+            is False
+        )
+        # First login consume succeeds; replay fails
+        assert (
+            await repo.consume_apple_challenge(
+                raw_login,
+                purpose="login",
+                user_id=None,
+                now=NOW + timedelta(seconds=10),
+            )
+            is True
+        )
+        assert (
+            await repo.consume_apple_challenge(
+                raw_login,
+                purpose="login",
+                user_id=None,
+                now=NOW + timedelta(seconds=11),
+            )
+            is False
+        )
+
+        uid_a = "usr_" + "1" * 32
+        uid_b = "usr_" + "2" * 32
+        raw_link = await repo.create_apple_challenge(
+            purpose="link",
+            user_id=uid_a,
+            expires_at=NOW + timedelta(seconds=300),
+            now=NOW,
+        )
+        # Wrong user or login purpose rejected
+        assert await repo.consume_apple_challenge(raw_link, purpose="login", user_id=None, now=NOW) is False
+        assert await repo.consume_apple_challenge(raw_link, purpose="link", user_id=uid_b, now=NOW) is False
+        # Expired challenge rejected
+        assert (
+            await repo.consume_apple_challenge(
+                raw_link,
+                purpose="link",
+                user_id=uid_a,
+                now=NOW + timedelta(seconds=301),
+            )
+            is False
+        )
+        pruned = await repo.prune_expired_apple_challenges(
+            now=NOW + timedelta(seconds=5000),
+            older_than_seconds=3600,
+        )
+        assert pruned == 2
+
+    asyncio.run(scenario())
+
+
+def test_apple_empty_refresh_token_rejected_and_returning_user_allowed() -> None:
+    async def scenario() -> None:
+        repo = InMemoryAuthRepository(lease_repo=InMemoryLeaseRepository())
+
+        for bad_tok in (None, "", "   "):
+            with pytest.raises(ValueError, match="encrypted_refresh_token"):
+                await repo.authenticate_or_create_apple_user(
+                    provider_subject="apple.sub.empty",
+                    apple_client_id="com.kline.ios",
+                    email=None,
+                    display_name=None,
+                    known_user_id=None,
+                    candidate_new_user_id="usr_" + "e" * 32,
+                    encrypted_refresh_token=bad_tok,
+                    now=NOW,
+                    refresh_ttl_seconds=3600,
+                )
+        assert await repo.get_user_by_apple_subject("apple.sub.empty") is None
+
+        created = await repo.authenticate_or_create_apple_user(
+            provider_subject="apple.sub.empty",
+            apple_client_id="com.kline.ios",
+            email=None,
+            display_name="AppleOnly",
+            known_user_id=None,
+            candidate_new_user_id="usr_" + "e" * 32,
+            encrypted_refresh_token="v1:k1:AAAAAAAAAAAAAAAA:ct_ok",
+            now=NOW,
+            refresh_ttl_seconds=3600,
+        )
+        assert created.created_new_user is True
+
+        # Returning Apple user without a new authorization_code/token is allowed
+        returning = await repo.authenticate_or_create_apple_user(
+            provider_subject="apple.sub.empty",
+            apple_client_id="com.kline.ios",
+            email=None,
+            display_name=None,
+            known_user_id=None,
+            candidate_new_user_id=None,
+            encrypted_refresh_token=None,
+            now=NOW + timedelta(minutes=1),
+            refresh_ttl_seconds=3600,
+        )
+        assert returning.created_new_user is False
+        assert returning.user.user_id == created.user.user_id
+
+        # Blank supplied ciphertext is rejected on both known returning login and signup-race merge
+        for bad_sup in ("", "   "):
+            with pytest.raises(ValueError, match="encrypted_refresh_token"):
+                await repo.authenticate_or_create_apple_user(
+                    provider_subject="apple.sub.empty",
+                    apple_client_id="com.kline.ios",
+                    email=None,
+                    display_name=None,
+                    known_user_id=created.user.user_id,
+                    candidate_new_user_id=None,
+                    encrypted_refresh_token=bad_sup,
+                    now=NOW + timedelta(minutes=2),
+                    refresh_ttl_seconds=3600,
+                )
+        with pytest.raises(ValueError, match="encrypted_refresh_token"):
+            await repo.authenticate_or_create_apple_user(
+                provider_subject="apple.sub.empty",
+                apple_client_id="com.kline.ios",
+                email=None,
+                display_name=None,
+                known_user_id=None,
+                candidate_new_user_id=None,
+                encrypted_refresh_token="v1:k1:AAAAAAAAAAAAAAAA:ct_pre",
+                now=NOW + timedelta(minutes=3),
+                refresh_ttl_seconds=3600,
+                reencrypt_for_user=lambda _uid: "   ",
+            )
+        assert (
+            repo._identities_by_user[created.user.user_id].revocation_credentials["com.kline.ios"]
+            == "v1:k1:AAAAAAAAAAAAAAAA:ct_ok"
+        )
+
+        email_user, _t, _f, _e = await repo.create_user_with_refresh_session(
+            email="linkempty@example.com",
+            password_hash="scrypt$n=16384$r=8$p=1$aa$bb",
+            display_name="Owner",
+            now=NOW,
+            refresh_ttl_seconds=3600,
+        )
+        for bad_link_tok in ("", "   "):
+            with pytest.raises(ValueError, match="encrypted_refresh_token"):
+                await repo.link_apple_identity(
+                    user_id=email_user.user_id,
+                    provider_subject="apple.link.empty",
+                    apple_client_id="com.kline.ios",
+                    email=None,
+                    encrypted_refresh_token=bad_link_tok,
+                    now=NOW,
+                )
+        fetched = await repo.get_user_by_id(email_user.user_id)
+        assert fetched is not None and fetched.linked_providers == ()
+
+    asyncio.run(scenario())
+
+
+def test_apple_signup_login_multi_aud_merge_link_and_deletion_outbox_in_memory() -> None:
+    async def scenario() -> None:
+        lease_repo = InMemoryLeaseRepository()
+        repo = InMemoryAuthRepository(lease_repo=lease_repo)
+
+        # Passwordless Apple signup
+        res1 = await repo.authenticate_or_create_apple_user(
+            provider_subject="apple.sub.1",
+            apple_client_id="com.kline.ios",
+            email="relay@privaterelay.appleid.com",
+            display_name="AppleUser",
+            known_user_id=None,
+            candidate_new_user_id="usr_" + "a" * 32,
+            encrypted_refresh_token="v1:k1:AAAAAAAAAAAAAAAA:ct_ios",
+            now=NOW,
+            refresh_ttl_seconds=3600,
+            device_info="iPhone",
+        )
+        assert res1.created_new_user is True
+        assert res1.user.email == "relay@privaterelay.appleid.com"
+        assert res1.user.password_hash is None
+        assert res1.user.linked_providers == ("apple",)
+
+        # Passwordless user lookup preserves linked_providers
+        fetched = await repo.get_user_by_apple_subject("apple.sub.1")
+        assert fetched is not None
+        assert fetched.user_id == res1.user.user_id
+        assert fetched.linked_providers == ("apple",)
+
+        # Multi-audience login merges new aud key without wiping com.kline.ios
+        res2 = await repo.authenticate_or_create_apple_user(
+            provider_subject="apple.sub.1",
+            apple_client_id="com.kline.web",
+            email=None,
+            display_name=None,
+            known_user_id=res1.user.user_id,
+            candidate_new_user_id=None,
+            encrypted_refresh_token="v1:k1:AAAAAAAAAAAAAAAA:ct_web",
+            now=NOW + timedelta(minutes=1),
+            refresh_ttl_seconds=3600,
+        )
+        assert res2.created_new_user is False
+        assert res2.user.user_id == res1.user.user_id
+
+        # Delete account enqueues 2 outbox items (one per client_id)
+        outbox_ids = await repo.delete_user_account_and_enqueue_apple_revocations(
+            res1.user.user_id, now=NOW + timedelta(minutes=2)
+        )
+        assert len(outbox_ids) == 2
+        statuses = await repo.get_apple_revocation_outbox_statuses(outbox_ids)
+        assert all(row.status == "pending_retry" for row in statuses.values())
+
+        # Claim by IDs + fencing
+        claimed = await repo.claim_apple_revocation_outbox_by_ids(
+            outbox_ids,
+            lease_seconds=60,
+            max_attempts=8,
+            now=NOW + timedelta(minutes=2),
+        )
+        assert len(claimed) == 2
+        assert all(item.attempt_count == 1 and item.lease_token is not None for item in claimed)
+
+        # Stale lease token rejected cleanly
+        assert (
+            await repo.complete_apple_revocation_attempt(
+                claimed[0].id,
+                lease_token=uuid4(),
+                new_status="succeeded",
+                http_status=200,
+                error_code=None,
+                next_retry_at=None,
+                now=NOW + timedelta(minutes=3),
+            )
+            is False
+        )
+        # Valid lease token marks succeeded and scrubs token_ciphertext
+        assert (
+            await repo.complete_apple_revocation_attempt(
+                claimed[0].id,
+                lease_token=claimed[0].lease_token,
+                new_status="succeeded",
+                http_status=204,
+                error_code=None,
+                next_retry_at=None,
+                now=NOW + timedelta(minutes=3),
+            )
+            is True
+        )
+        after_first = await repo.get_apple_revocation_outbox_statuses([claimed[0].id])
+        assert after_first[claimed[0].id].status == "succeeded"
+        assert after_first[claimed[0].id].token_ciphertext is None
+
+        # Existing email user linking + same-sub merge + different-sub conflict + cross-user conflict
+        email_user, _t, _f, _e = await repo.create_user_with_refresh_session(
+            email="owner@example.com",
+            password_hash="scrypt$n=16384$r=8$p=1$aa$bb",
+            display_name="Owner",
+            now=NOW,
+            refresh_ttl_seconds=3600,
+        )
+        assert email_user.linked_providers == ()
+        linked = await repo.link_apple_identity(
+            user_id=email_user.user_id,
+            provider_subject="apple.linked.sub",
+            apple_client_id="com.kline.ios",
+            email=None,
+            encrypted_refresh_token="v1:k1:AAAAAAAAAAAAAAAA:ct_link_1",
+            now=NOW,
+        )
+        assert linked.linked_providers == ("apple",)
+        relinked = await repo.link_apple_identity(
+            user_id=email_user.user_id,
+            provider_subject="apple.linked.sub",
+            apple_client_id="com.kline.web",
+            email="other@privaterelay.appleid.com",
+            encrypted_refresh_token="v1:k1:AAAAAAAAAAAAAAAA:ct_link_2",
+            now=NOW,
+        )
+        assert relinked.linked_providers == ("apple",)
+
+        with pytest.raises(AppleIdentityConflictError):
+            await repo.link_apple_identity(
+                user_id=email_user.user_id,
+                provider_subject="apple.different.sub",
+                apple_client_id="com.kline.ios",
+                email=None,
+                encrypted_refresh_token="v1:k1:AAAAAAAAAAAAAAAA:ct_bad",
+                now=NOW,
+            )
+
+        other_user, _t2, _f2, _e2 = await repo.create_user_with_refresh_session(
+            email="other@example.com",
+            password_hash="scrypt$n=16384$r=8$p=1$aa$bb",
+            display_name="Other",
+            now=NOW,
+            refresh_ttl_seconds=3600,
+        )
+        with pytest.raises(AppleIdentityConflictError):
+            await repo.link_apple_identity(
+                user_id=other_user.user_id,
+                provider_subject="apple.linked.sub",
+                apple_client_id="com.kline.ios",
+                email=None,
+                encrypted_refresh_token="v1:k1:AAAAAAAAAAAAAAAA:ct_cross",
+                now=NOW,
+            )
+
+        # Deleted user after exchange commits outbox handoff before raising
+        with pytest.raises(AppleOutboxHandoffCommittedError) as exc_info:
+            await repo.link_apple_identity(
+                user_id="usr_" + "f" * 32,
+                provider_subject="apple.gone.sub",
+                apple_client_id="com.kline.ios",
+                email=None,
+                encrypted_refresh_token="v1:k1:AAAAAAAAAAAAAAAA:ct_handoff",
+                now=NOW,
+            )
+        assert await repo.count_unresolved_apple_revocation_outbox() >= 2
+        handoff_row = await repo.get_apple_revocation_outbox_statuses([exc_info.value.outbox_id])
+        assert handoff_row[exc_info.value.outbox_id].status == "pending_retry"
+
+        # Exhausted reap transitions pending_retry with attempt_count >= max_attempts to dead_letter
+        assert (
+            await repo.complete_apple_revocation_attempt(
+                claimed[1].id,
+                lease_token=claimed[1].lease_token,
+                new_status="pending_retry",
+                http_status=503,
+                error_code="upstream_503",
+                next_retry_at=NOW + timedelta(seconds=1),
+                now=NOW + timedelta(seconds=1),
+            )
+            is True
+        )
+        reaped = await repo.reap_abandoned_and_exhausted_apple_outbox(
+            now=NOW + timedelta(minutes=10),
+            max_attempts=1,
+        )
+        assert reaped == 1
+        reaped_row = await repo.get_apple_revocation_outbox_statuses([claimed[1].id])
+        assert reaped_row[claimed[1].id].status == "dead_letter"
+
+    asyncio.run(scenario())
+

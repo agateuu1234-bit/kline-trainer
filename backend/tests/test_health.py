@@ -80,7 +80,7 @@ def test_confirm_db_unavailable_maps_to_503_and_readyz_requires_3_tables(restore
         def acquire(self):
             return _DownAcq()
 
-    assert app.version == "1.6"
+    assert app.version == "1.8"
     routes.set_default_repo(AsyncpgLeaseRepository(pool=_DownPool()))
     from app import auth_routes
     settings = client.app.dependency_overrides.get(routes.get_settings)

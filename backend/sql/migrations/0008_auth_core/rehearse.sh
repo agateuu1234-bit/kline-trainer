@@ -40,28 +40,36 @@ REPO_ROOT="$(git -C "${SCRIPT_DIR}" rev-parse --show-toplevel)"
 
 FORWARD_SQL="${SCRIPT_DIR}/forward.sql"
 ROLLBACK_SQL="${SCRIPT_DIR}/rollback.sql"
-P6B_SQL="${REPO_ROOT}/docs/runbooks/2026-08-24-qmt-nas-p6b-schema-shape-check.sql"
-SCHEMA_SQL="${REPO_ROOT}/backend/sql/schema.sql"
-CATALOG_FIXTURE="${REPO_ROOT}/backend/tests/fixtures/business_catalog_fingerprint.txt"
 
 PRE_0008_SHA="9c6069c9"
+POST_0008_SHA="a145a51e"
 PG_IMAGE="postgres:15.12"
 CONTAINER_NAME="kline-rehearse-0008-${$}-$(date +%s)"
 PG_PASSWORD="rehearse_0008_${$}"
 
-for f in "${FORWARD_SQL}" "${ROLLBACK_SQL}" "${P6B_SQL}" "${SCHEMA_SQL}" "${CATALOG_FIXTURE}"; do
+for f in "${FORWARD_SQL}" "${ROLLBACK_SQL}"; do
   if [ ! -f "${f}" ]; then
     echo "[FAIL] 找不到文件：${f}"
     exit 1
   fi
 done
 
-if ! git -C "${REPO_ROOT}" cat-file -e "${PRE_0008_SHA}^{commit}" 2>/dev/null; then
-  echo "[FAIL] 仓库中找不到 pre-0008 提交 ${PRE_0008_SHA}"
-  exit 1
-fi
+for sha in "${PRE_0008_SHA}" "${POST_0008_SHA}"; do
+  if ! git -C "${REPO_ROOT}" cat-file -e "${sha}^{commit}" 2>/dev/null; then
+    echo "[FAIL] 仓库中找不到 0008 基线提交 ${sha}"
+    exit 1
+  fi
+done
 
 TMP_DIR="$(mktemp -d)"
+P6B_SQL="${TMP_DIR}/post_0008_p6b.sql"
+SCHEMA_SQL="${TMP_DIR}/post_0008_schema.sql"
+CATALOG_FIXTURE="${TMP_DIR}/post_0008_catalog_fingerprint.txt"
+POST_0008_QMT_PILOT_DB="${TMP_DIR}/qmt_pilot_db.py"
+git -C "${REPO_ROOT}" show "${POST_0008_SHA}:docs/runbooks/2026-08-24-qmt-nas-p6b-schema-shape-check.sql" > "${P6B_SQL}"
+git -C "${REPO_ROOT}" show "${POST_0008_SHA}:backend/sql/schema.sql" > "${SCHEMA_SQL}"
+git -C "${REPO_ROOT}" show "${POST_0008_SHA}:backend/tests/fixtures/business_catalog_fingerprint.txt" > "${CATALOG_FIXTURE}"
+git -C "${REPO_ROOT}" show "${POST_0008_SHA}:backend/qmt_pilot_db.py" > "${POST_0008_QMT_PILOT_DB}"
 
 cleanup() {
   local exit_code="${?}"
@@ -144,18 +152,18 @@ assert_file_rejects() {
 }
 
 load_catalog_fp_sql() {
-  python3 - "${REPO_ROOT}" <<'PYEOF'
-import sys, pathlib
-sys.path.insert(0, str(pathlib.Path(sys.argv[1]) / "backend"))
+  python3 - "${TMP_DIR}" <<'PYEOF'
+import sys
+sys.path.insert(0, sys.argv[1])
 from qmt_pilot_db import _BUSINESS_CATALOG_FINGERPRINT_SQL
 sys.stdout.write(_BUSINESS_CATALOG_FINGERPRINT_SQL)
 PYEOF
 }
 
 load_canonical_catalog_sha() {
-  python3 - "${REPO_ROOT}" <<'PYEOF'
-import sys, pathlib
-sys.path.insert(0, str(pathlib.Path(sys.argv[1]) / "backend"))
+  python3 - "${TMP_DIR}" <<'PYEOF'
+import sys
+sys.path.insert(0, sys.argv[1])
 from qmt_pilot_db import CANONICAL_BUSINESS_CATALOG_SHA256
 print(CANONICAL_BUSINESS_CATALOG_SHA256)
 PYEOF
