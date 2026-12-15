@@ -189,8 +189,9 @@ V8-4: Weekly hole visible w1 with only gap sell marker (resolvedMarkers == []) d
 Block 1: 2x2 and 3x3 cells render cleanly and dynamically cap subcharts by live cell height
 Block 2: multi-grid red border exclusivity, cell tap binding & bottom controls smoke render
 Block 3: hosted TrainingView preserves manual single/dual under narrow Split View and restores multi-grid on widen
-Block 4: CrosshairSyncBridge broadcasts to all visible non-owner cells and clears cleanly
-Block 5: N-cell style & text input shields fail-closed, resolve precisely, clear on deactivate, and 2-pane hold locks pending
+Block 4: CrosshairSyncBridge broadcasts across visible cell coordinators and clears on exitCrosshair
+Block 5: N-cell style & text input shields fail-closed, block/allow taps via Coordinator, and invalidate on missing geometry
+Block 6: hosted TrainingView on iPhone normalizes restored .multiGrid across portrait/landscape and keeps legacy .single
 T12④ 触摸被取消之后候选**仍在**（⛔「取消」不等于「手指抬起」）
 T12⑤ 陈旧候选不泄漏：节点上按下后抬手不拖，再到远处按下 ⇒ 候选被**覆盖**
 G7 行为面：两点触摸 ⇒ 不产生候选（⛔ 只做源码守卫不够，判据写成 >= 1 源码上照样出现）

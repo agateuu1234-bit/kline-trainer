@@ -208,6 +208,7 @@ public enum SessionPeriodPlanner {
         allCandles: [Period: [KLineCandle]],
         savedPending: SessionPeriodPaneState?,
         isResume: Bool = false,
+        deviceFamily: AppDeviceFamily = .padOrDesktop,
         fallbackUpper: Period,
         fallbackLower: Period
     ) -> (state: SessionPeriodPaneState, upper: Period, lower: Period) {
@@ -228,6 +229,17 @@ public enum SessionPeriodPlanner {
             let available = availableOrder(from: saved.periodOrder, allCandles: allCandles)
             let upperValid = !(allCandles[fallbackUpper] ?? []).isEmpty ? fallbackUpper : (available.first ?? fallbackUpper)
             let lowerValid = !(allCandles[fallbackLower] ?? []).isEmpty ? fallbackLower : (available.last ?? fallbackLower)
+            if deviceFamily == .phone,
+               case .multiGrid(let savedTemplate) = saved.paneMode {
+                return normalizeRestoredMultiGridForPhone(
+                    saved: saved,
+                    savedTemplate: savedTemplate,
+                    available: available,
+                    fallbackConfig: normalizedConfig,
+                    fallbackUpper: upperValid,
+                    allCandles: allCandles
+                )
+            }
             return reconcileAfterOrderChange(
                 newOrder: available,
                 currentState: SessionPeriodPaneState(
@@ -248,6 +260,41 @@ public enum SessionPeriodPlanner {
             configAvailable: configAvailable,
             fallbackUpper: fallbackUpper,
             fallbackLower: fallbackLower,
+            allCandles: allCandles
+        )
+    }
+
+    private static func normalizeRestoredMultiGridForPhone(
+        saved: SessionPeriodPaneState,
+        savedTemplate: MultiGridTemplate,
+        available: [Period],
+        fallbackConfig: PeriodPaneConfig,
+        fallbackUpper: Period,
+        allCandles: [Period: [KLineCandle]]
+    ) -> (state: SessionPeriodPaneState, upper: Period, lower: Period) {
+        let activeSavedPeriod = resolvedSlotPeriods(
+            template: savedTemplate,
+            availableOrder: available,
+            windowStartIndex: saved.multiGridWindowStartIndex ?? 0,
+            fallbackPeriod: fallbackUpper
+        )[saved.activePanel] ?? fallbackUpper
+        let targetMode: PaneDisplayMode = (fallbackConfig.defaultPaneMode == .single || available.count < 2)
+            ? .single(.upper)
+            : .dual
+        let targetActive: PanelId = (targetMode == .dual) ? .lower : .upper
+        let normalizedState = SessionPeriodPaneState(
+            periodOrder: saved.periodOrder,
+            paneMode: targetMode,
+            activePanel: targetActive,
+            singlePaneReturnSide: targetActive,
+            multiGridConfig: saved.multiGridConfig,
+            multiGridWindowStartIndex: saved.multiGridWindowStartIndex
+        )
+        return reconcileAfterOrderChange(
+            newOrder: available,
+            currentState: normalizedState,
+            upper: activeSavedPeriod,
+            lower: activeSavedPeriod,
             allCandles: allCandles
         )
     }

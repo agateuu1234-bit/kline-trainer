@@ -65,6 +65,7 @@ public struct TrainingView: View {
     internal let onReplaySettlement: (TrainingRecord) -> Void
     internal let teardownHooks: TrainingTeardownHooks
     internal let isRootModalActive: Bool
+    internal let deviceFamily: AppDeviceFamily
 
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.colorScheme) private var colorScheme
@@ -142,12 +143,14 @@ public struct TrainingView: View {
                 onSessionEnded: @escaping (Int64?) -> Void,
                 onReplaySettlement: @escaping (TrainingRecord) -> Void,
                 teardownHooks: TrainingTeardownHooks? = nil,
-                isRootModalActive: Bool = false) {
+                isRootModalActive: Bool = false,
+                deviceFamily: AppDeviceFamily = AppOrientationController.currentDeviceFamily) {
         self.lifecycle = lifecycle
         self.onExit = onExit
         self.onSessionEnded = onSessionEnded
         self.onReplaySettlement = onReplaySettlement
         self.isRootModalActive = isRootModalActive
+        self.deviceFamily = deviceFamily
         self.teardownHooks = teardownHooks ?? TrainingTeardownHooks(
             beginTeardown: { UUID() },
             cancelTeardown: { _ in },
@@ -163,7 +166,7 @@ public struct TrainingView: View {
         TrainingLayoutConfiguration.resolve(
             containerSize: viewportSize,
             isRegularWidthAndHeight: horizontalSizeClass == .regular && verticalSizeClass == .regular,
-            deviceFamily: AppOrientationController.currentDeviceFamily
+            deviceFamily: deviceFamily
         )
     }
 
@@ -283,14 +286,32 @@ public struct TrainingView: View {
     }
 
     private func syncPadGridLayout(isExplicitTrigger: Bool) {
-        let deviceFamily = AppOrientationController.currentDeviceFamily
-        guard deviceFamily == .padOrDesktop else { return }
-        let containerSize = viewportSize
-        guard containerSize.width > 0, containerSize.height > 0 else { return }
         let isCompactH = horizontalSizeClass == .compact
         let settings = lifecycle.coordinator.settings.settings
         let effectiveOrder = engine.availableSessionPeriodOrder
         let fallbackPane = settings.periodPaneConfig.defaultPaneMode
+
+        if deviceFamily != .padOrDesktop {
+            guard engine.paneMode.isMultiGrid else { return }
+            let phoneContainer = (viewportSize.width > 0 && viewportSize.height > 0)
+                ? viewportSize
+                : CGSize(width: 390, height: 844)
+            let resolved = MultiGridLayoutResolver.resolve(
+                deviceFamily: deviceFamily,
+                containerSize: phoneContainer,
+                isCompactHorizontalSizeClass: isCompactH,
+                config: engine.sessionMultiGridConfig,
+                availableOrder: effectiveOrder,
+                fallbackPaneMode: fallbackPane,
+                anchorPeriod: currentPeriod(of: engine.activePanel),
+                preferredWindowStart: engine.multiGridWindowStartIndex
+            )
+            engine.applyPadGridLayout(resolved)
+            return
+        }
+
+        let containerSize = viewportSize
+        guard containerSize.width > 0, containerSize.height > 0 else { return }
 
         let syncKey = MultiGridLayoutResolver.makeSyncKey(
             deviceFamily: deviceFamily,
@@ -1338,7 +1359,7 @@ public struct TrainingView: View {
                                  }
                              },
                              periodSwipeController: periodSwipeController,
-                             deviceFamily: AppOrientationController.currentDeviceFamily,
+                             deviceFamily: deviceFamily,
                              dualPaneAxis: layoutConfig.dualPaneAxis,
                              isCompactLandscape: layoutConfig.isCompactLandscape,
                              singlePanePeriodBarHeight: layoutConfig.singlePanePeriodBarHeight,
@@ -1353,7 +1374,7 @@ public struct TrainingView: View {
                                  isLoupeActive: engine.drawingSession.isLoupeActive,
                                  paneMode: engine.paneMode,
                                  dualPaneAxis: layoutConfig.dualPaneAxis,
-                                 deviceFamily: AppOrientationController.currentDeviceFamily
+                                 deviceFamily: deviceFamily
                              ),
                              horizontalLeadingInset: chartHorizontalInsets.leading,
                              horizontalTrailingInset: chartHorizontalInsets.trailing,
@@ -1922,6 +1943,18 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
             .animation(usesPadPortraitSideLock ? .easeInOut(duration: 0.18) : nil, value: padPortraitStylePanelSide)
     }
 
+    @ViewBuilder
+    private var dualPanelsView: some View {
+        let dualLayout = dualPaneAxis == .horizontal
+            ? AnyLayout(HStackLayout(spacing: 0))
+            : AnyLayout(VStackLayout(spacing: 0))
+        dualLayout {
+            upperPanelWithFrameTracking
+            Divider()
+            lowerPanelWithFrameTracking
+        }
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             if case .single = engine.paneMode {
@@ -1930,14 +1963,7 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
             ZStack(alignment: .top) {
                 switch engine.paneMode {
                 case .dual:
-                    let dualLayout = dualPaneAxis == .horizontal
-                        ? AnyLayout(HStackLayout(spacing: 0))
-                        : AnyLayout(VStackLayout(spacing: 0))
-                    dualLayout {
-                        upperPanelWithFrameTracking
-                        Divider()
-                        lowerPanelWithFrameTracking
-                    }
+                    dualPanelsView
                 case .single(.upper):
                     upperPanelWithFrameTracking
                 case .single(.lower):
@@ -1945,7 +1971,11 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
                 case .single:
                     EmptyView()
                 case .multiGrid(let template):
-                    multiGridPanel?(template)
+                    if deviceFamily == .padOrDesktop {
+                        multiGridPanel?(template)
+                    } else {
+                        dualPanelsView
+                    }
                 }
                 conveyorOverlay
             }

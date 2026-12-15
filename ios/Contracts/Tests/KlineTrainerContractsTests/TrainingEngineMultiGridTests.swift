@@ -17,7 +17,7 @@ struct TrainingEngineMultiGridTests {
         let m1List = (0..<count).map { idx in
             KLineCandle(
                 period: .m1,
-                datetime: Int64(idx) * 60,
+                datetime: 1_700_000_000 + Int64(idx) * 60,
                 open: 100,
                 high: 102,
                 low: 98,
@@ -57,7 +57,7 @@ struct TrainingEngineMultiGridTests {
                 aggregated.append(
                     KLineCandle(
                         period: p,
-                        datetime: Int64(end) * 60,
+                        datetime: 1_700_000_000 + Int64(end) * 60,
                         open: 100,
                         high: 103,
                         low: 97,
@@ -469,5 +469,274 @@ struct TrainingEngineMultiGridTests {
         #expect(landscapeFallback.resolved.effectiveTemplate == .grid2x2)
         #expect(landscapeFallback.fallbackNote != nil)
         #expect(landscapeFallback.assignmentText == "5分 · 15分 · 30分 · 日线")
+    }
+
+    private static func makeValidV3CoordinatorCandles() -> (candles: [Period: [KLineCandle]], meta: TrainingSetMeta) {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(identifier: "Asia/Shanghai")!
+        func shTS(_ day: Int, _ hour: Int, _ minute: Int) -> Int64 {
+            let comps = DateComponents(timeZone: cal.timeZone, year: 2026, month: 4, day: day, hour: hour, minute: minute)
+            return Int64(cal.date(from: comps)!.timeIntervalSince1970)
+        }
+        let m1Times = [
+            shTS(1, 9, 31), shTS(1, 9, 32), shTS(1, 9, 33),
+            shTS(1, 14, 58), shTS(1, 14, 59), shTS(1, 15, 0)
+        ]
+        let m1: [KLineCandle] = m1Times.enumerated().map { idx, dt in
+            KLineCandle(
+                period: .m1, datetime: dt,
+                open: 10, high: 11, low: 9, close: 10 + Double(idx) * 0.1, volume: 100,
+                amount: nil, ma66: nil, bollUpper: nil, bollMid: nil, bollLower: nil,
+                macdDiff: nil, macdDea: nil, macdBar: nil, globalIndex: idx, endGlobalIndex: idx
+            )
+        }
+        func agg(_ period: Period, dt: Int64, end: Int) -> KLineCandle {
+            KLineCandle(
+                period: period, datetime: dt,
+                open: 10, high: 11, low: 9, close: 10.5, volume: 300,
+                amount: nil, ma66: nil, bollUpper: nil, bollMid: nil, bollLower: nil,
+                macdDiff: nil, macdDea: nil, macdBar: nil, globalIndex: nil, endGlobalIndex: end
+            )
+        }
+        let weeklyDt = Int64(cal.date(from: DateComponents(timeZone: cal.timeZone, year: 2026, month: 3, day: 30, hour: 0, minute: 0))!.timeIntervalSince1970)
+        let candles: [Period: [KLineCandle]] = [
+            .m1: m1,
+            .m3: [agg(.m3, dt: shTS(1, 9, 33), end: 2), agg(.m3, dt: shTS(1, 15, 0), end: 5)],
+            .m5: [agg(.m5, dt: shTS(1, 9, 35), end: 2), agg(.m5, dt: shTS(1, 15, 0), end: 5)],
+            .m15: [agg(.m15, dt: shTS(1, 9, 45), end: 2), agg(.m15, dt: shTS(1, 15, 0), end: 5)],
+            .m30: [agg(.m30, dt: shTS(1, 10, 0), end: 2), agg(.m30, dt: shTS(1, 15, 0), end: 5)],
+            .m60: [agg(.m60, dt: shTS(1, 10, 30), end: 2), agg(.m60, dt: shTS(1, 15, 0), end: 5)],
+            .daily: [agg(.daily, dt: shTS(1, 0, 0), end: 5)],
+            .weekly: [agg(.weekly, dt: weeklyDt, end: 5)],
+            .monthly: [agg(.monthly, dt: shTS(1, 0, 0), end: 5)]
+        ]
+        let meta = TrainingSetMeta(stockCode: "999003", stockName: "测试v3", startDatetime: m1Times[0], endDatetime: m1Times[5])
+        return (candles, meta)
+    }
+
+    private func makeNormalCoordinatorHarness(
+        candles: [Period: [KLineCandle]]? = nil,
+        meta: TrainingSetMeta? = nil,
+        deviceFamily: AppDeviceFamily = .padOrDesktop,
+        configureSettings: (@Sendable (inout AppSettings) -> Void)? = nil
+    ) async throws -> (TrainingSessionCoordinator, InMemoryPendingTrainingRepository, InMemoryPendingReplayRepository) {
+        let bundle = Self.makeValidV3CoordinatorCandles()
+        let effectiveCandles = candles ?? bundle.candles
+        let effectiveMeta = meta ?? bundle.meta
+        let ledger = InMemoryAppLedger(initialCapital: 100_000)
+        let records = InMemoryRecordRepository(ledger: ledger)
+        let pending = InMemoryPendingTrainingRepository()
+        let pendingReplay = InMemoryPendingReplayRepository()
+        let port = InMemorySessionFinalizationPort(ledger: ledger, records: records, pending: pending)
+        let cache = InMemoryCacheManager()
+        let file = TrainingSetFile(
+            id: 1,
+            filename: "set.sqlite",
+            localURL: URL(fileURLWithPath: "/tmp/set.sqlite"),
+            schemaVersion: 3,
+            lastAccessedAt: 1,
+            downloadedAt: 1
+        )
+        cache._seedForTesting([file])
+        let settingsDAO = CoordinatorTestHarness.CapitalDAO(capital: 100_000)
+        let store = SettingsStore(settingsDAO: settingsDAO)
+        if let configureSettings {
+            try await store.update(configureSettings)
+        }
+        let coord = TrainingSessionCoordinator(
+            dbFactory: PreviewTrainingSetDBFactory(meta: effectiveMeta, candles: effectiveCandles, schemaVersion: 3),
+            recordRepo: records,
+            pendingRepo: pending,
+            pendingReplayRepo: pendingReplay,
+            reviewArchiveRepo: InMemoryReviewArchiveRepository(),
+            finalization: port,
+            settingsDAO: settingsDAO,
+            cache: cache,
+            settings: store
+        )
+        coord.deviceFamily = deviceFamily
+        return (coord, pending, pendingReplay)
+    }
+
+    @Test("Coordinator normal-session save -> resume preserves multiGridConfig, activePanel, nonzero windowOffset & recovers on widen")
+    func coordinatorNormalResumePreservesMultiGridAndWidenRecovery() async throws {
+        let customConfig = MultiGridLayoutConfig(portraitTemplate: .grid2x2, landscapeTemplate: .grid2x3)
+        let bundle = Self.makeValidV3CoordinatorCandles()
+        let (coord1, pendingRepo, _) = try await makeNormalCoordinatorHarness(
+            candles: bundle.candles,
+            meta: bundle.meta,
+            deviceFamily: .padOrDesktop
+        ) { settings in
+            settings.multiGridLayoutConfig = customConfig
+        }
+
+        let engine1 = try await coord1.startNewNormalSession()
+        // Resolve .grid2x2 first -> shift window -> switch to .cell2
+        let resolved2x2 = MultiGridLayoutResolver.resolve(
+            deviceFamily: .padOrDesktop,
+            containerSize: CGSize(width: 768, height: 1024),
+            isCompactHorizontalSizeClass: false,
+            config: customConfig,
+            availableOrder: engine1.availableSessionPeriodOrder,
+            fallbackPaneMode: .dual
+        )
+        engine1.applyPadGridLayout(resolved2x2)
+        engine1.switchPeriodCombo(direction: .toLarger)
+        #expect(engine1.multiGridWindowStartIndex == 1)
+        engine1.setActivePanel(.cell2)
+        #expect(engine1.activePanel == .cell2)
+
+        try await coord1.saveProgress(engine: engine1)
+        await coord1.endSession()
+
+        // Reload fresh coordinator reading persisted PendingTraining
+        let ledger2 = InMemoryAppLedger(initialCapital: 100_000)
+        let records2 = InMemoryRecordRepository(ledger: ledger2)
+        let port2 = InMemorySessionFinalizationPort(ledger: ledger2, records: records2, pending: pendingRepo)
+        let cache2 = InMemoryCacheManager()
+        cache2._seedForTesting([
+            TrainingSetFile(
+                id: 2,
+                filename: "set.sqlite",
+                localURL: URL(fileURLWithPath: "/tmp/set.sqlite"),
+                schemaVersion: 3,
+                lastAccessedAt: 1,
+                downloadedAt: 1
+            )
+        ])
+        let settingsDAO2 = CoordinatorTestHarness.CapitalDAO(capital: 100_000)
+        let coord2 = TrainingSessionCoordinator(
+            dbFactory: PreviewTrainingSetDBFactory(meta: bundle.meta, candles: bundle.candles, schemaVersion: 3),
+            recordRepo: records2,
+            pendingRepo: pendingRepo,
+            pendingReplayRepo: InMemoryPendingReplayRepository(),
+            reviewArchiveRepo: InMemoryReviewArchiveRepository(),
+            finalization: port2,
+            settingsDAO: settingsDAO2,
+            cache: cache2,
+            settings: SettingsStore(settingsDAO: settingsDAO2)
+        )
+        coord2.deviceFamily = .padOrDesktop
+
+        let resumed = try #require(try await coord2.resumePending())
+        #expect(resumed.sessionMultiGridConfig == customConfig)
+        #expect(resumed.paneMode == .multiGrid(.grid2x2))
+        #expect(resumed.activePanel == .cell2)
+        #expect(resumed.multiGridWindowStartIndex == 1)
+
+        // Also test normal session saved while Split-View-degraded (.dual + customConfig) recovers .grid2x3 on widen
+        let narrowDual = MultiGridLayoutResolver.resolve(
+            deviceFamily: .padOrDesktop,
+            containerSize: CGSize(width: 375, height: 1024),
+            isCompactHorizontalSizeClass: true,
+            config: customConfig,
+            availableOrder: resumed.availableSessionPeriodOrder,
+            fallbackPaneMode: .dual
+        )
+        resumed.applyPadGridLayout(narrowDual)
+        #expect(resumed.paneMode == .dual)
+        try await coord2.saveProgress(engine: resumed)
+        await coord2.endSession()
+
+        let resumedDegraded = try #require(try await coord2.resumePending())
+        #expect(resumedDegraded.paneMode == .dual)
+        #expect(resumedDegraded.sessionMultiGridConfig == customConfig)
+
+        let widened = MultiGridLayoutResolver.resolve(
+            deviceFamily: .padOrDesktop,
+            containerSize: CGSize(width: 1194, height: 834),
+            isCompactHorizontalSizeClass: false,
+            config: resumedDegraded.sessionMultiGridConfig,
+            availableOrder: resumedDegraded.availableSessionPeriodOrder,
+            fallbackPaneMode: .dual,
+            anchorPeriod: resumedDegraded.period(of: resumedDegraded.activePanel),
+            preferredWindowStart: resumedDegraded.multiGridWindowStartIndex
+        )
+        resumedDegraded.applyPadGridLayout(widened)
+        #expect(resumedDegraded.paneMode == .multiGrid(.grid2x3))
+    }
+
+    @Test("Phone resume & SessionPeriodPlanner normalize restored .multiGrid while preserving legacy .single/.dual untouched")
+    func phoneResumeNormalizesRestoredMultiGridOnly() async throws {
+        let bundle = Self.makeValidV3CoordinatorCandles()
+        let candles = bundle.candles
+        let customConfig = MultiGridLayoutConfig(portraitTemplate: .grid2x2, landscapeTemplate: .grid3x3)
+        let savedMulti = SessionPeriodPaneState(
+            periodOrder: PeriodPaneConfig.allPeriodsSmallToLarge,
+            paneMode: .multiGrid(.grid3x3),
+            activePanel: .cell7,
+            singlePaneReturnSide: .lower,
+            multiGridConfig: customConfig,
+            multiGridWindowStartIndex: 0
+        )
+
+        // Pure planner normalization preserves active cell's period (.weekly at index 7) on iPhone
+        let normalizedPhone = SessionPeriodPlanner.resolveInitialSessionState(
+            config: PeriodPaneConfig.default,
+            multiGridConfig: customConfig,
+            allCandles: candles,
+            savedPending: savedMulti,
+            isResume: true,
+            deviceFamily: .phone,
+            fallbackUpper: .m1,
+            fallbackLower: .m3
+        )
+        #expect(!normalizedPhone.state.paneMode.isMultiGrid)
+        #expect(normalizedPhone.state.paneMode == .dual)
+        let landedPeriod = (normalizedPhone.state.activePanel == .upper)
+            ? normalizedPhone.upper
+            : normalizedPhone.lower
+        #expect(landedPeriod == .weekly)
+
+        // Legacy .single(.lower) resume on iPhone must remain completely untouched
+        let legacySingle = SessionPeriodPaneState(
+            periodOrder: [.m5, .m15, .m60, .daily],
+            paneMode: .single(.lower),
+            activePanel: .lower,
+            singlePaneReturnSide: .lower
+        )
+        let normalizedLegacy = SessionPeriodPlanner.resolveInitialSessionState(
+            config: PeriodPaneConfig.default,
+            allCandles: candles,
+            savedPending: legacySingle,
+            isResume: true,
+            deviceFamily: .phone,
+            fallbackUpper: .m5,
+            fallbackLower: .daily
+        )
+        #expect(normalizedLegacy.state.paneMode == .single(.lower))
+        #expect(normalizedLegacy.state.activePanel == .lower)
+        #expect(normalizedLegacy.upper == .m5)
+        #expect(normalizedLegacy.lower == .daily)
+
+        // Coordinator resume on .phone normalizes persisted multiGrid PendingTraining
+        let (coord, pendingRepo, _) = try await makeNormalCoordinatorHarness(
+            candles: candles,
+            meta: bundle.meta,
+            deviceFamily: .phone
+        )
+        try pendingRepo.savePending(
+            PendingTraining(
+                trainingSetFilename: "set.sqlite",
+                trainingSetSchemaVersion: 3,
+                globalTickIndex: 1,
+                upperPeriod: .m1,
+                lowerPeriod: .m3,
+                positionData: try JSONEncoder().encode(PositionManager(shares: 0, averageCost: 0, totalInvested: 0)),
+                cashBalance: 100_000,
+                feeSnapshot: Self.fees,
+                tradeOperations: [],
+                drawings: [],
+                startedAt: 1,
+                accumulatedCapital: 100_000,
+                drawdown: DrawdownAccumulator(peakCapital: 100_000, maxDrawdown: 0),
+                sessionKey: "SK-phone-restore",
+                periodPaneState: savedMulti
+            ).withEpoch(id: 1, revision: 1)
+        )
+        let phoneResumed = try #require(try await coord.resumePending())
+        #expect(!phoneResumed.paneMode.isMultiGrid)
+        #expect(phoneResumed.paneMode == .dual)
+        #expect(phoneResumed.period(of: phoneResumed.activePanel) == .weekly)
     }
 }

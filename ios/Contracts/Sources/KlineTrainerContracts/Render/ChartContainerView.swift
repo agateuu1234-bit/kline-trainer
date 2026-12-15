@@ -653,7 +653,7 @@ public struct ChartContainerView: UIViewRepresentable {
                     snapHaptic.impactOccurred()
                     lastSnappedIndex = idx
                 }
-                if let engine, engine.paneMode == .dual {
+                if let engine, engine.paneMode.isMultiPanel {
                     publishSyncedCrosshair(
                         snappedIndex: idx,
                         visibleCandles: latestState.visibleCandles,

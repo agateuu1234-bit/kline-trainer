@@ -177,28 +177,39 @@ struct MultiGridRenderAndSyncUIKitTests {
         #expect(highlightedCount == 1)
         #expect(engine.activePanel == .cell7)
 
+        var activeBinding: PanelId = engine.activePanel
         let gridView = MultiGridChartContainer(
             template: .grid3x3,
             paneMode: engine.paneMode,
-            activePanel: engine.activePanel,
+            activePanel: activeBinding,
             showsActivePanelHighlight: true,
             cellPeriod: { engine.period(of: $0) },
-            onActivateCell: { engine.setActivePanel($0) },
+            onActivateCell: { tapped in
+                activeBinding = tapped
+                engine.setActivePanel(tapped)
+            },
             cellContent: { panel in
                 Color.gray.opacity(0.1).id(panel)
             }
         )
-        .frame(width: 1024, height: 700)
-        let gridRenderer = ImageRenderer(content: gridView)
+        // Exercise MultiGridChartContainer cell activation callback directly
+        gridView.onActivateCell(.cell4)
+        #expect(activeBinding == .cell4)
+        #expect(engine.activePanel == .cell4)
+        let gridRenderer = ImageRenderer(content: gridView.frame(width: 1024, height: 700))
         gridRenderer.scale = 1
         #expect(gridRenderer.uiImage != nil)
 
         let visiblePeriods = engine.paneMode.visiblePanels.map { ($0, engine.period(of: $0)) }
+        let barBinding = Binding<PanelId>(
+            get: { engine.activePanel },
+            set: { engine.setActivePanel($0) }
+        )
         let tradeBar = TradeActionBar(
             content: TradeActionBarContent(price: engine.currentPrice),
             upperPeriod: engine.upperPanel.period,
             lowerPeriod: engine.lowerPanel.period,
-            activePanel: .constant(.cell7),
+            activePanel: barBinding,
             paneMode: engine.paneMode,
             visiblePanelPeriods: visiblePeriods,
             buyEnabled: true,
@@ -212,13 +223,15 @@ struct MultiGridRenderAndSyncUIKitTests {
         let barRenderer = ImageRenderer(content: tradeBar)
         barRenderer.scale = 1
         #expect(barRenderer.uiImage != nil)
+        barBinding.wrappedValue = .cell6
+        #expect(engine.activePanel == .cell6)
 
         let reviewBar = ReviewControlBar(
             showsJumpToEnd: true,
             price: engine.currentPrice,
             upperPeriod: engine.upperPanel.period,
             lowerPeriod: engine.lowerPanel.period,
-            activePanel: .constant(.cell7),
+            activePanel: barBinding,
             paneMode: engine.paneMode,
             visiblePanelPeriods: visiblePeriods,
             onAction: { _ in }
@@ -227,6 +240,8 @@ struct MultiGridRenderAndSyncUIKitTests {
         let reviewRenderer = ImageRenderer(content: reviewBar)
         reviewRenderer.scale = 1
         #expect(reviewRenderer.uiImage != nil)
+        barBinding.wrappedValue = .cell7
+        #expect(engine.activePanel == .cell7)
     }
 
     // MARK: - Block 3: Hosted TrainingView Split View lifecycle (dual -> single -> stay single -> widen)
@@ -242,7 +257,8 @@ struct MultiGridRenderAndSyncUIKitTests {
             lifecycle: lifecycle,
             onExit: {},
             onSessionEnded: { _ in },
-            onReplaySettlement: { _ in }
+            onReplaySettlement: { _ in },
+            deviceFamily: .padOrDesktop
         )
         let host = UIHostingController(rootView: rootView)
         host.view.frame = CGRect(x: 0, y: 0, width: 375, height: 900)
@@ -254,7 +270,8 @@ struct MultiGridRenderAndSyncUIKitTests {
                 lifecycle: lifecycle,
                 onExit: {},
                 onSessionEnded: { _ in },
-                onReplaySettlement: { _ in }
+                onReplaySettlement: { _ in },
+                deviceFamily: .padOrDesktop
             )
             .frame(width: width, height: height)
             .environment(\.horizontalSizeClass, hClass)
@@ -284,51 +301,80 @@ struct MultiGridRenderAndSyncUIKitTests {
         #expect(engine.paneMode.visiblePanels.count == 9)
     }
 
-    // MARK: - Block 4: CrosshairSyncBridge broadcast & clear across visible multi-grid panels
+    // MARK: - Block 4: CrosshairSyncBridge through real ChartContainerView.Coordinator instances
 
-    @Test("Block 4: CrosshairSyncBridge broadcasts to all visible non-owner cells and clears cleanly")
+    @Test("Block 4: CrosshairSyncBridge broadcasts across visible cell coordinators and clears on exitCrosshair")
     func crosshairSyncBridgeMultiGridBroadcastAndClear() {
         let engine = Self.makeMultiPeriodEngine(paneMode: .multiGrid(.grid2x2))
         let bridge = CrosshairSyncBridge()
-        let tokens = (0..<5).map { _ in NSObject() }
-        var received: [PanelId: CrosshairSyncState?] = [:]
+        var owner: PanelId?
+        let bounds = CGRect(x: 0, y: 0, width: 420, height: 260)
         let visibleSlots: [PanelId] = MultiGridTemplate.grid2x2.panelIds
-        for (idx, slot) in (visibleSlots + [.cell8]).enumerated() {
-            bridge.register(panel: slot, owner: tokens[idx]) { state in
-                received[slot] = state
+        var views: [PanelId: KLineView] = [:]
+        var coords: [PanelId: ChartContainerView.Coordinator] = [:]
+
+        func syncAllCoordinators() {
+            for slot in visibleSlots {
+                guard let view = views[slot], let coord = coords[slot] else { continue }
+                coord.syncCrosshairBridge(panel: slot, bridge: bridge)
+                coord.sync(
+                    panel: slot,
+                    engine: engine,
+                    view: view,
+                    crosshairOwner: owner,
+                    setCrosshairOwner: { next in owner = next }
+                )
+                coord.rebuildRenderState(bounds: bounds)
             }
         }
 
-        let candle = engine.allCandles[engine.period(of: .upper)]!.last!
-        let published = CrosshairSyncState(
-            sourcePanel: .upper,
-            sourcePeriod: engine.period(of: .upper),
-            sourceCandle: candle,
-            sourceIndex: engine.allCandles[engine.period(of: .upper)]!.count - 1
-        )
-        bridge.publish(published)
+        for slot in visibleSlots {
+            let v = KLineView(frame: bounds)
+            let c = ChartContainerView.Coordinator(panel: slot, engine: engine)
+            c.attach(to: v)
+            views[slot] = v
+            coords[slot] = c
+        }
+        syncAllCoordinators()
 
-        #expect(received[.upper] == nil)
-        #expect(received[.lower] == published)
-        #expect(received[.cell2] == published)
-        #expect(received[.cell3] == published)
+        let upperFrame = views[.upper]!.renderState.viewport.mainChartFrame
+        coords[.upper]!.enterCrosshairForTesting(at: CGPoint(x: upperFrame.midX, y: upperFrame.midY))
+        syncAllCoordinators()
 
-        bridge.clear()
+        #expect(owner == .upper)
+        #expect(views[.upper]!.renderState.crosshairPoint != nil)
+        #expect(views[.upper]!.renderState.syncedCrosshair == nil)
+        #expect(views[.lower]!.renderState.syncedCrosshair != nil)
+        #expect(views[.cell2]!.renderState.syncedCrosshair != nil)
+        #expect(views[.cell3]!.renderState.syncedCrosshair != nil)
+
+        coords[.upper]!.exitCrosshairForTesting()
+        syncAllCoordinators()
+        #expect(owner == nil)
         #expect(bridge.currentState == nil)
         for slot in visibleSlots {
-            #expect(received[slot] ?? nil == nil)
+            #expect(views[slot]!.renderState.crosshairPoint == nil)
+            #expect(views[slot]!.renderState.syncedCrosshair == nil)
         }
-        _ = tokens
     }
 
-    // MARK: - Block 5: N-cell & 2-pane shields (a)-(d)
+    // MARK: - Block 5: N-cell & 2-pane shields through coordinator touch path + missing-geometry invalidation
 
-    @Test("Block 5: N-cell style & text input shields fail-closed, resolve precisely, clear on deactivate, and 2-pane hold locks pending")
+    @Test("Block 5: N-cell style & text input shields fail-closed, block/allow taps via Coordinator, and invalidate on missing geometry")
     func multiGridAndTwoPaneShieldEnforcement() {
         let engine = Self.makeMultiPeriodEngine(paneMode: .multiGrid(.grid3x3), activePanel: .cell8)
-        engine.beginDrawingSession(tool: .trend)
+        engine.beginDrawingSession(tool: .horizontal)
         let session = engine.drawingSession
         let visible = engine.paneMode.visiblePanels
+
+        let cell8Bounds = CGRect(x: 0, y: 0, width: 300, height: 200)
+        let cell8View = KLineView(frame: cell8Bounds)
+        let cell8Coord = ChartContainerView(panel: .cell8, engine: engine).makeCoordinator()
+        cell8Coord.attach(to: cell8View)
+        cell8Coord.rebuildRenderState(bounds: cell8Bounds)
+        let cell8Main = cell8View.renderState.viewport.mainChartFrame
+        let shieldedTapPoint = CGPoint(x: cell8Main.minX + 12, y: cell8Main.midY)
+        let clearTapPoint = CGPoint(x: max(cell8Main.maxX - 18, cell8Main.midX), y: cell8Main.midY)
 
         // (a) Missing overlay or frame -> pendingAll; valid frames -> local intersection rects
         let pendingRes = DrawingShieldGeometry.resolveMultiGridStyleShields(
@@ -345,7 +391,8 @@ struct MultiGridRenderAndSyncUIKitTests {
             let col = idx % 3
             frames[panel] = CGRect(x: CGFloat(col) * 300, y: CGFloat(row) * 200, width: 300, height: 200)
         }
-        let overlay = CGRect(x: 50, y: 420, width: 600, height: 80) // overlaps .cell6 and .cell7 and touches .cell8? (col2 x=600..900 -> 600..650 overlaps!)
+        // Overlay covers left half of .cell8 (global x: 50..<660 -> local cell8 x: 0..<60, full height)
+        let overlay = CGRect(x: 50, y: 400, width: 610, height: 200)
         let resolvedStyle = DrawingShieldGeometry.resolveMultiGridStyleShields(
             visiblePanels: visible,
             stylePanelVisible: true,
@@ -357,18 +404,33 @@ struct MultiGridRenderAndSyncUIKitTests {
             return
         }
         #expect(styleShields[.cell2] == .unshielded)
-        #expect(styleShields[.cell8] == .rect(CGRect(x: 0, y: 20, width: 50, height: 80)))
+        #expect(styleShields[.cell8] == .rect(CGRect(x: 0, y: 0, width: 60, height: 200)))
 
-        // (b) Session pending -> resolved fail-closed enforcement on .cell2 / .cell8
+        // (b) Session pending -> blocks handleDrawingTapForTesting; resolved -> blocks inside rect, allows outside rect
         session.setStylePanelPending(panels: visible)
-        #expect(session.isPointShielded(CGPoint(x: 10, y: 10), on: .cell2))
-        #expect(session.isPointShielded(CGPoint(x: 10, y: 10), on: .cell8))
+        let initialCount = engine.drawings.count
+        cell8Coord.handleDrawingTapForTesting(at: clearTapPoint)
+        #expect(engine.drawings.count == initialCount)
 
         session.applyResolvedStyleShields(styleShields)
-        #expect(!session.isPointShielded(CGPoint(x: 10, y: 10), on: .cell2))
-        #expect(session.isPointShielded(CGPoint(x: 10, y: 50), on: .cell8))
-        #expect(!session.isPointShielded(CGPoint(x: 200, y: 50), on: .cell8))
+        cell8Coord.handleDrawingTapForTesting(at: shieldedTapPoint)
+        #expect(engine.drawings.count == initialCount)
+        cell8Coord.handleDrawingTapForTesting(at: clearTapPoint)
+        #expect(engine.drawings.count == initialCount + 1)
 
+        // Resolved rect -> missing geometry -> .pendingAll invalidates stale rect and blocks clearTapPoint again
+        let invalidated = DrawingShieldGeometry.resolveMultiGridStyleShields(
+            visiblePanels: visible,
+            stylePanelVisible: true,
+            overlayFrame: nil,
+            panelFrames: frames
+        )
+        #expect(invalidated == .pendingAll)
+        session.setStylePanelPending(panels: visible)
+        cell8Coord.handleDrawingTapForTesting(at: clearTapPoint)
+        #expect(engine.drawings.count == initialCount + 1)
+
+        // (c) Text input shields resolve & deactivate() clears them cleanly
         session.setTextInputShieldPending(panels: visible)
         #expect(session.isPointShielded(CGPoint(x: 150, y: 100), on: .cell2))
         let textRes = DrawingShieldGeometry.resolveMultiGridTextInputShields(
@@ -383,13 +445,12 @@ struct MultiGridRenderAndSyncUIKitTests {
         }
         session.applyResolvedTextInputShields(textShields)
         #expect(session.isTextInputShieldActive)
-        #expect(session.isPointShielded(CGPoint(x: 10, y: 50), on: .cell8))
+        #expect(session.isPointShielded(shieldedTapPoint, on: .cell8))
 
-        // (c) deactivate() clears text input shields cleanly
         session.deactivate()
         #expect(!session.isTextInputShieldActive)
         #expect(session.textInputShieldStates.isEmpty)
-        #expect(!session.isPointShielded(CGPoint(x: 10, y: 50), on: .cell8))
+        #expect(!session.isPointShielded(shieldedTapPoint, on: .cell8))
 
         // (d) 2-pane ChartPanelsContainer with showsTextInputBar: true and incomplete frame holds fail-closed
         let dualEngine = Self.makeMultiPeriodEngine(paneMode: .dual, activePanel: .upper)
@@ -415,6 +476,78 @@ struct MultiGridRenderAndSyncUIKitTests {
         #expect(dualEngine.drawingSession.isTextInputShieldActive)
         #expect(dualEngine.drawingSession.isPointShielded(CGPoint(x: 50, y: 50), on: .upper))
         #expect(dualEngine.drawingSession.isPointShielded(CGPoint(x: 50, y: 50), on: .lower))
+    }
+
+    // MARK: - Block 6: Hosted TrainingView on iPhone ignores/normalizes restored .multiGrid & preserves legacy .single
+
+    @Test("Block 6: hosted TrainingView on iPhone normalizes restored .multiGrid across portrait/landscape and keeps legacy .single")
+    func hostedPhoneTrainingViewNormalizesRestoredMultiGrid() {
+        let config = MultiGridLayoutConfig(portraitTemplate: .grid2x2, landscapeTemplate: .grid3x3)
+        let restoredEngine = Self.makeMultiPeriodEngine(paneMode: .multiGrid(.grid3x3), activePanel: .cell7, config: config)
+        let coordinator = TrainingSessionCoordinator.preview()
+        let lifecycle = TrainingSessionLifecycle(engine: restoredEngine, coordinator: coordinator)
+
+        func phoneView(width: CGFloat, height: CGFloat, vClass: UserInterfaceSizeClass) -> some View {
+            TrainingView(
+                lifecycle: lifecycle,
+                onExit: {},
+                onSessionEnded: { _ in },
+                onReplaySettlement: { _ in },
+                deviceFamily: .phone
+            )
+            .frame(width: width, height: height)
+            .environment(\.horizontalSizeClass, .compact)
+            .environment(\.verticalSizeClass, vClass)
+        }
+
+        let portraitRenderer = ImageRenderer(content: phoneView(width: 390, height: 844, vClass: .regular))
+        portraitRenderer.scale = 1
+        _ = portraitRenderer.uiImage
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+        #expect(!restoredEngine.paneMode.isMultiGrid)
+        #expect(restoredEngine.paneMode == .dual)
+
+        // Even if re-seeded in landscape, iPhone normalizes it rather than rendering 9 panels
+        let landscapeMulti = Self.makeMultiPeriodEngine(paneMode: .multiGrid(.grid3x3), activePanel: .cell8, config: config)
+        let lifecycle2 = TrainingSessionLifecycle(engine: landscapeMulti, coordinator: coordinator)
+        let landscapeRenderer = ImageRenderer(
+            content: TrainingView(
+                lifecycle: lifecycle2,
+                onExit: {},
+                onSessionEnded: { _ in },
+                onReplaySettlement: { _ in },
+                deviceFamily: .phone
+            )
+            .frame(width: 844, height: 390)
+            .environment(\.horizontalSizeClass, .compact)
+            .environment(\.verticalSizeClass, .compact)
+        )
+        landscapeRenderer.scale = 1
+        _ = landscapeRenderer.uiImage
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+        #expect(!landscapeMulti.paneMode.isMultiGrid)
+        #expect(landscapeMulti.paneMode == .dual)
+
+        // Legacy .single(.lower) restored on iPhone stays untouched
+        let legacySingleEngine = Self.makeMultiPeriodEngine(paneMode: .single(.lower), activePanel: .lower)
+        let lifecycle3 = TrainingSessionLifecycle(engine: legacySingleEngine, coordinator: coordinator)
+        let singleRenderer = ImageRenderer(
+            content: TrainingView(
+                lifecycle: lifecycle3,
+                onExit: {},
+                onSessionEnded: { _ in },
+                onReplaySettlement: { _ in },
+                deviceFamily: .phone
+            )
+            .frame(width: 390, height: 844)
+            .environment(\.horizontalSizeClass, .compact)
+            .environment(\.verticalSizeClass, .regular)
+        )
+        singleRenderer.scale = 1
+        _ = singleRenderer.uiImage
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+        #expect(legacySingleEngine.paneMode == .single(.lower))
+        #expect(legacySingleEngine.activePanel == .lower)
     }
 }
 #endif
