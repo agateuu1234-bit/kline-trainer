@@ -144,7 +144,7 @@ class _FakeConn:
 
 
 def test_contract_constants_and_lock_keys_match_repo() -> None:
-    assert CONTRACT_VERSION == "1.22"
+    assert CONTRACT_VERSION == "1.23"
     expected_required = (
         "stocks",
         "klines",
@@ -156,10 +156,14 @@ def test_contract_constants_and_lock_keys_match_repo() -> None:
         "user_identities",
         "apple_auth_challenges",
         "apple_revocation_outbox",
+        "sync_training_epochs",
+        "sync_training_records",
+        "sync_trade_operations",
+        "sync_deleted_identities",
         "pilot_meta",
         "pilot_stock_source",
     )
-    assert len(qmt_pilot_db.PILOT_REQUIRED_TABLES) == 12
+    assert len(qmt_pilot_db.PILOT_REQUIRED_TABLES) == 16
     for tbl in expected_required:
         assert tbl in qmt_pilot_db.PILOT_REQUIRED_TABLES
     for tbl in (
@@ -169,6 +173,10 @@ def test_contract_constants_and_lock_keys_match_repo() -> None:
         "public.apple_auth_challenges",
         "public.apple_revocation_outbox",
         "public.user_training_sets",
+        "public.sync_deleted_identities",
+        "public.sync_trade_operations",
+        "public.sync_training_records",
+        "public.sync_training_epochs",
     ):
         assert tbl in qmt_pilot_db.PILOT_RESET_TABLES
     assert (
@@ -638,3 +646,98 @@ def test_schema_smoke_wires_0008_0009_and_auth_core_pg_integration() -> None:
     _assert_standard_python_job_setup(auth_steps)
     _assert_deps_installed(auth_steps, ("pytest==", "uvicorn==", "asyncpg=="))
     _assert_junit_zero_skip_step(auth_steps, "backend/tests/auth_core_pg_integration.py")
+
+
+def test_qmt_pilot_db_sync_settled_contract_and_reset():
+    """WP-B3：CONTRACT_VERSION='1.23'、16 REQUIRED、15 RESET 与 sync_settled_seq 归零。"""
+    import qmt_pilot_db
+
+    assert qmt_pilot_db.CONTRACT_VERSION == "1.23"
+    assert len(qmt_pilot_db.PILOT_REQUIRED_TABLES) == 16
+    assert {
+        "sync_training_epochs",
+        "sync_training_records",
+        "sync_trade_operations",
+        "sync_deleted_identities",
+    } <= set(qmt_pilot_db.PILOT_REQUIRED_TABLES)
+
+    assert len(qmt_pilot_db.PILOT_RESET_TABLES) == 15
+    assert {
+        "public.sync_deleted_identities",
+        "public.sync_trade_operations",
+        "public.sync_training_records",
+        "public.sync_training_epochs",
+    } <= set(qmt_pilot_db.PILOT_RESET_TABLES)
+    assert "public.pilot_locks" not in qmt_pilot_db.PILOT_RESET_TABLES
+    assert "public.pilot_meta" not in qmt_pilot_db.PILOT_RESET_TABLES
+    assert "sync_settled_seq" in qmt_pilot_db._BUSINESS_CATALOG_FINGERPRINT_SQL
+
+    conn = _FakeConn()
+    asyncio.run(qmt_pilot_db.reset_pilot_db_conn(conn))
+    executed = [ev[1] for ev in conn.events if ev[0] == "execute"]
+    assert executed == ["SET", "SET", "TRUNCATE", "ALTER"]
+    assert "public.sync_deleted_identities" in qmt_pilot_db._RESET_TRUNCATE_SQL
+    assert "public.sync_training_epochs" in qmt_pilot_db._RESET_TRUNCATE_SQL
+
+
+def test_schema_smoke_wires_0010_and_sync_settled_pg_integration() -> None:
+    """schema-smoke.yml 须衔接 14 表部署、649d7efc 锚定 0009、0010 演练与 sync_settled PG 集成作业。"""
+    doc = _load_schema_smoke_doc()
+    jobs = _assert_schema_smoke_triggers(
+        doc,
+        (
+            "backend/sql/schema.sql",
+            "backend/sql/migrations/0010_sync_settled_stream/forward.sql",
+            "backend/tests/sync_settled_pg_integration.py",
+            "backend/tests/fixtures/sync_settled_v1.json",
+            "backend/app/sync_settled_routes.py",
+            ".github/workflows/schema-smoke.yml",
+        ),
+    )
+    smoke_steps = jobs["postgres-runtime-smoke"].get("steps") or []
+    fresh_steps = [
+        s for s in smoke_steps
+        if "Verify fresh schema against P6b shape check" in (s.get("name") or "")
+    ]
+    assert len(fresh_steps) == 1
+    assert "P6b GATE PASS: 138 列 + 98 约束" in (fresh_steps[0].get("run") or "")
+
+    smoke_all_runs = "".join(s.get("run", "") for s in smoke_steps)
+    for token in (
+        "'sync_training_epochs'",
+        "'sync_training_records'",
+        "'sync_trade_operations'",
+        "'sync_deleted_identities'",
+        '"$COUNT" == "14"',
+        "sync_settled_seq",
+    ):
+        assert token in smoke_all_runs
+
+    mig09_steps = [
+        s for s in smoke_steps
+        if "0009_apple_auth_and_outbox/forward.sql" in (s.get("run") or "")
+    ]
+    assert len(mig09_steps) == 1
+    assert mig09_steps[0]["run"].count(
+        "649d7efc89defc43f0b10eea3e38976e5955e3d7:docs/runbooks/2026-08-24-qmt-nas-p6b-schema-shape-check.sql"
+    ) >= 2
+
+    mig10_steps = [
+        s for s in smoke_steps
+        if "0010_sync_settled_stream/forward.sql" in (s.get("run") or "")
+    ]
+    assert len(mig10_steps) == 1
+    mig10_run = mig10_steps[0]["run"]
+    for token in (
+        "649d7efc89defc43f0b10eea3e38976e5955e3d7:backend/sql/schema.sql",
+        "0010_sync_settled_stream/rollback.sql",
+        "ALLOW_DROP_POPULATED_SYNC_SETTLED",
+        "649d7efc89defc43f0b10eea3e38976e5955e3d7:docs/runbooks/2026-08-24-qmt-nas-p6b-schema-shape-check.sql",
+        "P6b GATE PASS: 90 列 + 61 约束",
+        "P6b GATE PASS: 138 列 + 98 约束",
+    ):
+        assert token in mig10_run
+
+    auth_steps = jobs["auth-core-pg-integration"].get("steps") or []
+    _assert_junit_zero_skip_step(auth_steps, "backend/tests/sync_settled_pg_integration.py")
+

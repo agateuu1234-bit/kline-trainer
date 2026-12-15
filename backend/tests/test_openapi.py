@@ -26,9 +26,9 @@ def test_openapi_yaml_is_valid_openapi3():
 
 
 def test_openapi_1_5_endpoints_and_security_present():
-    """OpenAPI 1.7 必须完整登记 15 条路径（含 Sign in with Apple，严禁 /sync/*）与 Bearer JWT。"""
+    """OpenAPI 1.8 必须完整登记 17 条路径（含 /sync/settled/{push,pull}）与 Bearer JWT。"""
     spec = _load_spec()
-    assert spec["info"]["version"] == "1.7"
+    assert spec["info"]["version"] == "1.8"
     schemes = spec["components"]["securitySchemes"]
     assert schemes["bearerAuth"]["type"] == "http"
     assert schemes["bearerAuth"]["scheme"] == "bearer"
@@ -43,6 +43,8 @@ def test_openapi_1_5_endpoints_and_security_present():
         "/auth/apple/challenge",
         "/auth/apple",
         "/auth/apple/link",
+        "/sync/settled/push",
+        "/sync/settled/pull",
         "/training-sets/meta",
         "/training-set/{id}/download",
         "/training-set/{id}/confirm",
@@ -50,7 +52,6 @@ def test_openapi_1_5_endpoints_and_security_present():
         "/healthz",
         "/readyz",
     }, f"unexpected paths: {paths}"
-    assert not any(p.startswith("/sync") for p in paths)
 
 
 def test_meta_count_query_has_bounds():
@@ -309,3 +310,64 @@ def test_auth_core_endpoints_and_bodyless_delete_in_openapi_1_6():
     assert "AppleAuthRequest" in schemas
     assert "AccountDeletionPendingResponse" in schemas
     assert "AccountDeletionDeadLetterResponse" in schemas
+
+
+def test_sync_settled_endpoints_and_strict_schemas_in_openapi_1_8():
+    """OpenAPI 1.8 strictly defines A-Path sync DTOs, discriminated push ops, and SyncErrorResponse."""
+    spec = _load_spec()
+    push_op = spec["paths"]["/sync/settled/push"]["post"]
+    pull_op = spec["paths"]["/sync/settled/pull"]["get"]
+    assert push_op["security"] == [{"bearerAuth": []}]
+    assert pull_op["security"] == [{"bearerAuth": []}]
+    assert {"200", "401", "409", "413", "422", "429", "500", "503"} <= set(push_op["responses"].keys())
+    assert {"200", "401", "422", "429", "500", "503"} <= set(pull_op["responses"].keys())
+
+    pull_params = {p["name"]: p for p in pull_op["parameters"]}
+    assert set(pull_params.keys()) >= {"since_seq", "limit", "active_epoch_id"}
+    assert pull_params["limit"]["schema"]["minimum"] == 1
+    assert pull_params["limit"]["schema"]["maximum"] == 500
+    assert pull_params["active_epoch_id"]["schema"]["format"] == "uuid"
+
+    schemas = spec["components"]["schemas"]
+    push_req = schemas["SettledPushRequest"]
+    op_ref = push_req["properties"]["ops"]["items"]["$ref"]
+    op_schema = schemas[op_ref.rsplit("/", 1)[-1]]
+    assert len(op_schema["oneOf"]) == 6
+    assert op_schema["discriminator"]["propertyName"] == "kind"
+
+    # payloadVersion: 1 on Entity items ONLY; omitted on DeletedIdentityItem and SettledPullResponse
+    for item_name in ("EpochItem", "RecordItem", "TradeOpItem"):
+        item_schema = schemas[item_name]
+        assert "payloadVersion" in item_schema["required"]
+        assert item_schema["properties"]["payloadVersion"]["enum"] == [1]
+
+    for no_pv_name in ("DeletedIdentityItem", "SettledPullResponse"):
+        no_pv = schemas[no_pv_name]
+        assert "payloadVersion" not in no_pv["properties"]
+
+    sync_err_enum = set(schemas["SyncErrorResponse"]["properties"]["error"]["enum"])
+    assert sync_err_enum == {
+        "unauthorized",
+        "validation_error",
+        "rate_limited",
+        "payload_too_large",
+        "not_found",
+        "method_not_allowed",
+        "internal_error",
+        "service_unavailable",
+        "sync_quota_exceeded",
+        "identity_tombstoned",
+        "epoch_id_conflict",
+        "epoch_transition_forbidden",
+        "epoch_number_conflict",
+        "epoch_not_found",
+        "epoch_version_conflict",
+        "epoch_not_active",
+        "epoch_not_empty",
+        "cannot_delete_active_epoch",
+        "record_id_conflict",
+        "epoch_archived",
+        "stale_epoch_revision",
+        "zero_opening_capital",
+        "capital_chain_conflict",
+    }

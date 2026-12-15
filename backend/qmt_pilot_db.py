@@ -22,7 +22,7 @@ import sys
 
 # 与 ios/Contracts/Sources/KlineTrainerContracts/Models/Models.swift 的 CONTRACT_VERSION
 # 及 docs/governance/m01-schema-versioning-contract.md 保持三方单源一致。
-CONTRACT_VERSION = "1.22"
+CONTRACT_VERSION = "1.23"
 
 # 独立会话互斥锁 key（与 SCHEDULER_LOCK_KEY=0x42345CED、
 # B2_GENERATION_LOCK_KEY=0x42345CEE、IMPORT_GEN_LOCK_KEY=0x42345CF0 互不冲突）。
@@ -46,6 +46,10 @@ PILOT_REQUIRED_TABLES: tuple[str, ...] = (
     "apple_revocation_outbox",
     "pilot_meta",
     "pilot_stock_source",
+    "sync_training_epochs",
+    "sync_training_records",
+    "sync_trade_operations",
+    "sync_deleted_identities",
 )
 
 PILOT_RESET_TABLES: tuple[str, ...] = (
@@ -60,6 +64,10 @@ PILOT_RESET_TABLES: tuple[str, ...] = (
     "public.klines",
     "public.stock_coverage",
     "public.pilot_stock_source",
+    "public.sync_deleted_identities",
+    "public.sync_trade_operations",
+    "public.sync_training_records",
+    "public.sync_training_epochs",
 )
 
 _PIN_SEARCH_PATH_SQL = "SET search_path = public, pg_temp"
@@ -76,7 +84,11 @@ WITH t(oid) AS (
                              to_regclass('public.refresh_tokens'),
                              to_regclass('public.user_identities'),
                              to_regclass('public.apple_auth_challenges'),
-                             to_regclass('public.apple_revocation_outbox')]) o
+                             to_regclass('public.apple_revocation_outbox'),
+                             to_regclass('public.sync_training_epochs'),
+                             to_regclass('public.sync_training_records'),
+                             to_regclass('public.sync_trade_operations'),
+                             to_regclass('public.sync_deleted_identities')]) o
    WHERE o IS NOT NULL
 )
 SELECT
@@ -121,11 +133,14 @@ SELECT
                    JOIN pg_namespace sn ON sn.oid = sc.relnamespace
                                        AND sn.nspname = s.schemaname
                   WHERE s.schemaname = 'public'
-                    AND EXISTS (SELECT 1 FROM pg_depend d
-                                 JOIN pg_class sc ON sc.oid = d.objid
-                                 JOIN t ON t.oid = d.refobjid
-                                WHERE sc.relname = s.sequencename
-                                  AND sc.relkind = 'S' AND d.deptype = 'a')), '')
+                    AND (
+                        sc.oid = to_regclass('public.sync_settled_seq')
+                        OR EXISTS (SELECT 1 FROM pg_depend d
+                                    JOIN pg_class sc ON sc.oid = d.objid
+                                    JOIN t ON t.oid = d.refobjid
+                                   WHERE sc.relname = s.sequencename
+                                     AND sc.relkind = 'S' AND d.deptype = 'a')
+                    )), '')
     || E'\n--indexes--\n'
     || coalesce((SELECT string_agg(pg_get_indexdef(i.indexrelid), E'\n'
                         ORDER BY pg_get_indexdef(i.indexrelid))
@@ -133,7 +148,7 @@ SELECT
 """
 
 CANONICAL_BUSINESS_CATALOG_SHA256 = (
-    "c9c7b5530ff415191eeb66fc186502ba263bf71f3ee50be70510e6d49755a59a"
+    "bfb467b3343fbee9a725c60b638e0577d06aa16814eee67cbc8057cc30dffbbe"
 )
 
 _CHECK_PILOT_META_TRUST_SQL = """
@@ -430,6 +445,7 @@ async def reset_pilot_db_conn(admin_conn) -> None:
     async with pilot_session_lock(admin_conn), admin_conn.transaction():
         await assert_pilot_db(admin_conn)
         await admin_conn.execute(_RESET_TRUNCATE_SQL)
+        await admin_conn.execute("ALTER SEQUENCE public.sync_settled_seq RESTART WITH 1;")
 
 
 async def _close_conn_preserving(conn, pending: BaseException | None) -> None:

@@ -1044,3 +1044,167 @@ def test_migration_0009_readme_documents_staged_forward_and_rollback_cutover():
         "user_identities",
     ):
         assert token in text, f"0009/README.md 缺少关键运维契约 {token!r}"
+
+
+# ---- WP-B3: 0010_sync_settled_stream 与 0009 PR#292 SHA 锚定 ----
+
+MIG_0010 = MIG_0009.parent / "0010_sync_settled_stream"
+PR292_MERGE_SHA = "649d7efc89defc43f0b10eea3e38976e5955e3d7"
+
+
+def _schema_rel_name(rel) -> tuple[str, str]:
+    return (getattr(rel, "schemaname", None) or "", rel.relname)
+
+
+def test_migration_0010_forward_sql_contract():
+    """0010/forward.sql 须严格仅创建 4 张 sync_* 表 + 1 个独立序列 + users 8 个 A 路列。"""
+    from pglast.ast import AlterTableStmt, CreateSeqStmt, CreateStmt, IndexStmt, TransactionStmt
+
+    fwd_path = MIG_0010 / "forward.sql"
+    assert fwd_path.is_file(), f"缺失 {fwd_path}"
+    sql = fwd_path.read_text(encoding="utf-8")
+    assert "IF NOT EXISTS" not in sql.upper(), "0010/forward.sql 禁止 IF NOT EXISTS 幂等掩盖"
+
+    stmts = [raw.stmt for raw in pglast.parse_sql(sql)]
+    assert isinstance(stmts[0], TransactionStmt), "0010/forward.sql 首条语句须为 BEGIN"
+    assert isinstance(stmts[-1], TransactionStmt), "0010/forward.sql 末条语句须为 COMMIT"
+
+    created_tables = [
+        _schema_rel_name(st.relation) for st in stmts if isinstance(st, CreateStmt)
+    ]
+    assert created_tables == [
+        ("public", "sync_training_epochs"),
+        ("public", "sync_training_records"),
+        ("public", "sync_trade_operations"),
+        ("public", "sync_deleted_identities"),
+    ], f"0010 必须严格按序仅创建 4 张 A 路表: {created_tables!r}"
+
+    created_seqs = [
+        ((st.sequence.schemaname or ""), st.sequence.relname)
+        for st in stmts
+        if isinstance(st, CreateSeqStmt)
+    ]
+    assert created_seqs == [("public", "sync_settled_seq")], f"0010 必须仅创建 1 个序列: {created_seqs!r}"
+
+    for st in stmts:
+        if isinstance(st, (CreateStmt, CreateSeqStmt, IndexStmt)):
+            assert not getattr(st, "if_not_exists", False)
+
+    users_alters = [
+        st for st in stmts
+        if isinstance(st, AlterTableStmt) and _schema_rel_name(st.relation) == ("public", "users")
+    ]
+    assert users_alters, "0010/forward.sql 必须向 public.users 追加 A 路计数列"
+    added_cols = set()
+    added_checks = set()
+    for alt in users_alters:
+        for cmd in (alt.cmds or ()):
+            if cmd.subtype.name == "AT_AddColumn" and getattr(cmd, "def_", None) is not None:
+                added_cols.add(cmd.def_.colname)
+            elif cmd.subtype.name == "AT_AddConstraint" and getattr(cmd, "def_", None) is not None:
+                if getattr(cmd.def_, "conname", None):
+                    added_checks.add(cmd.def_.conname)
+
+    expected_cols = {
+        "sync_payload_bytes",
+        "sync_live_epochs",
+        "sync_total_epochs",
+        "sync_live_records",
+        "sync_deleted_records",
+        "sync_live_trade_ops",
+        "sync_deleted_trade_ops",
+        "settled_seq_watermark",
+    }
+    assert added_cols == expected_cols, f"public.users 新增列不一致: {added_cols!r}"
+    assert added_checks == {
+        "ck_users_sync_settled_nonneg",
+        "ck_users_sync_epochs_total_ge_live",
+    }
+    for forbidden in (
+        "sync_user_settings",
+        "sync_review_archives",
+        "sync_pending_states",
+        "sync_state_seq",
+        "state_seq_watermark",
+    ):
+        assert forbidden not in sql, f"WP-B3 禁止包含 B 路符号 {forbidden!r}"
+    for token in ("convalidated = true", "indisvalid", "indisready"):
+        assert token in sql, f"0010/forward.sql 预检须校验约束/索引有效性 {token!r}"
+
+
+def test_migration_0010_rollback_sql_contract():
+    """0010/rollback.sql 须保持锁序、fail-closed 守卫与逆序无 IF EXISTS 删除。"""
+    from pglast.ast import DropStmt, LockStmt, TransactionStmt
+    from pglast.enums import ObjectType
+
+    rb_path = MIG_0010 / "rollback.sql"
+    assert rb_path.is_file(), f"缺失 {rb_path}"
+    sql = rb_path.read_text(encoding="utf-8")
+    assert "IF EXISTS" not in sql.upper(), "0010/rollback.sql 禁止 IF EXISTS"
+
+    stmts = [raw.stmt for raw in pglast.parse_sql(sql)]
+    assert isinstance(stmts[0], TransactionStmt)
+    assert isinstance(stmts[-1], TransactionStmt)
+
+    locks = []
+    for idx, st in enumerate(stmts):
+        if isinstance(st, LockStmt):
+            rels = [_schema_rel_name(r) for r in (st.relations or ())]
+            locks.append((idx, rels, st.mode))
+    assert [r for _, rels, _ in locks for r in rels] == [
+        ("public", "users"),
+        ("public", "sync_training_epochs"),
+        ("public", "sync_training_records"),
+        ("public", "sync_trade_operations"),
+        ("public", "sync_deleted_identities"),
+    ], f"0010/rollback.sql 锁序必须为 users -> root-to-leaf: {locks!r}"
+
+    for token in (
+        "kline.rollback_confirm",
+        "ALLOW_DROP_POPULATED_SYNC_SETTLED",
+        "sync_payload_bytes",
+        "settled_seq_watermark",
+        "RAISE EXCEPTION",
+    ):
+        assert token in sql, f"0010/rollback.sql 守卫缺少 {token!r}"
+
+    dropped_tables = []
+    dropped_seqs = []
+    for st in stmts:
+        if isinstance(st, DropStmt):
+            assert not st.missing_ok
+            for obj in (st.objects or ()):
+                parts = [n.sval for n in obj if hasattr(n, "sval")]
+                if st.removeType == ObjectType.OBJECT_TABLE:
+                    dropped_tables.append(parts)
+                elif st.removeType == ObjectType.OBJECT_SEQUENCE:
+                    dropped_seqs.append(parts)
+    assert dropped_tables == [
+        ["public", "sync_deleted_identities"],
+        ["public", "sync_trade_operations"],
+        ["public", "sync_training_records"],
+        ["public", "sync_training_epochs"],
+    ]
+    assert dropped_seqs == [["public", "sync_settled_seq"]]
+
+
+def test_migration_0010_readme_and_0009_pr292_sha_pinning():
+    """0010/README.md 与 0009/rehearse.sh 五件套均须锚定 PR#292 SHA，不跟随移动 HEAD。"""
+    readme_text = (MIG_0010 / "README.md").read_text(encoding="utf-8")
+    for token in ("since_seq = 0", "ACCESS EXCLUSIVE", "ALLOW_DROP_POPULATED_SYNC_SETTLED", "14"):
+        assert token in readme_text, f"0010/README.md 缺少关键说明 {token!r}"
+
+    assert (MIG_0010 / "rehearse.sh").is_file()
+
+    rehearse_0009 = (MIG_0009 / "rehearse.sh").read_text(encoding="utf-8")
+    assert f'POST_0009_SHA="{PR292_MERGE_SHA}"' in rehearse_0009, "0009/rehearse.sh 必须锚定 PR#292 commit SHA"
+    for pinned_path in (
+        "${POST_0009_SHA}:docs/runbooks/2026-08-24-qmt-nas-p6b-schema-shape-check.sql",
+        "${POST_0009_SHA}:backend/sql/schema.sql",
+        "${POST_0009_SHA}:backend/tests/fixtures/business_catalog_fingerprint.txt",
+        "${POST_0009_SHA}:backend/qmt_pilot_db.py",
+    ):
+        assert pinned_path in rehearse_0009, f"0009/rehearse.sh 缺少 pinned 基线 {pinned_path!r}"
+    assert "from qmt_pilot_db import" not in rehearse_0009, (
+        "0009/rehearse.sh 不得直接导入工作区 HEAD qmt_pilot_db（应从 PR#292 SHA 提取）"
+    )

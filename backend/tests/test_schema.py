@@ -30,7 +30,7 @@ def test_schema_is_valid_postgres_syntax():
 
 
 def test_ten_tables_created():
-    """Expect CREATE TABLE for 10 application tables including Apple auth & revocation outbox."""
+    """Expect CREATE TABLE for 14 application tables including WP-B3 settled sync stream."""
     stmts = _parse_schema()
     table_names = {
         s.stmt.relation.relname
@@ -48,6 +48,10 @@ def test_ten_tables_created():
         "user_identities",
         "apple_auth_challenges",
         "apple_revocation_outbox",
+        "sync_training_epochs",
+        "sync_training_records",
+        "sync_trade_operations",
+        "sync_deleted_identities",
     }, f"unexpected table set: {table_names}"
 
 
@@ -645,7 +649,7 @@ def test_user_training_sets_indexes():
 
 
 def test_users_table_columns_constraints_and_indexes():
-    """public.users 须具备 7 列（email/password_hash 可空）、6 条命名 CHECK 约束与部分小写唯一邮箱索引。"""
+    """public.users 须具备 15 列、8 条命名 CHECK 约束与部分小写唯一邮箱索引。"""
     import pglast.stream
 
     tbl = _get_create_stmt("users")
@@ -658,6 +662,14 @@ def test_users_table_columns_constraints_and_indexes():
         "status",
         "created_at",
         "updated_at",
+        "sync_payload_bytes",
+        "sync_live_epochs",
+        "sync_total_epochs",
+        "sync_live_records",
+        "sync_deleted_records",
+        "sync_live_trade_ops",
+        "sync_deleted_trade_ops",
+        "settled_seq_watermark",
     }
     checks = {
         c.conname: pglast.stream.RawStream()(c.raw_expr)
@@ -671,6 +683,8 @@ def test_users_table_columns_constraints_and_indexes():
         "ck_users_email_password_pair",
         "ck_users_display_name_len",
         "ck_users_status",
+        "ck_users_sync_settled_nonneg",
+        "ck_users_sync_epochs_total_ge_live",
     }
     assert "^usr_[0-9a-f]{32}$" in checks["ck_users_user_id"]
     assert "email IS NULL" in checks["ck_users_email_normalized"]
@@ -853,3 +867,72 @@ def test_p6b_snapshot_covers_ten_tables():
     assert "P6b GATE PASS:" in text
     assert "'user_identities'" in text and "'apple_auth_challenges'" in text and "'apple_revocation_outbox'" in text
     assert "relpersistence <> 'p'" in text
+
+
+def test_sync_settled_stream_tables_sequence_and_users_columns():
+    """WP-B3：schema.sql 须精确定义 14 张应用表、1 个 sync_settled_seq 序列与 users 8 个 A 路列。"""
+    from pglast.ast import CreateSeqStmt
+
+    stmts = _parse_schema()
+    create_tables = [s.stmt.relation.relname for s in stmts if isinstance(s.stmt, CreateStmt)]
+    assert len(create_tables) == 14, f"schema.sql 应用表须恰好 14 张: {create_tables!r}"
+    for tbl in (
+        "sync_training_epochs",
+        "sync_training_records",
+        "sync_trade_operations",
+        "sync_deleted_identities",
+    ):
+        assert tbl in create_tables, f"schema.sql 缺少 {tbl}"
+
+    seqs = [s.stmt.sequence.relname for s in stmts if isinstance(s.stmt, CreateSeqStmt)]
+    assert "sync_settled_seq" in seqs, f"schema.sql 缺少 sync_settled_seq: {seqs!r}"
+
+    users_tbl = _get_create_stmt("users")
+    users_cols = {e.colname for e in users_tbl.tableElts if hasattr(e, "colname")}
+    for col in (
+        "sync_payload_bytes",
+        "sync_live_epochs",
+        "sync_total_epochs",
+        "sync_live_records",
+        "sync_deleted_records",
+        "sync_live_trade_ops",
+        "sync_deleted_trade_ops",
+        "settled_seq_watermark",
+    ):
+        assert col in users_cols, f"users 缺少 {col}"
+    users_checks = {
+        c.conname
+        for c in users_tbl.tableElts
+        if isinstance(c, Constraint) and c.contype == pglast.enums.ConstrType.CONSTR_CHECK and c.conname
+    }
+    assert {
+        "ck_users_sync_settled_nonneg",
+        "ck_users_sync_epochs_total_ge_live",
+    } <= users_checks
+
+    for forbidden in (
+        "sync_user_settings",
+        "sync_review_archives",
+        "sync_pending_states",
+        "sync_state_seq",
+        "state_seq_watermark",
+    ):
+        assert forbidden not in create_tables and forbidden not in users_cols
+
+
+def test_p6b_snapshot_covers_fourteen_tables():
+    """P6b 硬门快照在 0010 合入后必须覆盖全部 14 张应用表。"""
+    gate = (
+        Path(__file__).parent.parent.parent
+        / "docs"
+        / "runbooks"
+        / "2026-08-24-qmt-nas-p6b-schema-shape-check.sql"
+    )
+    text = gate.read_text(encoding="utf-8")
+    for tbl in (
+        "'sync_training_epochs'",
+        "'sync_training_records'",
+        "'sync_trade_operations'",
+        "'sync_deleted_identities'",
+    ):
+        assert tbl in text, f"P6b 快照缺少 {tbl}"

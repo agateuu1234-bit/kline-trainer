@@ -26,8 +26,8 @@
 
 | 维度 | 当前版本 | 变更触发 bump 的条件 |
 |---|---|---|
-| `CONTRACT_VERSION`（顶层标识） | `"1.22"` | 跨系统或破坏性持久化变更 bump 联动；P2 本地 journal state 的**兼容新增**不联动 |
-| PostgreSQL schema（`schema.sql` migration id） | `0009_apple_auth_and_outbox` | 任何 PostgreSQL DDL 变更（含加列）；联动顶层 |
+| `CONTRACT_VERSION`（顶层标识） | `"1.23"` | 跨系统或破坏性持久化变更 bump 联动；P2 本地 journal state 的**兼容新增**不联动 |
+| PostgreSQL schema（`schema.sql` migration id） | `0010_sync_settled_stream` | 任何 PostgreSQL DDL 变更（含加列）；联动顶层 |
 | 训练组 SQLite `PRAGMA user_version` | `3` | 训练组 schema **结构变更，或字段语义变更导致新旧产物互不可读**；联动顶层 |
 | app.sqlite GRDB migration | `0012_v1.19_trainingset_clock` | app.sqlite DDL / 新表 / **DML 数据清理 migration**（v1.4 新增：删除 v1.3 残留 `state='leased'` journal 行）；联动顶层 |
 | Swift 模型版本（`M0.3`） | `1.6` | Codable 字段 / 枚举 case 变更；联动顶层 |
@@ -88,6 +88,8 @@
 > **bump 记录（2026-12-14，WP-B1 纯后端基础账号核心与 OpenAPI 1.6）**：顶层 `CONTRACT_VERSION` `"1.20"` → `"1.21"`。触发 = A 类「影响 DDL / 改 OpenAPI」：PostgreSQL migration `0008_auth_core` 新增 `public.users` 与 `public.refresh_tokens` 两表（0 新序列），配套有界 stdlib `scrypt` 准入池、HS256 Access / Refresh 族轮换与复用吊销、原子 `DELETE /auth/account` 及 `backend/openapi.yaml` `1.6`。三套存储子版本中**仅 PostgreSQL schema** 同步 `0007_multi_tenant_user_training_sets` → `0008_auth_core`；训练组 SQLite `PRAGMA user_version`（`3`）、app.sqlite GRDB migration（`0012_v1.19_trainingset_clock`）、Swift 模型版本（`1.6`）与 `P2 journal states`（`v2`）均不变。按 M0.1 方案 B 受控同步全部 `CONTRACT_VERSION` 常量与 7 个允许列表内的 iOS 契约测试文件，不改动 iOS UI、渲染、画线、引擎、Catalyst 基线或 `project.pbxproj`；QMT Pilot 7 表目录指纹 `CANONICAL_BUSINESS_CATALOG_SHA256`（`e8ebb6f3…`）与 P6b 116 项门禁（`schema.sql` md5 `9e69ff48…`）同步更新。**注**：Cloud / NAS 部署与运维手册改造（`WP-B5`）尚未交付，现网发布参考源仍固定为合并提交 `9c6069c9`。详见 `docs/superpowers/specs/2026-12-14-wp-b1-auth-core-design.md`。
 
 > **bump 记录（2026-12-14，WP-B2 纯后端 Sign in with Apple 与加密吊销 Outbox 与 OpenAPI 1.7）**：顶层 `CONTRACT_VERSION` `"1.21"` → `"1.22"`。触发 = A 类「影响 DDL / 改 OpenAPI」：PostgreSQL migration `0009_apple_auth_and_outbox` 放宽 `public.users.email` / `password_hash` 可空性、新增 `public.is_valid_apple_revocation_credentials(jsonb)`、`public.user_identities`（含 1 个属主序列 `public.user_identities_id_seq`）、`public.apple_auth_challenges` 与 `public.apple_revocation_outbox` 三表，配套 RS256 JWKS 验签、单 Origin HTTPS 客户端、密码验证绑定与持久化 AES-256-GCM 吊销 Outbox 及 `backend/openapi.yaml` `1.7`。三套存储子版本中**仅 PostgreSQL schema** 同步 `0008_auth_core` → `0009_apple_auth_and_outbox`；训练组 SQLite `PRAGMA user_version`（`3`）、app.sqlite GRDB migration（`0012_v1.19_trainingset_clock`）、Swift 模型版本（`1.6`）与 `P2 journal states`（`v2`）均不变。按 M0.1 方案 B 受控同步全部 `CONTRACT_VERSION` 常量与 7 个允许列表内的 iOS 契约测试文件，不改动 iOS UI、渲染、画线、引擎、Catalyst 基线或 `project.pbxproj`；QMT Pilot 10 表目录指纹 `CANONICAL_BUSINESS_CATALOG_SHA256`（`e63e128f…`）与 P6b 179 项门禁（`schema.sql` md5 `8245613b…`）同步更新。详见 `docs/superpowers/specs/2026-12-14-wp-b2-apple-auth-and-outbox-design.md`。
+>
+> **bump 记录（2026-12-15，WP-B3 跨设备同步 A 路已结算不可变增量流与 OpenAPI 1.8）**：顶层 `CONTRACT_VERSION` `"1.22"` → `"1.23"`。触发 = A 类「影响 DDL / 改 OpenAPI」：PostgreSQL migration `0010_sync_settled_stream` 为 `public.users` 新增 8 个 A 路 O(1) 配额与水位列及 2 条约束（`ck_users_sync_settled_nonneg`、`ck_users_sync_epochs_total_ge_live`）、新增 1 个独立序列 `public.sync_settled_seq` 与 4 张业务表（`public.sync_training_epochs`、`public.sync_training_records`、`public.sync_trade_operations`、`public.sync_deleted_identities`），配套 `POST /sync/settled/push`、`GET /sync/settled/pull`、2 MiB ASGI 请求体保护、删号级联清理与 `backend/openapi.yaml` `1.8`。三套存储子版本中**仅 PostgreSQL schema** 同步 `0009_apple_auth_and_outbox` → `0010_sync_settled_stream`；训练组 SQLite `PRAGMA user_version`（`3`）、app.sqlite GRDB migration（`0012_v1.19_trainingset_clock`）、Swift 模型版本（`1.6`）与 `P2 journal states`（`v2`）均不变。按 M0.1 方案 B 受控同步全部 `CONTRACT_VERSION` 常量与 7 个允许列表内的 iOS 契约测试文件，不改动 iOS UI、渲染、画线、引擎、Catalyst 基线或 `project.pbxproj`；QMT Pilot 14 表+4 序列目录指纹 `CANONICAL_BUSINESS_CATALOG_SHA256`（`bfb467b3…`）与 P6b 277 项门禁（`schema.sql` md5 `5fb8fe1e…`）同步更新。详见 `docs/superpowers/specs/2026-12-15-wp-b3-sync-settled-stream-design.md`。
 
 **存储表位 速查**（spec L129-131）：
 

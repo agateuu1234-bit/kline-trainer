@@ -408,6 +408,16 @@ class AppSettings:
     apple_revocation_max_attempts: int = DEFAULT_APPLE_REVOCATION_MAX_ATTEMPTS
     require_auth_jwt_for_apple: bool = field(default=True, repr=False)
 
+    # WP-B3: 跨设备同步 A 路配额与分页限制
+    sync_max_ops_per_push: int = 200
+    sync_max_ops_per_record: int = 2000
+    sync_max_pull_limit: int = 500
+    sync_max_pull_trade_ops: int = 5000
+    sync_max_payload_bytes: int = 32 * 1024 * 1024
+    sync_max_live_epochs: int = 1000
+    sync_max_live_records: int = 20000
+    sync_max_live_trade_ops: int = 200000
+
     database_url: Optional[str] = None
 
     def __post_init__(self) -> None:
@@ -595,6 +605,20 @@ class AppSettings:
                 "APPLE_REVOCATION_LEASE_SECONDS must be >= APPLE_HTTP_TIMEOUT_SECONDS + 2"
             )
 
+        for sync_name, low, high in (
+            ("sync_max_ops_per_push", 1, 10_000),
+            ("sync_max_ops_per_record", 1, 100_000),
+            ("sync_max_pull_limit", 1, 500),
+            ("sync_max_pull_trade_ops", 1, 1_000_000),
+            ("sync_max_payload_bytes", 1, 1_073_741_824),
+            ("sync_max_live_epochs", 1, 1_000_000),
+            ("sync_max_live_records", 1, 10_000_000),
+            ("sync_max_live_trade_ops", 1, 100_000_000),
+        ):
+            sval = getattr(self, sync_name)
+            if isinstance(sval, bool) or not isinstance(sval, int) or sval < low or sval > high:
+                raise ConfigError(f"{sync_name} must be an integer in [{low}, {high}]")
+
         keyring = dict(self.apple_token_encryption_keys)
         if keyring or self.apple_token_encryption_active_key_id is not None:
             if not keyring:
@@ -716,6 +740,14 @@ class AppSettings:
             f"apple_private_key_pem={masked_apple_pem!r}, "
             f"apple_token_encryption_key_ids={masked_apple_keys!r}, "
             f"apple_token_encryption_active_key_id={self.apple_token_encryption_active_key_id!r}, "
+            f"sync_max_ops_per_push={self.sync_max_ops_per_push!r}, "
+            f"sync_max_ops_per_record={self.sync_max_ops_per_record!r}, "
+            f"sync_max_pull_limit={self.sync_max_pull_limit!r}, "
+            f"sync_max_pull_trade_ops={self.sync_max_pull_trade_ops!r}, "
+            f"sync_max_payload_bytes={self.sync_max_payload_bytes!r}, "
+            f"sync_max_live_epochs={self.sync_max_live_epochs!r}, "
+            f"sync_max_live_records={self.sync_max_live_records!r}, "
+            f"sync_max_live_trade_ops={self.sync_max_live_trade_ops!r}, "
             f"database_url={masked_dsn!r}"
             ")"
         )
@@ -918,6 +950,7 @@ def load_settings_from_env(environ: Optional[Mapping[str, str]] = None) -> AppSe
 
     database_url = _parse_database_url(env)
     apple_fields = _parse_apple_fields_from_env(env)
+    sync_fields = _parse_sync_fields_from_env(env)
 
     return AppSettings(
         auth_mode=auth_mode,
@@ -958,7 +991,69 @@ def load_settings_from_env(environ: Optional[Mapping[str, str]] = None) -> AppSe
         auth_rate_limit_email_max_requests=auth_rate_limit_email_max_requests,
         database_url=database_url,
         **apple_fields,
+        **sync_fields,
     )
+
+
+def _parse_sync_fields_from_env(environ: Mapping[str, str]) -> dict[str, int]:
+    return {
+        "sync_max_ops_per_push": _parse_int(
+            environ.get("SYNC_MAX_OPS_PER_PUSH"),
+            name="SYNC_MAX_OPS_PER_PUSH",
+            default=200,
+            min_value=1,
+            max_value=10_000,
+        ),
+        "sync_max_ops_per_record": _parse_int(
+            environ.get("SYNC_MAX_OPS_PER_RECORD"),
+            name="SYNC_MAX_OPS_PER_RECORD",
+            default=2000,
+            min_value=1,
+            max_value=100_000,
+        ),
+        "sync_max_pull_limit": _parse_int(
+            environ.get("SYNC_MAX_PULL_LIMIT"),
+            name="SYNC_MAX_PULL_LIMIT",
+            default=500,
+            min_value=1,
+            max_value=500,
+        ),
+        "sync_max_pull_trade_ops": _parse_int(
+            environ.get("SYNC_MAX_PULL_TRADE_OPS"),
+            name="SYNC_MAX_PULL_TRADE_OPS",
+            default=5000,
+            min_value=1,
+            max_value=1_000_000,
+        ),
+        "sync_max_payload_bytes": _parse_int(
+            environ.get("SYNC_MAX_PAYLOAD_BYTES"),
+            name="SYNC_MAX_PAYLOAD_BYTES",
+            default=32 * 1024 * 1024,
+            min_value=1,
+            max_value=1_073_741_824,
+        ),
+        "sync_max_live_epochs": _parse_int(
+            environ.get("SYNC_MAX_LIVE_EPOCHS"),
+            name="SYNC_MAX_LIVE_EPOCHS",
+            default=1000,
+            min_value=1,
+            max_value=1_000_000,
+        ),
+        "sync_max_live_records": _parse_int(
+            environ.get("SYNC_MAX_LIVE_RECORDS"),
+            name="SYNC_MAX_LIVE_RECORDS",
+            default=20000,
+            min_value=1,
+            max_value=10_000_000,
+        ),
+        "sync_max_live_trade_ops": _parse_int(
+            environ.get("SYNC_MAX_LIVE_TRADE_OPS"),
+            name="SYNC_MAX_LIVE_TRADE_OPS",
+            default=200000,
+            min_value=1,
+            max_value=100_000_000,
+        ),
+    }
 
 
 def _parse_apple_fields_from_env(environ: Mapping[str, str]) -> dict[str, Any]:
