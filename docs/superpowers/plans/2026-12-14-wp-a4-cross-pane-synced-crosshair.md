@@ -131,15 +131,15 @@ Unresolved blockers: none
 ## L2 Pre-PR Review Ledger
 
 ```text
-Review: Pre-PR / origin/main..349633b2 (Round 1 -> Round 2)
+Review: Pre-PR / 12f8c357..06eb9aa3 (Round 1 -> Round 3)
 Tier: L2
-Reviewer requested: R1 attempt 1: omp_review / opencode-go / glm-5.3 / high; R1 fallback & R2: omp_review / kimi-code / k3.1-pro / high (read-only: read,grep,glob)
-Runtime observed: R1 kimi-code / k3.1-pro (exit=0, stopReason=stop, tools=['glob','grep','read'], commit afb6f772); R2 kimi-code / k3.1-pro (exit=0, stopReason=stop, tools=['glob','grep','read'], commit 349633b2)
-Reason: Cross-module UIKit/SwiftUI crosshair state, 9-period time alignment, zero-future-leakage invariant, skin/sanitization parity, and branch-wide Pre-PR readiness
-Outcome: CHANGES_REQUIRED (R1) -> PASS (R2)
-Rounds: 2 / 3 / 6
+Reviewer requested: R1 attempt 1: omp_review / opencode-go / glm-5.3 / high; R1 fallback, R2 & R3: omp_review / kimi-code / k3.1-pro / high (read-only: read,grep,glob)
+Runtime observed: R1 kimi-code / k3.1-pro (exit=0, stopReason=stop, tools=['glob','grep','read'], commit afb6f772); R2 kimi-code / k3.1-pro (exit=0, stopReason=stop, tools=['glob','grep','read'], commit 349633b2); R3 kimi-code / k3.1-pro (exit=0, stopReason=stop, tools=['grep','read'], commit 06eb9aa3)
+Reason: Cross-module UIKit/SwiftUI crosshair state, 9-period time alignment, zero-future-leakage invariant, skin/sanitization parity, complexity refactoring, and branch-wide Pre-PR readiness
+Outcome: CHANGES_REQUIRED (R1) -> PASS (R2) -> PASS (R3)
+Rounds: 3 / 3 / 6
 Failed invocations: 1 (R1 attempt 1: opencode-go / glm-5.3 HTTP 402 quota limit used up)
-Fallback / escalation: R1 fallback from opencode_go to kimi_code (kimi_k31_pro_high) per review-routing L2 candidate order; R2 reused kimi_k31_pro_high for corrective re-review
+Fallback / escalation: R1 fallback from opencode_go to kimi_code (kimi_k31_pro_high) per review-routing L2 candidate order; R2 & R3 reused kimi_k31_pro_high for corrective re-reviews
 Budget extensions: none
 Unresolved blockers: none
 ```
@@ -149,3 +149,5 @@ Unresolved blockers: none
   - **Closure (`349633b2`):** Updated `TrainingView.swift` to call `clearAllCrosshairs()` unconditionally on every `paneMode` transition, updated `ChartContainerView.Coordinator.reconcileCrosshairLifecycleInSync` with `lastSyncedPaneMode` change detection before `rebuildRenderState`, and expanded `WP-A4-3 cleanup` in `CrosshairSyncIntegrationTests.swift` to cover both `dual -> single` and `single -> dual` teardown.
 - **Round 2 (`PASS` — `kimi-code / k3.1-pro / high` @ `349633b2`):**
   - Confirmed Round 1 Major closure, stale republish prevention, regression test effectiveness, and zero blocking findings across re-verified builds/tests/gates.
+- **Round 3 (`PASS` — `kimi-code / k3.1-pro / high` @ `06eb9aa3`):**
+  - Verified behavior-preserving complexity/duplication refactoring (`RenderStateBuilder+DrawingAssembly.swift`, `ChartContainerView+CrosshairSync.swift`, `CrosshairAutoScrollPlanner.swift`, `CrosshairLayout.swift`, and the 3 test files): preserved `@MainActor` isolation, access control, `<= currentIdx` zero-future-leakage invariant, unconditional `paneMode` teardown, and full test/gate/Simulator passes (`blocking=0`, 0 new complexity/duplication advisories).
