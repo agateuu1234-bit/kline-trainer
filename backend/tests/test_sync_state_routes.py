@@ -14,7 +14,6 @@ from fastapi.testclient import TestClient
 from app import auth_routes, main as app_main, routes, sync_settled_routes, sync_state_routes
 from app.auth_repo import InMemoryAuthRepository
 from app.config import load_settings_from_env
-from app.sync_settled_models import SyncError, parse_push_request
 from app.sync_settled_repo import InMemorySyncSettledRepository
 from app.sync_state_repo import AsyncpgSyncStateRepository, InMemorySyncStateRepository
 
@@ -386,8 +385,8 @@ def test_review_archive_exact_single_row_524288_vs_524289_http_boundary(isolated
     rid = "11111111-1111-4111-8111-111111111111"
     _seed_settled_epoch_and_record(client, headers, record_id=rid)
 
-    from app.sync_state_models import (
-        canonical_json_bytes_text,
+    from app.sync_settled_models import canonical_json_bytes_text
+    from app.sync_state_retypers import (
         canonical_review_archive_payload_to_dict,
         parse_review_archive_put_request,
     )
@@ -449,7 +448,6 @@ def test_real_local_tcp_sync_state_2mib_body_limit_middleware(isolated_app):
     """Over real localhost TCP uvicorn, >2 MiB body on /sync/state/settings returns 413."""
     import uvicorn
 
-    fx = _load_state_fx()
     client, _auth, _settled, _state, _cfg = isolated_app
     headers = _register_and_headers(client)
 

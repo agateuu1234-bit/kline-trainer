@@ -621,17 +621,11 @@ class AppSettings:
             ("sync_max_live_epochs", 1, 1_000_000),
             ("sync_max_live_records", 1, 10_000_000),
             ("sync_max_live_trade_ops", 1, 100_000_000),
-            ("sync_state_max_row_bytes", 65_536, 1_048_576),
-            ("sync_max_live_review_archives", 1, 1_000_000),
-            ("sync_max_total_review_archives", 1, 5_000_000),
         ):
             sval = getattr(self, sync_name)
             if isinstance(sval, bool) or not isinstance(sval, int) or sval < low or sval > high:
                 raise ConfigError(f"{sync_name} must be an integer in [{low}, {high}]")
-        if not isinstance(self.sync_cursor_hmac_secret, str):
-            raise ConfigError("sync_cursor_hmac_secret must be a string")
-        if self.sync_cursor_hmac_secret and len(self.sync_cursor_hmac_secret) < 16:
-            raise ConfigError("SYNC_CURSOR_HMAC_SECRET must be at least 16 characters when set")
+        self._validate_sync_state_settings()
 
         keyring = dict(self.apple_token_encryption_keys)
         if keyring or self.apple_token_encryption_active_key_id is not None:
@@ -770,9 +764,27 @@ class AppSettings:
             ")"
         )
 
+    def _validate_sync_state_settings(self) -> None:
+        for sync_name, low, high in (
+            ("sync_state_max_row_bytes", 65_536, 1_048_576),
+            ("sync_max_live_review_archives", 1, 1_000_000),
+            ("sync_max_total_review_archives", 1, 5_000_000),
+        ):
+            sval = getattr(self, sync_name)
+            if isinstance(sval, bool) or not isinstance(sval, int) or sval < low or sval > high:
+                raise ConfigError(f"{sync_name} must be an integer in [{low}, {high}]")
+        if not isinstance(self.sync_cursor_hmac_secret, str):
+            raise ConfigError("sync_cursor_hmac_secret must be a string")
+        if self.sync_cursor_hmac_secret and len(self.sync_cursor_hmac_secret) < 16:
+            raise ConfigError("SYNC_CURSOR_HMAC_SECRET must be at least 16 characters when set")
+
     def effective_sync_cursor_hmac_key(self) -> bytes:
         """Derive a 32-byte HMAC key for B-path pagination cursors."""
-        secret = self.sync_cursor_hmac_secret or self.auth_jwt_secret or "kline-legacy-compat-cursor-fallback"
+        secret = (
+            self.sync_cursor_hmac_secret
+            or self.auth_jwt_secret
+            or "kline-legacy-compat-cursor-fallback"
+        )
         return hashlib.sha256(b"kline-sync-state-cursor:" + secret.encode("utf-8")).digest()
 
     def __deepcopy__(self, _memo: dict[int, Any]) -> AppSettings:

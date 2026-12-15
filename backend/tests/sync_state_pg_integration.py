@@ -11,7 +11,6 @@ import json
 from pathlib import Path
 import sys
 from typing import Any
-from urllib.parse import urlparse
 
 TESTS_DIR = Path(__file__).resolve().parent
 REPO_ROOT = TESTS_DIR.parents[1]
@@ -28,10 +27,9 @@ from app import auth_routes, main, routes, sync_settled_routes, sync_state_route
 from app.auth import mint_access_token  # noqa: E402
 from app.auth_repo import AsyncpgAuthRepository  # noqa: E402
 from app.rate_limit import BoundedSlidingWindowRateLimiter  # noqa: E402
-from app.sync_settled_models import SyncError, parse_push_request  # noqa: E402
+from app.sync_settled_models import SyncError, canonical_json_bytes_text, parse_push_request  # noqa: E402
 from app.sync_settled_repo import AsyncpgSyncSettledRepository  # noqa: E402
-from app.sync_state_models import (  # noqa: E402
-    canonical_json_bytes_text,
+from app.sync_state_retypers import (  # noqa: E402
     canonical_review_archive_payload_to_dict,
     parse_pending_put_request,
     parse_review_archive_put_request,
@@ -41,7 +39,6 @@ from app.sync_state_repo import AsyncpgSyncStateRepository  # noqa: E402
 from qmt_pilot_db import CANONICAL_BUSINESS_CATALOG_SHA256, verify_business_catalog_fingerprint  # noqa: E402
 
 from sync_settled_pg_integration import (  # noqa: E402
-    _JWT_SECRET,
     _create_pg_user,
     _load_fixture as _load_settled_fixture,
     _make_settings,
@@ -53,6 +50,10 @@ STATE_FIXTURE_PATH = REPO_ROOT / "backend" / "tests" / "fixtures" / "sync_state_
 
 def _load_state_fixture() -> dict[str, Any]:
     return json.loads(STATE_FIXTURE_PATH.read_text(encoding="utf-8"))
+
+
+def _const_dep(val: Any) -> Any:
+    return lambda: val
 
 
 async def _seed_settled_epoch_and_record(
@@ -144,11 +145,17 @@ def test_pg_state_01_fresh_vs_migrated_parity_and_lossy_roundtrip_524288_boundar
                         auth_ip_max_requests=100,
                         auth_email_max_requests=100,
                     )
-                    main.app.dependency_overrides[routes.get_settings] = lambda: settings
-                    main.app.dependency_overrides[routes.get_rate_limiter] = lambda: limiter
-                    main.app.dependency_overrides[auth_routes.get_auth_repository] = lambda: auth_repo
-                    main.app.dependency_overrides[sync_settled_routes.get_sync_repo] = lambda: settled_repo
-                    main.app.dependency_overrides[sync_state_routes.get_state_repo] = lambda: state_repo
+                    main.app.dependency_overrides[routes.get_settings] = _const_dep(settings)
+                    main.app.dependency_overrides[routes.get_rate_limiter] = _const_dep(limiter)
+                    main.app.dependency_overrides[auth_routes.get_auth_repository] = _const_dep(
+                        auth_repo
+                    )
+                    main.app.dependency_overrides[sync_settled_routes.get_sync_repo] = _const_dep(
+                        settled_repo
+                    )
+                    main.app.dependency_overrides[sync_state_routes.get_state_repo] = _const_dep(
+                        state_repo
+                    )
 
                     uid = await _create_pg_user(auth_repo, f"state-{mode}@example.com")
                     await _seed_settled_epoch_and_record(

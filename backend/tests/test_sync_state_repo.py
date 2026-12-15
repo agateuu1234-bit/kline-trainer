@@ -10,7 +10,7 @@ from app.auth_repo import InMemoryAuthRepository
 from app.config import load_settings_from_env
 from app.sync_settled_models import SyncError, parse_push_request
 from app.sync_settled_repo import InMemorySyncSettledRepository
-from app.sync_state_models import (
+from app.sync_state_retypers import (
     parse_pending_put_request,
     parse_review_archive_put_request,
     parse_settings_put_request,
@@ -379,7 +379,6 @@ async def test_a_to_b_cascade_atomicity_and_account_delete():
     settled_fx = _load_settled_fx()
 
     ep1 = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
-    rec1 = "11111111-1111-4111-8111-111111111111"
     ep2 = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
     rec2 = "22222222-2222-4222-8222-222222222222"
 

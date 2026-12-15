@@ -14,7 +14,10 @@ from app.sync_state_models import (
     PendingStatePutRequest,
     ReviewArchivePutRequest,
     SettingsPutRequest,
-    _validate_lossy_drawing_array_raw,
+    strict_json_loads,
+    validate_lossy_drawing_array_raw,
+)
+from app.sync_state_retypers import (
     canonical_pending_payload_to_dict,
     canonical_review_archive_payload_to_dict,
     canonical_settings_payload_to_dict,
@@ -24,7 +27,6 @@ from app.sync_state_models import (
     retype_pending_payload_from_jsonb,
     retype_review_archive_payload_from_jsonb,
     retype_settings_payload_from_jsonb,
-    strict_json_loads,
 )
 
 FIXTURE_PATH = Path(__file__).parent / "fixtures" / "sync_state_v1.json"
@@ -79,7 +81,7 @@ class TestLossyDrawingArrayAndUnknownTopLevel:
         )
         elem_future = '{"z_key":1e20,"toolType":"futureHarmonic","a_key":true,"anchors":[]}'
         raw = f"[{elem_known},{elem_future}]"
-        validated = _validate_lossy_drawing_array_raw(raw)
+        validated = validate_lossy_drawing_array_raw(raw)
         assert validated == raw
         assert elem_future in validated
 
@@ -98,7 +100,7 @@ class TestLossyDrawingArrayAndUnknownTopLevel:
     )
     def test_rejects_invalid_lossy_raw(self, bad_raw: str):
         with pytest.raises(SyncError) as exc_info:
-            _validate_lossy_drawing_array_raw(bad_raw)
+            validate_lossy_drawing_array_raw(bad_raw)
         assert exc_info.value.status_code == 422
 
     def test_review_archive_unknown_top_level_preserves_escaped_keys_and_rejects_nfc_collisions(self):
