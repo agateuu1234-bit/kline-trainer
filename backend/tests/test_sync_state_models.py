@@ -379,3 +379,35 @@ class TestSwiftDtoShapesAndByteDeterminism:
                 json.dumps({"expectedVersion": 0, "payload": bad_deep_arch}).encode("utf-8")
             )
         assert exc_depth_lossy.value.status_code == 422
+
+        # 5) Authentic full Swift ChartIndicatorConfig fixture shape (6 MA slots, 22 subChartParams)
+        parsed_settings = parse_settings_put_request(
+            json.dumps({"expectedVersion": 0, "payload": fx["validSettingsPayload"]}).encode("utf-8")
+        )
+        cfg_obj = json.loads(parsed_settings.payload.chartIndicatorConfigRaw)
+        assert len(cfg_obj["main"]["maLines"]) == 6
+        assert len(cfg_obj["subChartParams"]) == 22
+
+        # 6) Unhashable enum field values ([] / {}) MUST raise 422, never TypeError/500
+        for unhashable in ([], {}):
+            for mutator_name in ("boll_dash", "ma_dash", "vwap_mode"):
+                mut_cfg = json.loads(fx["validSettingsPayload"]["chartIndicatorConfigRaw"])
+                if mutator_name == "boll_dash":
+                    mut_cfg["main"]["boll"]["upperStyle"]["dashStyle"] = unhashable
+                elif mutator_name == "ma_dash":
+                    mut_cfg["main"]["maLines"][0]["dashStyle"] = unhashable
+                else:
+                    mut_cfg["main"]["vwap"]["mode"] = unhashable
+                with pytest.raises(SyncError) as exc_enum:
+                    parse_settings_put_request(
+                        json.dumps(
+                            {
+                                "expectedVersion": 0,
+                                "payload": {
+                                    **fx["validSettingsPayload"],
+                                    "chartIndicatorConfigRaw": json.dumps(mut_cfg),
+                                },
+                            }
+                        ).encode("utf-8")
+                    )
+                assert exc_enum.value.status_code == 422

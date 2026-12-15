@@ -526,3 +526,16 @@ def test_sync_state_openapi_schemas_validate_real_clears_nulls_and_reject_omissi
             {"$ref": f"#/components/schemas/{err_schema}"},
             {"error": code, "currentVersion": 0, "current": None},
         )
+
+    # 4) SyncReviewArchivePayload requires working and/or saved non-null
+    _validate(
+        {"$ref": "#/components/schemas/SyncReviewArchivePayload"},
+        {"working": fx["validReviewArchivePayload"]["working"], "saved": None},
+    )
+    _validate(
+        {"$ref": "#/components/schemas/SyncReviewArchivePayload"},
+        {"working": None, "saved": fx["validReviewArchivePayload"]["saved"]},
+    )
+    for bad_arch in ({"working": None, "saved": None}, {}):
+        with pytest.raises(Exception):
+            _validate({"$ref": "#/components/schemas/SyncReviewArchivePayload"}, bad_arch)

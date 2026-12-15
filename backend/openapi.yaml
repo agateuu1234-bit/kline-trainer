@@ -3053,6 +3053,15 @@ components:
     SyncReviewArchivePayload:
       type: object
       additionalProperties: false
+      anyOf:
+        - required: [working]
+          properties:
+            working:
+              $ref: '#/components/schemas/SyncReviewArchiveWorking'
+        - required: [saved]
+          properties:
+            saved:
+              $ref: '#/components/schemas/SyncReviewArchiveSaved'
       properties:
         working:
           oneOf:

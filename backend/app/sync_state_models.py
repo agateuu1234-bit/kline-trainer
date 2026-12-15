@@ -626,7 +626,7 @@ def _validate_indicator_line_style(d: Any, *, context: str) -> None:
         raise SyncError(422, "validation_error", f"{context} keys invalid")
     _require_int64_range(d, "colorIndex", min_val=INT64_MIN, max_val=INT64_MAX, context=context)
     _require_int64_range(d, "lineWidth", min_val=0, max_val=6, context=context)
-    if d["dashStyle"] not in VALID_INDICATOR_DASH_STYLES:
+    if not isinstance(d["dashStyle"], str) or d["dashStyle"] not in VALID_INDICATOR_DASH_STYLES:
         raise SyncError(422, "validation_error", f"{context}.dashStyle invalid")
     _validate_optional_hex_field(d, "customColorHex", context=context)
 
@@ -663,7 +663,7 @@ def _validate_ma_line_slots(lines: Any, *, context: str) -> None:
         _require_int64_range(item, "period", min_val=1, max_val=INT64_MAX, context=ctx)
         _require_int64_range(item, "colorIndex", min_val=INT64_MIN, max_val=INT64_MAX, context=ctx)
         _require_int64_range(item, "lineWidth", min_val=0, max_val=6, context=ctx)
-        if item["dashStyle"] not in VALID_INDICATOR_DASH_STYLES:
+        if not isinstance(item["dashStyle"], str) or item["dashStyle"] not in VALID_INDICATOR_DASH_STYLES:
             raise SyncError(422, "validation_error", f"{ctx}.dashStyle invalid")
         _validate_optional_hex_field(item, "customColorHex", context=ctx)
 
@@ -688,7 +688,7 @@ def _validate_typed_chart_struct(d: Any, field_spec: dict[str, str], *, context:
         elif kind == "maSlots":
             _validate_ma_line_slots(d[field_name], context=f"{context}.{field_name}")
         elif kind == "vwapMode":
-            if d[field_name] not in VALID_VWAP_MODES:
+            if not isinstance(d[field_name], str) or d[field_name] not in VALID_VWAP_MODES:
                 raise SyncError(422, "validation_error", f"{context}.{field_name} invalid")
 
 
@@ -780,12 +780,17 @@ def _validate_and_canonicalize_period_pane_config_raw(raw: str) -> str:
         or not all(isinstance(p, str) and p in VALID_PERIODS for p in enabled_order)
     ):
         raise SyncError(422, "validation_error", "periodPaneConfig.enabledOrder invalid")
-    if obj["defaultPaneMode"] not in ("dual", "single"):
+    if not isinstance(obj["defaultPaneMode"], str) or obj["defaultPaneMode"] not in ("dual", "single"):
         raise SyncError(422, "validation_error", "periodPaneConfig.defaultPaneMode must be dual or single")
     dual = obj["defaultDualPair"]
     if not isinstance(dual, dict) or set(dual.keys()) != {"upper", "lower"}:
         raise SyncError(422, "validation_error", "periodPaneConfig.defaultDualPair invalid")
-    if dual["upper"] not in VALID_PERIODS or dual["lower"] not in VALID_PERIODS:
+    if (
+        not isinstance(dual["upper"], str)
+        or dual["upper"] not in VALID_PERIODS
+        or not isinstance(dual["lower"], str)
+        or dual["lower"] not in VALID_PERIODS
+    ):
         raise SyncError(422, "validation_error", "periodPaneConfig.defaultDualPair periods invalid")
     if not isinstance(obj["defaultSinglePeriod"], str) or obj["defaultSinglePeriod"] not in VALID_PERIODS:
         raise SyncError(422, "validation_error", "periodPaneConfig.defaultSinglePeriod invalid")
@@ -815,13 +820,17 @@ def _validate_and_canonicalize_period_pane_state_raw(raw: str) -> str:
         if set(mode.keys()) != {"kind"}:
             raise SyncError(422, "validation_error", "periodPaneState.paneMode dual has unexpected keys")
     elif mode["kind"] == "single":
-        if set(mode.keys()) != {"kind", "panel"} or mode.get("panel") not in ("upper", "lower"):
+        if (
+            set(mode.keys()) != {"kind", "panel"}
+            or not isinstance(mode.get("panel"), str)
+            or mode.get("panel") not in ("upper", "lower")
+        ):
             raise SyncError(422, "validation_error", "periodPaneState.paneMode single requires panel upper|lower")
     else:
         raise SyncError(422, "validation_error", "periodPaneState.paneMode.kind must be dual or single")
-    if obj["activePanel"] not in ("upper", "lower"):
+    if not isinstance(obj["activePanel"], str) or obj["activePanel"] not in ("upper", "lower"):
         raise SyncError(422, "validation_error", "periodPaneState.activePanel must be upper or lower")
-    if obj["singlePaneReturnSide"] not in ("upper", "lower"):
+    if not isinstance(obj["singlePaneReturnSide"], str) or obj["singlePaneReturnSide"] not in ("upper", "lower"):
         raise SyncError(422, "validation_error", "periodPaneState.singlePaneReturnSide must be upper or lower")
 
     text, _ = canonical_json_bytes_text(normalize_signed_zero(obj))

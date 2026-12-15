@@ -128,6 +128,7 @@ def test_pg_state_01_fresh_vs_migrated_parity_and_lossy_roundtrip_524288_boundar
             async with _temp_pg_db(setup_mode=mode) as (admin_dsn, role_dsn, _role_name):
                 adm_conn = await asyncpg.connect(admin_dsn)
                 role_pool = await asyncpg.create_pool(role_dsn, min_size=1, max_size=4)
+                orig_overrides = dict(main.app.dependency_overrides)
                 try:
                     sha = await verify_business_catalog_fingerprint(adm_conn)
                     assert sha == CANONICAL_BUSINESS_CATALOG_SHA256
@@ -135,113 +136,139 @@ def test_pg_state_01_fresh_vs_migrated_parity_and_lossy_roundtrip_524288_boundar
                     auth_repo = AsyncpgAuthRepository(role_pool)
                     settled_repo = AsyncpgSyncSettledRepository(role_pool)
                     state_repo = AsyncpgSyncStateRepository(role_pool)
+                    limiter = BoundedSlidingWindowRateLimiter(
+                        enabled=False,
+                        window_seconds=60,
+                        ip_max_requests=100,
+                        user_max_requests=100,
+                        auth_ip_max_requests=100,
+                        auth_email_max_requests=100,
+                    )
+                    main.app.dependency_overrides[routes.get_settings] = lambda: settings
+                    main.app.dependency_overrides[routes.get_rate_limiter] = lambda: limiter
+                    main.app.dependency_overrides[auth_routes.get_auth_repository] = lambda: auth_repo
+                    main.app.dependency_overrides[sync_settled_routes.get_sync_repo] = lambda: settled_repo
+                    main.app.dependency_overrides[sync_state_routes.get_state_repo] = lambda: state_repo
+
                     uid = await _create_pg_user(auth_repo, f"state-{mode}@example.com")
                     await _seed_settled_epoch_and_record(
                         settled_repo, uid, epoch_id=e1, record_id=r1, settings=settings
                     )
+                    tok = mint_access_token(
+                        settings,
+                        user_id=uid,
+                        auth_time=int(datetime.now(timezone.utc).timestamp()),
+                    )
+                    hdrs = {"Authorization": f"Bearer {tok}"}
 
-                    # Roundtrip settings, pending_training, review_archive (with unknown toolType & \u0066utureKey)
-                    s_res = await state_repo.put_settings(
-                        uid,
-                        parse_settings_put_request(
-                            json.dumps({"expectedVersion": 0, "payload": fx["validSettingsPayload"]}).encode("utf-8")
-                        ),
-                        settings=settings,
-                    )
-                    assert s_res.version == 1
+                    transport = httpx.ASGITransport(app=main.app)
+                    async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+                        # 1) Full Swift ChartIndicatorConfig PUT + GET readback over HTTP -> PG
+                        s_put = await client.put(
+                            "/sync/state/settings",
+                            headers=hdrs,
+                            json={"expectedVersion": 0, "payload": fx["validSettingsPayload"]},
+                        )
+                        assert s_put.status_code == 200
+                        assert s_put.json()["version"] == 1
+                        s_pull = await client.get("/sync/state?since_state_seq=0&limit=10", headers=hdrs)
+                        assert s_pull.status_code == 200
+                        cfg_pulled = json.loads(s_pull.json()["settings"]["payload"]["chartIndicatorConfigRaw"])
+                        assert len(cfg_pulled["main"]["maLines"]) == 6
+                        assert len(cfg_pulled["subChartParams"]) == 22
 
-                    # Boundary test on review_archive: exact 524288 accepted, 524289 -> 413
-                    base = dict(fx["validReviewArchivePayload"])
-                    base["saved"] = dict(base["saved"])
-                    base["saved"]["unknownTopLevel"] = [{"key": "pad", "rawValue": '""'}]
-                    req_probe = parse_review_archive_put_request(
-                        json.dumps({"expectedVersion": 0, "payload": base}).encode("utf-8")
-                    )
-                    _, base_bytes = canonical_json_bytes_text(
-                        canonical_review_archive_payload_to_dict(req_probe.payload)
-                    )
-                    pad_str = "a" * (524288 - base_bytes)
-                    base["saved"]["unknownTopLevel"] = [{"key": "pad", "rawValue": json.dumps(pad_str)}]
-                    ok_arch = await state_repo.put_review_archive(
-                        uid,
-                        r1,
-                        parse_review_archive_put_request(
+                        # 2) Boundary test on review_archive: exact 524288 PUT/GET/409/413 over HTTP against real PG
+                        base = dict(fx["validReviewArchivePayload"])
+                        base["saved"] = dict(base["saved"])
+                        base["saved"]["unknownTopLevel"] = [{"key": "pad", "rawValue": '""'}]
+                        req_probe = parse_review_archive_put_request(
                             json.dumps({"expectedVersion": 0, "payload": base}).encode("utf-8")
-                        ),
-                        settings=settings,
-                    )
-                    assert ok_arch.version == 1
-                    assert ok_arch.payload["working"]["unknownTopLevel"][0]["key"] == r"\u0066utureKey"
-                    assert "futureExperimentalTool" in ok_arch.payload["working"]["lossyRaw"]
+                        )
+                        _, base_bytes = canonical_json_bytes_text(
+                            canonical_review_archive_payload_to_dict(req_probe.payload)
+                        )
+                        pad_str = "a" * (524288 - base_bytes)
+                        base["saved"]["unknownTopLevel"] = [{"key": "pad", "rawValue": json.dumps(pad_str)}]
+                        put_ok = await client.put(
+                            f"/sync/state/review-archives/{r1}",
+                            headers=hdrs,
+                            json={"expectedVersion": 0, "payload": base},
+                        )
+                        assert put_ok.status_code == 200
+                        ok_body = put_ok.json()
+                        assert ok_body["version"] == 1
+                        assert ok_body["payload"]["working"]["unknownTopLevel"][0]["key"] == r"\u0066utureKey"
+                        assert "futureExperimentalTool" in ok_body["payload"]["working"]["lossyRaw"]
 
-                    # Verify real PG JSONB readback via pull_state AND 409 current equals exact 524,288 canonical bytes
-                    pulled = await state_repo.pull_state(
-                        uid,
-                        since_state_seq=0,
-                        limit=10,
-                        namespaces=("review_archives",),
-                        at_settled_seq=None,
-                        max_state_seq=None,
-                        cursor=None,
-                        settings=settings,
-                    )
-                    assert len(pulled.reviewArchives) == 1
-                    pulled_arch = pulled.reviewArchives[0]
-                    assert pulled_arch.version == 1
-                    _, pulled_bytes = canonical_json_bytes_text(pulled_arch.payload)
-                    assert pulled_bytes == 524_288
-                    assert pulled_arch.payload == ok_arch.payload
+                        # 3) HTTP GET /sync/state readback from PG JSONB preserves exact 524,288 bytes
+                        pulled = await client.get(
+                            "/sync/state?since_state_seq=0&limit=10&namespaces=review_archives",
+                            headers=hdrs,
+                        )
+                        assert pulled.status_code == 200
+                        pulled_body = pulled.json()
+                        assert len(pulled_body["reviewArchives"]) == 1
+                        pulled_arch = pulled_body["reviewArchives"][0]
+                        assert pulled_arch["version"] == 1
+                        _, pulled_bytes = canonical_json_bytes_text(pulled_arch["payload"])
+                        assert pulled_bytes == 524_288
+                        assert pulled_arch["payload"] == ok_body["payload"]
 
-                    with pytest.raises(SyncError) as exc_409:
-                        await state_repo.put_review_archive(
+                        # 4) Stale HTTP PUT -> FastAPI 409 serializer returns exact 524,288-byte current snapshot
+                        resp_409 = await client.put(
+                            f"/sync/state/review-archives/{r1}",
+                            headers=hdrs,
+                            json={"expectedVersion": 0, "payload": base},
+                        )
+                        assert resp_409.status_code == 409
+                        body_409 = resp_409.json()
+                        assert body_409["error"] == "version_conflict"
+                        assert body_409["currentVersion"] == 1
+                        assert body_409["current"]["payload"] == ok_body["payload"]
+                        _, conflict_bytes = canonical_json_bytes_text(body_409["current"]["payload"])
+                        assert conflict_bytes == 524_288
+
+                        before_413_row = await role_pool.fetchrow(
+                            "SELECT version, state_seq, payload_bytes FROM public.sync_review_archives WHERE user_id = $1 AND archive_id = $2",
                             uid,
                             r1,
-                            parse_review_archive_put_request(
-                                json.dumps({"expectedVersion": 0, "payload": base}).encode("utf-8")
-                            ),
-                            settings=settings,
                         )
-                    assert exc_409.value.status_code == 409
-                    assert exc_409.value.extra["current"]["payload"] == ok_arch.payload
-                    _, conflict_bytes = canonical_json_bytes_text(exc_409.value.extra["current"]["payload"])
-                    assert conflict_bytes == 524_288
+                        before_413_user = await role_pool.fetchrow(
+                            "SELECT sync_payload_bytes, sync_live_review_archives, sync_total_review_archives, state_seq_watermark FROM public.users WHERE user_id = $1",
+                            uid,
+                        )
+                        before_413_seq = await role_pool.fetchrow(
+                            "SELECT last_value, is_called FROM public.sync_state_seq"
+                        )
 
-                    before_413_row = await role_pool.fetchrow(
-                        "SELECT version, state_seq, payload_bytes FROM public.sync_review_archives WHERE user_id = $1 AND archive_id = $2",
-                        uid,
-                        r1,
-                    )
-                    before_413_user = await role_pool.fetchrow(
-                        "SELECT sync_payload_bytes, sync_live_review_archives, sync_total_review_archives, state_seq_watermark FROM public.users WHERE user_id = $1",
-                        uid,
-                    )
+                        # 5) Exact 524,289-byte HTTP PUT -> 413 payload_too_large with zero row/counter/sequence mutation
+                        base["saved"]["unknownTopLevel"] = [{"key": "pad", "rawValue": json.dumps(pad_str + "b")}]
+                        resp_413 = await client.put(
+                            f"/sync/state/review-archives/{r1}",
+                            headers=hdrs,
+                            json={"expectedVersion": 1, "payload": base},
+                        )
+                        assert resp_413.status_code == 413
+                        assert resp_413.json()["error"] == "payload_too_large"
 
-                    base["saved"]["unknownTopLevel"] = [{"key": "pad", "rawValue": json.dumps(pad_str + "b")}]
-                    with pytest.raises(SyncError) as exc_413:
-                        await state_repo.put_review_archive(
+                        after_413_row = await role_pool.fetchrow(
+                            "SELECT version, state_seq, payload_bytes FROM public.sync_review_archives WHERE user_id = $1 AND archive_id = $2",
                             uid,
                             r1,
-                            parse_review_archive_put_request(
-                                json.dumps({"expectedVersion": 1, "payload": base}).encode("utf-8")
-                            ),
-                            settings=settings,
                         )
-                    assert exc_413.value.status_code == 413
-                    assert exc_413.value.code == "payload_too_large"
-
-                    # Verify 524,289 rejection caused zero DB mutation across row & user counters/watermark
-                    after_413_row = await role_pool.fetchrow(
-                        "SELECT version, state_seq, payload_bytes FROM public.sync_review_archives WHERE user_id = $1 AND archive_id = $2",
-                        uid,
-                        r1,
-                    )
-                    after_413_user = await role_pool.fetchrow(
-                        "SELECT sync_payload_bytes, sync_live_review_archives, sync_total_review_archives, state_seq_watermark FROM public.users WHERE user_id = $1",
-                        uid,
-                    )
-                    assert dict(after_413_row) == dict(before_413_row)
-                    assert dict(after_413_user) == dict(before_413_user)
+                        after_413_user = await role_pool.fetchrow(
+                            "SELECT sync_payload_bytes, sync_live_review_archives, sync_total_review_archives, state_seq_watermark FROM public.users WHERE user_id = $1",
+                            uid,
+                        )
+                        after_413_seq = await role_pool.fetchrow(
+                            "SELECT last_value, is_called FROM public.sync_state_seq"
+                        )
+                        assert dict(after_413_row) == dict(before_413_row)
+                        assert dict(after_413_user) == dict(before_413_user)
+                        assert dict(after_413_seq) == dict(before_413_seq)
                 finally:
+                    main.app.dependency_overrides.clear()
+                    main.app.dependency_overrides.update(orig_overrides)
                     await role_pool.close()
                     await adm_conn.close()
 

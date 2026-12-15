@@ -493,3 +493,53 @@ def test_real_local_tcp_sync_state_2mib_body_limit_middleware(isolated_app):
     finally:
         server.should_exit = True
         th.join(timeout=5.0)
+
+
+def test_http_unhashable_chart_and_pane_enum_values_return_422_and_full_swift_fixture_roundtrips(isolated_app):
+    """HTTP PUT /sync/state/settings must return 422 (never 500) on []/{} enum values and roundtrip full Swift fixture."""
+    fx = _load_state_fx()
+    client, _auth, _settled, _state, _cfg = isolated_app
+    headers = _register_and_headers(client)
+
+    for unhashable in ([], {}):
+        for mut_target in ("lineStyle_dash", "maSlot_dash", "vwap_mode"):
+            mut_cfg = json.loads(fx["validSettingsPayload"]["chartIndicatorConfigRaw"])
+            if mut_target == "lineStyle_dash":
+                mut_cfg["main"]["boll"]["upperStyle"]["dashStyle"] = unhashable
+            elif mut_target == "maSlot_dash":
+                mut_cfg["main"]["maLines"][0]["dashStyle"] = unhashable
+            else:
+                mut_cfg["main"]["vwap"]["mode"] = unhashable
+            resp = client.put(
+                "/sync/state/settings",
+                headers=headers,
+                json={
+                    "expectedVersion": 0,
+                    "payload": {**fx["validSettingsPayload"], "chartIndicatorConfigRaw": json.dumps(mut_cfg)},
+                },
+            )
+            assert resp.status_code == 422, (mut_target, unhashable, resp.text)
+
+        mut_pane = json.loads(fx["validSettingsPayload"]["periodPaneConfigRaw"])
+        mut_pane["defaultDualPair"]["upper"] = unhashable
+        resp_pane = client.put(
+            "/sync/state/settings",
+            headers=headers,
+            json={
+                "expectedVersion": 0,
+                "payload": {**fx["validSettingsPayload"], "periodPaneConfigRaw": json.dumps(mut_pane)},
+            },
+        )
+        assert resp_pane.status_code == 422
+
+    ok_put = client.put(
+        "/sync/state/settings",
+        headers=headers,
+        json={"expectedVersion": 0, "payload": fx["validSettingsPayload"]},
+    )
+    assert ok_put.status_code == 200
+    pulled = client.get("/sync/state", headers=headers)
+    assert pulled.status_code == 200
+    cfg_back = json.loads(pulled.json()["settings"]["payload"]["chartIndicatorConfigRaw"])
+    assert len(cfg_back["main"]["maLines"]) == 6
+    assert len(cfg_back["subChartParams"]) == 22
