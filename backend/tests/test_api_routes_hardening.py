@@ -948,4 +948,4 @@ def test_main_lifespan_wires_and_clears_apple_auth_service(monkeypatch) -> None:
 
 
 def test_fastapi_app_version_matches_openapi_spec() -> None:
-    assert app.version == "1.7"
+    assert app.version == "1.8"

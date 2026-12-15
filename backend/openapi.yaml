@@ -1,10 +1,11 @@
 openapi: 3.0.3
 info:
   title: Kline Trainer API
-  version: "1.7"
+  version: "1.8"
   description: >
-    Kline Trainer 后端 REST API（OpenAPI v1.7 纯后端账号核心、Sign in with Apple 与多租户云就绪契约）。
-    详见 docs/superpowers/specs/2026-12-14-wp-b2-apple-auth-and-outbox-design.md。
+    Kline Trainer 后端 REST API（OpenAPI v1.8 纯后端账号核心、Sign in with Apple、多租户云就绪与跨设备同步 A 路已结算增量流契约）。
+    详见 docs/superpowers/specs/2026-12-14-wp-b2-apple-auth-and-outbox-design.md 与
+    docs/superpowers/specs/2026-12-15-wp-b3-sync-settled-stream-design.md。
 
     账号认证流程支持 `/auth/{register,login,refresh,logout,me,account}` 与 `/auth/apple/{challenge,link}` & `/auth/apple`
     （HS256 Bearer Access Token、RS256 Apple JWKS 验签、Refresh Token 家族轮换与复用吊销、加密持久化 Apple 吊销 Outbox）。
@@ -999,11 +1000,323 @@ paths:
               schema:
                 $ref: '#/components/schemas/ReadinessResponse'
         '503':
-          description: 数据库探针超时/失败、未完成 0007/0008 迁移或本地存储目录不可用
+          description: 数据库探针超时/失败、未完成 0007/0008/0009/0010 迁移或本地存储目录不可用
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ReadinessResponse'
+
+  /sync/settled/push:
+    post:
+      summary: 原子推送跨设备同步 A 路已结算轮次/记录/交易流水与级联删除墓碑
+      operationId: syncSettledPush
+      tags: [sync]
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SettledPushRequest'
+      responses:
+        '200':
+          description: 原子提交成功（含逐条 applied/idempotent 结果与 settled_seq_watermark）
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+            Pragma:
+              schema:
+                type: string
+                enum: [no-cache]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SettledPushResponse'
+        '401':
+          description: 未认证、Bearer Token 无效或账户已停用/删除（禁止匿名 legacy_compat 访问）
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+            Pragma:
+              schema:
+                type: string
+                enum: [no-cache]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SyncErrorResponse'
+        '405':
+          description: 方法不允许
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+            Pragma:
+              schema:
+                type: string
+                enum: [no-cache]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SyncErrorResponse'
+        '409':
+          description: 业务不变量冲突、CAS 版本冲突、墓碑禁止复用或配额超限
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+            Pragma:
+              schema:
+                type: string
+                enum: [no-cache]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SyncErrorResponse'
+        '413':
+          description: /sync/* 请求体超过 2 MiB（2097152 字节）
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+            Pragma:
+              schema:
+                type: string
+                enum: [no-cache]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SyncErrorResponse'
+        '422':
+          description: 请求格式、UUID 小写规范、UAX #29 元数据或 ReviewLedger 账本折叠校验失败
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+            Pragma:
+              schema:
+                type: string
+                enum: [no-cache]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SyncErrorResponse'
+        '429':
+          description: 触发限流
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+            Pragma:
+              schema:
+                type: string
+                enum: [no-cache]
+            Retry-After:
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SyncErrorResponse'
+        '500':
+          description: 服务端未预期内部错误
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+            Pragma:
+              schema:
+                type: string
+                enum: [no-cache]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SyncErrorResponse'
+        '503':
+          description: 数据库或关键依赖暂时不可用
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+            Pragma:
+              schema:
+                type: string
+                enum: [no-cache]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SyncErrorResponse'
+
+  /sync/settled/pull:
+    get:
+      summary: 按父先于子拓扑顺序分页拉取跨设备同步 A 路增量、父闭包与级联删除墓碑
+      operationId: syncSettledPull
+      tags: [sync]
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: since_seq
+          in: query
+          required: false
+          description: 已消费的最大 sync_seq 游标（默认 0）
+          schema:
+            type: integer
+            format: int64
+            minimum: 0
+            default: 0
+        - name: limit
+          in: query
+          required: false
+          description: 每页最大增量条数（1..500，默认 100）
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 500
+            default: 100
+        - name: active_epoch_id
+          in: query
+          required: false
+          description: 客户端当前持有的服务端活跃 epoch_id（规范小写 UUID）；客户端本地存在已映射活跃轮次时必须传入以获取活跃轮次切换与删除收敛闭包，仅在本地无已映射活跃轮次时省略
+          schema:
+            type: string
+            format: uuid
+            pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+      responses:
+        '200':
+          description: 拓扑分页拉取结果（附带父实体闭包与 O(1) 活跃轮次迁移闭包）
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+            Pragma:
+              schema:
+                type: string
+                enum: [no-cache]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SettledPullResponse'
+        '401':
+          description: 未认证、Bearer Token 无效或账户已停用/删除（禁止匿名 legacy_compat 访问）
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+            Pragma:
+              schema:
+                type: string
+                enum: [no-cache]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SyncErrorResponse'
+        '405':
+          description: 方法不允许
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+            Pragma:
+              schema:
+                type: string
+                enum: [no-cache]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SyncErrorResponse'
+        '413':
+          description: 请求体超过 /sync/* 2 MiB 上限
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+            Pragma:
+              schema:
+                type: string
+                enum: [no-cache]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SyncErrorResponse'
+        '422':
+          description: 查询参数类型、范围或小写 UUID 格式校验失败
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+            Pragma:
+              schema:
+                type: string
+                enum: [no-cache]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SyncErrorResponse'
+        '429':
+          description: 触发限流
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+            Pragma:
+              schema:
+                type: string
+                enum: [no-cache]
+            Retry-After:
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SyncErrorResponse'
+        '500':
+          description: 服务端未预期内部错误
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+            Pragma:
+              schema:
+                type: string
+                enum: [no-cache]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SyncErrorResponse'
+        '503':
+          description: 数据库暂时不可用
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+            Pragma:
+              schema:
+                type: string
+                enum: [no-cache]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SyncErrorResponse'
 
 components:
   securitySchemes:
@@ -1330,3 +1643,695 @@ components:
             - payload_too_large
             - service_unavailable
             - apple_identity_conflict
+
+    EpochPayload:
+      type: object
+      additionalProperties: false
+      required:
+        - epochNumber
+        - initialCapital
+        - startedAt
+        - status
+        - revision
+      properties:
+        epochNumber:
+          type: integer
+          minimum: 1
+          maximum: 2147483647
+        customName:
+          type: string
+          nullable: true
+          maxLength: 512
+        note:
+          type: string
+          nullable: true
+          maxLength: 2048
+        initialCapital:
+          type: number
+          format: double
+          exclusiveMinimum: true
+          minimum: 0
+        startedAt:
+          type: integer
+          format: int64
+          minimum: 0
+        endedAt:
+          type: integer
+          format: int64
+          nullable: true
+          minimum: 0
+        status:
+          type: string
+          enum: [active, archived]
+        revision:
+          type: integer
+          minimum: 1
+          maximum: 2147483647
+
+    FeeSnapshotPayload:
+      type: object
+      additionalProperties: false
+      required: [commissionRate, minCommissionEnabled]
+      properties:
+        commissionRate:
+          type: number
+          format: double
+          minimum: 0
+        minCommissionEnabled:
+          type: boolean
+
+    RecordPayload:
+      type: object
+      additionalProperties: false
+      required:
+        - trainingSetFilename
+        - trainingSetSchemaVersion
+        - createdAt
+        - stockCode
+        - stockName
+        - startYear
+        - startMonth
+        - totalCapital
+        - profit
+        - returnRate
+        - maxDrawdown
+        - buyCount
+        - sellCount
+        - feeSnapshot
+        - finalTick
+        - epochId
+        - epochRevision
+      properties:
+        trainingSetFilename:
+          type: string
+          minLength: 5
+          maxLength: 255
+        trainingSetSchemaVersion:
+          type: integer
+          minimum: 1
+          maximum: 100
+        createdAt:
+          type: integer
+          format: int64
+          minimum: 0
+        stockCode:
+          type: string
+          minLength: 1
+          maxLength: 16
+        stockName:
+          type: string
+          minLength: 1
+          maxLength: 64
+        startYear:
+          type: integer
+          minimum: 1900
+          maximum: 2200
+        startMonth:
+          type: integer
+          minimum: 1
+          maximum: 12
+        totalCapital:
+          type: number
+          format: double
+          exclusiveMinimum: true
+          minimum: 0
+        profit:
+          type: number
+          format: double
+        returnRate:
+          type: number
+          format: double
+        maxDrawdown:
+          type: number
+          format: double
+          minimum: -1.000001
+          maximum: 0.0
+        buyCount:
+          type: integer
+          minimum: 0
+          maximum: 2147483647
+        sellCount:
+          type: integer
+          minimum: 0
+          maximum: 2147483647
+        feeSnapshot:
+          $ref: '#/components/schemas/FeeSnapshotPayload'
+        finalTick:
+          type: integer
+          minimum: 0
+          maximum: 2147483647
+        epochId:
+          type: string
+          format: uuid
+          pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+        epochRevision:
+          type: integer
+          minimum: 1
+          maximum: 2147483647
+
+    TradeOpPayload:
+      type: object
+      additionalProperties: false
+      required:
+        - globalTick
+        - period
+        - direction
+        - price
+        - shares
+        - positionTier
+        - commission
+        - stampDuty
+        - totalCost
+        - createdAt
+      properties:
+        globalTick:
+          type: integer
+          minimum: 0
+          maximum: 2147483647
+        period:
+          type: string
+          enum: [monthly, weekly, daily, 60m, 30m, 15m, 5m, 3m, 1m]
+        direction:
+          type: string
+          enum: [buy, sell]
+        price:
+          type: number
+          format: double
+          exclusiveMinimum: true
+          minimum: 0
+        shares:
+          type: integer
+          minimum: 1
+          maximum: 2147483647
+        positionTier:
+          type: string
+          enum: [1/5, 2/5, 3/5, 4/5, 5/5]
+        commission:
+          type: number
+          format: double
+          minimum: 0
+        stampDuty:
+          type: number
+          format: double
+          minimum: 0
+        totalCost:
+          type: number
+          format: double
+        createdAt:
+          type: integer
+          format: int64
+          minimum: 0
+
+    TradeOpPushItem:
+      type: object
+      additionalProperties: false
+      required: [op_id, op_index, payloadVersion, payload]
+      properties:
+        op_id:
+          type: string
+          format: uuid
+          pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+        op_index:
+          type: integer
+          minimum: 0
+          maximum: 2147483647
+        payloadVersion:
+          type: integer
+          enum: [1]
+        payload:
+          $ref: '#/components/schemas/TradeOpPayload'
+
+    EpochCreateOp:
+      type: object
+      additionalProperties: false
+      required: [kind, payloadVersion, epoch_id, payload]
+      properties:
+        kind:
+          type: string
+          enum: [epoch_create]
+        payloadVersion:
+          type: integer
+          enum: [1]
+        epoch_id:
+          type: string
+          format: uuid
+          pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+        payload:
+          $ref: '#/components/schemas/EpochPayload'
+
+    EpochUpdateOp:
+      type: object
+      additionalProperties: false
+      required: [kind, payloadVersion, epoch_id, base_epoch_version, custom_name, note]
+      properties:
+        kind:
+          type: string
+          enum: [epoch_update]
+        payloadVersion:
+          type: integer
+          enum: [1]
+        epoch_id:
+          type: string
+          format: uuid
+          pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+        base_epoch_version:
+          type: integer
+          minimum: 1
+          maximum: 2147483647
+        custom_name:
+          type: string
+          nullable: true
+          maxLength: 512
+        note:
+          type: string
+          nullable: true
+          maxLength: 2048
+
+    EpochRolloverOp:
+      type: object
+      additionalProperties: false
+      required: [kind, payloadVersion, retire_epoch_id, base_epoch_version, ended_at, new_epoch_id, new_payload]
+      properties:
+        kind:
+          type: string
+          enum: [epoch_rollover]
+        payloadVersion:
+          type: integer
+          enum: [1]
+        retire_epoch_id:
+          type: string
+          format: uuid
+          pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+        base_epoch_version:
+          type: integer
+          minimum: 1
+          maximum: 2147483647
+        ended_at:
+          type: integer
+          format: int64
+          minimum: 0
+        new_epoch_id:
+          type: string
+          format: uuid
+          pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+        new_payload:
+          $ref: '#/components/schemas/EpochPayload'
+
+    EpochResetEmptyOp:
+      type: object
+      additionalProperties: false
+      required: [kind, payloadVersion, epoch_id, base_epoch_version, started_at, initial_capital, custom_name, note]
+      properties:
+        kind:
+          type: string
+          enum: [epoch_reset_empty]
+        payloadVersion:
+          type: integer
+          enum: [1]
+        epoch_id:
+          type: string
+          format: uuid
+          pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+        base_epoch_version:
+          type: integer
+          minimum: 1
+          maximum: 2147483647
+        started_at:
+          type: integer
+          format: int64
+          minimum: 0
+        initial_capital:
+          type: number
+          format: double
+          exclusiveMinimum: true
+          minimum: 0
+        custom_name:
+          type: string
+          nullable: true
+          maxLength: 512
+        note:
+          type: string
+          nullable: true
+          maxLength: 2048
+
+    EpochDeleteOp:
+      type: object
+      additionalProperties: false
+      required: [kind, payloadVersion, epoch_id, base_epoch_version]
+      properties:
+        kind:
+          type: string
+          enum: [epoch_delete]
+        payloadVersion:
+          type: integer
+          enum: [1]
+        epoch_id:
+          type: string
+          format: uuid
+          pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+        base_epoch_version:
+          type: integer
+          minimum: 1
+          maximum: 2147483647
+
+    RecordCreateOp:
+      type: object
+      additionalProperties: false
+      required: [kind, payloadVersion, record_id, epoch_id, epoch_revision, record, trade_operations]
+      properties:
+        kind:
+          type: string
+          enum: [record_create]
+        payloadVersion:
+          type: integer
+          enum: [1]
+        record_id:
+          type: string
+          format: uuid
+          pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+        epoch_id:
+          type: string
+          format: uuid
+          pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+        epoch_revision:
+          type: integer
+          minimum: 1
+          maximum: 2147483647
+        record:
+          $ref: '#/components/schemas/RecordPayload'
+        trade_operations:
+          type: array
+          items:
+            $ref: '#/components/schemas/TradeOpPushItem'
+
+    SettledPushOp:
+      oneOf:
+        - $ref: '#/components/schemas/EpochCreateOp'
+        - $ref: '#/components/schemas/EpochUpdateOp'
+        - $ref: '#/components/schemas/EpochRolloverOp'
+        - $ref: '#/components/schemas/EpochResetEmptyOp'
+        - $ref: '#/components/schemas/EpochDeleteOp'
+        - $ref: '#/components/schemas/RecordCreateOp'
+      discriminator:
+        propertyName: kind
+        mapping:
+          epoch_create: '#/components/schemas/EpochCreateOp'
+          epoch_update: '#/components/schemas/EpochUpdateOp'
+          epoch_rollover: '#/components/schemas/EpochRolloverOp'
+          epoch_reset_empty: '#/components/schemas/EpochResetEmptyOp'
+          epoch_delete: '#/components/schemas/EpochDeleteOp'
+          record_create: '#/components/schemas/RecordCreateOp'
+
+    SettledPushRequest:
+      type: object
+      additionalProperties: false
+      required: [ops]
+      properties:
+        ops:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/SettledPushOp'
+
+    SettledPushResultItem:
+      type: object
+      additionalProperties: false
+      required: [op_index, kind, status, sync_seq]
+      properties:
+        op_index:
+          type: integer
+          minimum: 0
+        kind:
+          type: string
+          enum: [epoch_create, epoch_update, epoch_rollover, epoch_reset_empty, epoch_delete, record_create]
+        status:
+          type: string
+          enum: [applied, idempotent]
+        sync_seq:
+          type: integer
+          format: int64
+          minimum: 1
+        epoch_version:
+          type: integer
+          nullable: true
+          minimum: 1
+        revision:
+          type: integer
+          nullable: true
+          minimum: 1
+
+    SettledPushResponse:
+      type: object
+      additionalProperties: false
+      required: [results, settled_seq_watermark]
+      properties:
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/SettledPushResultItem'
+        settled_seq_watermark:
+          type: integer
+          format: int64
+          minimum: 0
+
+    EpochItem:
+      type: object
+      additionalProperties: false
+      required:
+        - epoch_id
+        - epoch_number
+        - revision
+        - epoch_version
+        - status
+        - current_capital
+        - last_record_id
+        - supersedes_epoch_id
+        - created_seq
+        - archived_seq
+        - sync_seq
+        - payloadVersion
+        - payload
+      properties:
+        epoch_id:
+          type: string
+          format: uuid
+          pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+        epoch_number:
+          type: integer
+          minimum: 1
+        revision:
+          type: integer
+          minimum: 1
+        epoch_version:
+          type: integer
+          minimum: 1
+        status:
+          type: string
+          enum: [active, archived]
+        current_capital:
+          type: number
+          format: double
+        last_record_id:
+          type: string
+          format: uuid
+          nullable: true
+          pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+        supersedes_epoch_id:
+          type: string
+          format: uuid
+          nullable: true
+          pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+        created_seq:
+          type: integer
+          format: int64
+          minimum: 1
+        archived_seq:
+          type: integer
+          format: int64
+          nullable: true
+          minimum: 1
+        sync_seq:
+          type: integer
+          format: int64
+          minimum: 1
+        payloadVersion:
+          type: integer
+          enum: [1]
+        payload:
+          $ref: '#/components/schemas/EpochPayload'
+
+    RecordItem:
+      type: object
+      additionalProperties: false
+      required:
+        - record_id
+        - epoch_id
+        - epoch_revision
+        - sync_seq
+        - payloadVersion
+        - payload
+      properties:
+        record_id:
+          type: string
+          format: uuid
+          pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+        epoch_id:
+          type: string
+          format: uuid
+          pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+        epoch_revision:
+          type: integer
+          minimum: 1
+        sync_seq:
+          type: integer
+          format: int64
+          minimum: 1
+        payloadVersion:
+          type: integer
+          enum: [1]
+        payload:
+          $ref: '#/components/schemas/RecordPayload'
+
+    TradeOpItem:
+      type: object
+      additionalProperties: false
+      required:
+        - op_id
+        - record_id
+        - epoch_id
+        - op_index
+        - sync_seq
+        - payloadVersion
+        - payload
+      properties:
+        op_id:
+          type: string
+          format: uuid
+          pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+        record_id:
+          type: string
+          format: uuid
+          pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+        epoch_id:
+          type: string
+          format: uuid
+          pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+        op_index:
+          type: integer
+          minimum: 0
+        sync_seq:
+          type: integer
+          format: int64
+          minimum: 1
+        payloadVersion:
+          type: integer
+          enum: [1]
+        payload:
+          $ref: '#/components/schemas/TradeOpPayload'
+
+    DeletedIdentityItem:
+      type: object
+      additionalProperties: false
+      required:
+        - entity_type
+        - entity_id
+        - cascade_parent_epoch_id
+        - sync_seq
+      properties:
+        entity_type:
+          type: string
+          enum: [epoch, record, trade_operation]
+        entity_id:
+          type: string
+          format: uuid
+          pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+        cascade_parent_epoch_id:
+          type: string
+          format: uuid
+          nullable: true
+          pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+        sync_seq:
+          type: integer
+          format: int64
+          minimum: 1
+
+    SettledPullResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - epochs
+        - closure_epochs
+        - records
+        - trade_operations
+        - deleted_identities
+        - closure_deleted_identities
+        - next_seq
+        - settled_seq_watermark
+        - has_more
+      properties:
+        epochs:
+          type: array
+          items:
+            $ref: '#/components/schemas/EpochItem'
+        closure_epochs:
+          type: array
+          items:
+            $ref: '#/components/schemas/EpochItem'
+        records:
+          type: array
+          items:
+            $ref: '#/components/schemas/RecordItem'
+        trade_operations:
+          type: array
+          items:
+            $ref: '#/components/schemas/TradeOpItem'
+        deleted_identities:
+          type: array
+          items:
+            $ref: '#/components/schemas/DeletedIdentityItem'
+        closure_deleted_identities:
+          type: array
+          items:
+            $ref: '#/components/schemas/DeletedIdentityItem'
+        next_seq:
+          type: integer
+          format: int64
+          minimum: 0
+        settled_seq_watermark:
+          type: integer
+          format: int64
+          minimum: 0
+        has_more:
+          type: boolean
+
+    SyncErrorResponse:
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          type: string
+          enum:
+            - unauthorized
+            - validation_error
+            - rate_limited
+            - payload_too_large
+            - not_found
+            - method_not_allowed
+            - internal_error
+            - service_unavailable
+            - sync_quota_exceeded
+            - identity_tombstoned
+            - epoch_id_conflict
+            - epoch_transition_forbidden
+            - epoch_number_conflict
+            - epoch_not_found
+            - epoch_version_conflict
+            - epoch_not_active
+            - epoch_not_empty
+            - cannot_delete_active_epoch
+            - record_id_conflict
+            - epoch_archived
+            - stale_epoch_revision
+            - zero_opening_capital
+            - capital_chain_conflict

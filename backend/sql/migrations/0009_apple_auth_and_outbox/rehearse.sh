@@ -40,16 +40,14 @@ REPO_ROOT="$(git -C "${SCRIPT_DIR}" rev-parse --show-toplevel)"
 
 FORWARD_SQL="${SCRIPT_DIR}/forward.sql"
 ROLLBACK_SQL="${SCRIPT_DIR}/rollback.sql"
-P6B_SQL="${REPO_ROOT}/docs/runbooks/2026-08-24-qmt-nas-p6b-schema-shape-check.sql"
-SCHEMA_SQL="${REPO_ROOT}/backend/sql/schema.sql"
-CATALOG_FIXTURE="${REPO_ROOT}/backend/tests/fixtures/business_catalog_fingerprint.txt"
 
 PRE_0009_SHA="a145a51e"
+POST_0009_SHA="649d7efc89defc43f0b10eea3e38976e5955e3d7"
 PG_IMAGE="postgres:15.12"
 CONTAINER_NAME="kline-rehearse-0009-${$}-$(date +%s)"
 PG_PASSWORD="rehearse_0009_${$}"
 
-for f in "${FORWARD_SQL}" "${ROLLBACK_SQL}" "${P6B_SQL}" "${SCHEMA_SQL}" "${CATALOG_FIXTURE}"; do
+for f in "${FORWARD_SQL}" "${ROLLBACK_SQL}"; do
   if [ ! -f "${f}" ]; then
     echo "[FAIL] 找不到文件：${f}"
     exit 1
@@ -60,8 +58,29 @@ if ! git -C "${REPO_ROOT}" cat-file -e "${PRE_0009_SHA}^{commit}" 2>/dev/null; t
   echo "[FAIL] 仓库中找不到 pre-0009 提交 ${PRE_0009_SHA}"
   exit 1
 fi
+if ! git -C "${REPO_ROOT}" cat-file -e "${POST_0009_SHA}^{commit}" 2>/dev/null; then
+  echo "[FAIL] 仓库中找不到 post-0009 提交 ${POST_0009_SHA}"
+  exit 1
+fi
 
 TMP_DIR="$(mktemp -d)"
+
+P6B_SQL="${TMP_DIR}/p6b_0009.sql"
+SCHEMA_SQL="${TMP_DIR}/schema_0009.sql"
+CATALOG_FIXTURE="${TMP_DIR}/catalog_0009.txt"
+QMT_PILOT_DB_0009_PY="${TMP_DIR}/qmt_pilot_db_0009.py"
+
+git -C "${REPO_ROOT}" show "${POST_0009_SHA}:docs/runbooks/2026-08-24-qmt-nas-p6b-schema-shape-check.sql" > "${P6B_SQL}"
+git -C "${REPO_ROOT}" show "${POST_0009_SHA}:backend/sql/schema.sql" > "${SCHEMA_SQL}"
+git -C "${REPO_ROOT}" show "${POST_0009_SHA}:backend/tests/fixtures/business_catalog_fingerprint.txt" > "${CATALOG_FIXTURE}"
+git -C "${REPO_ROOT}" show "${POST_0009_SHA}:backend/qmt_pilot_db.py" > "${QMT_PILOT_DB_0009_PY}"
+
+for f in "${P6B_SQL}" "${SCHEMA_SQL}" "${CATALOG_FIXTURE}" "${QMT_PILOT_DB_0009_PY}"; do
+  if [ ! -s "${f}" ]; then
+    echo "[FAIL] 无法从 ${POST_0009_SHA} 提取基线文件：${f}"
+    exit 1
+  fi
+done
 
 cleanup() {
   local exit_code="${?}"
@@ -170,20 +189,24 @@ assert_sql_rejects() {
 }
 
 load_catalog_fp_sql() {
-  python3 - "${REPO_ROOT}" <<'PYEOF'
-import sys, pathlib
-sys.path.insert(0, str(pathlib.Path(sys.argv[1]) / "backend"))
-from qmt_pilot_db import _BUSINESS_CATALOG_FINGERPRINT_SQL
-sys.stdout.write(_BUSINESS_CATALOG_FINGERPRINT_SQL)
+  python3 - "${QMT_PILOT_DB_0009_PY}" <<'PYEOF'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("qmt_pilot_db_0009", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+assert spec.loader is not None
+spec.loader.exec_module(mod)
+sys.stdout.write(mod._BUSINESS_CATALOG_FINGERPRINT_SQL)
 PYEOF
 }
 
 load_canonical_catalog_sha() {
-  python3 - "${REPO_ROOT}" <<'PYEOF'
-import sys, pathlib
-sys.path.insert(0, str(pathlib.Path(sys.argv[1]) / "backend"))
-from qmt_pilot_db import CANONICAL_BUSINESS_CATALOG_SHA256
-print(CANONICAL_BUSINESS_CATALOG_SHA256)
+  python3 - "${QMT_PILOT_DB_0009_PY}" <<'PYEOF'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("qmt_pilot_db_0009", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+assert spec.loader is not None
+spec.loader.exec_module(mod)
+print(mod.CANONICAL_BUSINESS_CATALOG_SHA256)
 PYEOF
 }
 

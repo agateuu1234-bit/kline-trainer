@@ -4,10 +4,14 @@ klines@r:p:heap:default:-:false:false:false:false:false:true:true:2:18
 refresh_tokens@r:p:heap:default:-:false:false:false:false:false:true:true:5:9
 stock_coverage@r:p:heap:default:-:false:false:false:false:false:false:true:3:5
 stocks@r:p:heap:default:-:false:false:false:false:false:true:true:0:2
+sync_deleted_identities@r:p:heap:default:-:false:false:false:false:false:true:true:3:6
+sync_trade_operations@r:p:heap:default:-:false:false:false:false:false:true:true:4:8
+sync_training_epochs@r:p:heap:default:-:false:false:false:false:false:true:true:13:18
+sync_training_records@r:p:heap:default:-:false:false:false:false:false:true:true:4:8
 training_sets@r:p:heap:default:-:false:false:false:false:false:true:true:4:13
 user_identities@r:p:heap:default:-:false:false:false:false:false:true:true:4:8
 user_training_sets@r:p:heap:default:-:false:false:false:false:false:true:true:4:8
-users@r:p:heap:default:-:false:false:false:false:false:true:true:6:7
+users@r:p:heap:default:-:false:false:false:false:false:true:true:8:15
 --columns--
 apple_auth_challenges.nonce_hash:character(64):true
 apple_auth_challenges.purpose:character varying(16):true
@@ -63,6 +67,46 @@ stock_coverage.dropped_1m_dates:jsonb:true
 stock_coverage.dense_day_count:integer:true
 stocks.code:character varying(10):true
 stocks.name:character varying(50):true
+sync_deleted_identities.user_id:text:true
+sync_deleted_identities.entity_type:character varying(24):true
+sync_deleted_identities.entity_id:uuid:true
+sync_deleted_identities.cascade_parent_epoch_id:uuid:false
+sync_deleted_identities.deleted_seq:bigint:true
+sync_deleted_identities.deleted_at:timestamp with time zone:true
+sync_trade_operations.user_id:text:true
+sync_trade_operations.op_id:uuid:true
+sync_trade_operations.record_id:uuid:true
+sync_trade_operations.op_index:integer:true
+sync_trade_operations.sync_seq:bigint:true
+sync_trade_operations.payload:jsonb:true
+sync_trade_operations.payload_bytes:integer:true
+sync_trade_operations.created_at:timestamp with time zone:true
+sync_training_epochs.user_id:text:true
+sync_training_epochs.epoch_id:uuid:true
+sync_training_epochs.epoch_number:integer:true
+sync_training_epochs.epoch_version:integer:true
+sync_training_epochs.revision:integer:true
+sync_training_epochs.status:character varying(16):true
+sync_training_epochs.created_seq:bigint:true
+sync_training_epochs.archived_seq:bigint:false
+sync_training_epochs.supersedes_epoch_id:uuid:false
+sync_training_epochs.current_capital:double precision:true
+sync_training_epochs.last_record_id:uuid:false
+sync_training_epochs.last_op_digest:character(64):true
+sync_training_epochs.sync_seq:bigint:true
+sync_training_epochs.payload:jsonb:true
+sync_training_epochs.payload_bytes:integer:true
+sync_training_epochs.created_at:timestamp with time zone:true
+sync_training_epochs.updated_at:timestamp with time zone:true
+sync_training_epochs.deleted_at:timestamp with time zone:false
+sync_training_records.user_id:text:true
+sync_training_records.record_id:uuid:true
+sync_training_records.epoch_id:uuid:true
+sync_training_records.epoch_revision:integer:true
+sync_training_records.sync_seq:bigint:true
+sync_training_records.payload:jsonb:true
+sync_training_records.payload_bytes:integer:true
+sync_training_records.created_at:timestamp with time zone:true
 training_sets.id:integer:true
 training_sets.stock_code:character varying(10):true
 training_sets.stock_name:character varying(50):true
@@ -99,6 +143,14 @@ users.display_name:text:false
 users.status:character varying(16):true
 users.created_at:timestamp with time zone:true
 users.updated_at:timestamp with time zone:true
+users.sync_payload_bytes:bigint:true
+users.sync_live_epochs:bigint:true
+users.sync_total_epochs:bigint:true
+users.sync_live_records:bigint:true
+users.sync_deleted_records:bigint:true
+users.sync_live_trade_ops:bigint:true
+users.sync_deleted_trade_ops:bigint:true
+users.settled_seq_watermark:bigint:true
 --constraints--
 apple_auth_challenges|apple_auth_challenges_pkey|PRIMARY KEY (nonce_hash)
 apple_auth_challenges|apple_auth_challenges_user_id_fkey|FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE
@@ -134,6 +186,41 @@ stock_coverage|ck_stock_coverage_dropped_is_array|CHECK ((jsonb_typeof(dropped_1
 stock_coverage|ck_stock_coverage_range|CHECK ((dense_1m_start_date <= dense_1m_end_date))
 stock_coverage|stock_coverage_pkey|PRIMARY KEY (stock_code)
 stocks|stocks_pkey|PRIMARY KEY (code)
+sync_deleted_identities|ck_sync_deleted_entity_type|CHECK (((entity_type)::text = ANY ((ARRAY['epoch'::character varying, 'record'::character varying, 'trade_operation'::character varying])::text[])))
+sync_deleted_identities|ck_sync_deleted_root_shape|CHECK (((((entity_type)::text = 'epoch'::text) AND (cascade_parent_epoch_id IS NULL)) OR (((entity_type)::text = ANY ((ARRAY['record'::character varying, 'trade_operation'::character varying])::text[])) AND (cascade_parent_epoch_id IS NOT NULL))))
+sync_deleted_identities|ck_sync_deleted_seq|CHECK ((deleted_seq >= 1))
+sync_deleted_identities|sync_deleted_identities_pkey|PRIMARY KEY (user_id, entity_type, entity_id)
+sync_deleted_identities|sync_deleted_identities_user_id_fkey|FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE
+sync_trade_operations|ck_sync_trade_ops_index|CHECK ((op_index >= 0))
+sync_trade_operations|ck_sync_trade_ops_payload_bytes|CHECK ((payload_bytes > 0))
+sync_trade_operations|ck_sync_trade_ops_payload_obj|CHECK ((jsonb_typeof(payload) = 'object'::text))
+sync_trade_operations|ck_sync_trade_ops_sync_seq|CHECK ((sync_seq >= 1))
+sync_trade_operations|fk_sync_trade_ops_record|FOREIGN KEY (user_id, record_id) REFERENCES sync_training_records(user_id, record_id) ON DELETE CASCADE
+sync_trade_operations|sync_trade_operations_pkey|PRIMARY KEY (user_id, op_id)
+sync_trade_operations|sync_trade_operations_user_id_fkey|FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE
+sync_trade_operations|uq_sync_trade_ops_record_index|UNIQUE (user_id, record_id, op_index)
+sync_training_epochs|ck_sync_epochs_archived_seq|CHECK (((archived_seq IS NULL) OR (archived_seq >= created_seq)))
+sync_training_epochs|ck_sync_epochs_created_seq|CHECK ((created_seq >= 1))
+sync_training_epochs|ck_sync_epochs_current_capital|CHECK (((current_capital >= (0)::double precision) AND (current_capital <> 'NaN'::double precision) AND (current_capital <> 'Infinity'::double precision)))
+sync_training_epochs|ck_sync_epochs_deleted_archived|CHECK (((deleted_at IS NULL) OR ((status)::text = 'archived'::text)))
+sync_training_epochs|ck_sync_epochs_last_op_digest|CHECK ((last_op_digest ~ '^[0-9a-f]{64}$'::text))
+sync_training_epochs|ck_sync_epochs_number|CHECK ((epoch_number >= 1))
+sync_training_epochs|ck_sync_epochs_payload_bytes|CHECK ((payload_bytes > 0))
+sync_training_epochs|ck_sync_epochs_payload_obj|CHECK ((jsonb_typeof(payload) = 'object'::text))
+sync_training_epochs|ck_sync_epochs_revision|CHECK ((revision >= 1))
+sync_training_epochs|ck_sync_epochs_status|CHECK (((status)::text = ANY ((ARRAY['active'::character varying, 'archived'::character varying])::text[])))
+sync_training_epochs|ck_sync_epochs_status_archived_seq|CHECK (((((status)::text = 'active'::text) AND (archived_seq IS NULL)) OR (((status)::text = 'archived'::text) AND (archived_seq IS NOT NULL))))
+sync_training_epochs|ck_sync_epochs_sync_seq|CHECK ((sync_seq >= created_seq))
+sync_training_epochs|ck_sync_epochs_version|CHECK ((epoch_version >= 1))
+sync_training_epochs|sync_training_epochs_pkey|PRIMARY KEY (user_id, epoch_id)
+sync_training_epochs|sync_training_epochs_user_id_fkey|FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE
+sync_training_records|ck_sync_records_payload_bytes|CHECK ((payload_bytes > 0))
+sync_training_records|ck_sync_records_payload_obj|CHECK ((jsonb_typeof(payload) = 'object'::text))
+sync_training_records|ck_sync_records_revision|CHECK ((epoch_revision >= 1))
+sync_training_records|ck_sync_records_sync_seq|CHECK ((sync_seq >= 1))
+sync_training_records|fk_sync_records_epoch|FOREIGN KEY (user_id, epoch_id) REFERENCES sync_training_epochs(user_id, epoch_id) ON DELETE CASCADE
+sync_training_records|sync_training_records_pkey|PRIMARY KEY (user_id, record_id)
+sync_training_records|sync_training_records_user_id_fkey|FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE
 training_sets|ck_content_hash_crc32_lowercase|CHECK ((content_hash ~ '^[0-9a-f]{8}$'::text))
 training_sets|ck_lease_state_invariant|CHECK (((((status)::text = 'unsent'::text) AND (lease_id IS NULL) AND (lease_expires_at IS NULL) AND (reserved_at IS NULL)) OR (((status)::text = ANY ((ARRAY['reserved'::character varying, 'sent'::character varying])::text[])) AND (lease_id IS NOT NULL) AND (lease_expires_at IS NOT NULL) AND (reserved_at IS NOT NULL))))
 training_sets|ck_status_enum|CHECK (((status)::text = ANY ((ARRAY['unsent'::character varying, 'reserved'::character varying, 'sent'::character varying])::text[])))
@@ -159,6 +246,8 @@ users|ck_users_email_normalized|CHECK (((email IS NULL) OR ((email = lower(btrim
 users|ck_users_email_password_pair|CHECK (((email IS NULL) = (password_hash IS NULL)))
 users|ck_users_password_hash_nonempty|CHECK (((password_hash IS NULL) OR (length(password_hash) > 0)))
 users|ck_users_status|CHECK (((status)::text = ANY ((ARRAY['active'::character varying, 'disabled'::character varying])::text[])))
+users|ck_users_sync_epochs_total_ge_live|CHECK ((sync_total_epochs >= sync_live_epochs))
+users|ck_users_sync_settled_nonneg|CHECK (((sync_payload_bytes >= 0) AND (sync_live_epochs >= 0) AND (sync_total_epochs >= 0) AND (sync_live_records >= 0) AND (sync_deleted_records >= 0) AND (sync_live_trade_ops >= 0) AND (sync_deleted_trade_ops >= 0) AND (settled_seq_watermark >= 0)))
 users|ck_users_user_id|CHECK ((user_id ~ '^usr_[0-9a-f]{32}$'::text))
 users|users_pkey|PRIMARY KEY (user_id)
 --defaults--
@@ -172,6 +261,13 @@ klines.id=nextval('klines_id_seq'::regclass)
 refresh_tokens.auth_time=now()
 refresh_tokens.created_at=now()
 stock_coverage.dropped_1m_dates='[]'::jsonb
+sync_deleted_identities.deleted_at=now()
+sync_trade_operations.created_at=now()
+sync_training_epochs.created_at=now()
+sync_training_epochs.epoch_version=1
+sync_training_epochs.revision=1
+sync_training_epochs.updated_at=now()
+sync_training_records.created_at=now()
 training_sets.created_at=now()
 training_sets.id=nextval('training_sets_id_seq'::regclass)
 training_sets.status='unsent'::character varying
@@ -180,10 +276,19 @@ user_identities.id=nextval('user_identities_id_seq'::regclass)
 user_identities.updated_at=now()
 user_training_sets.updated_at=now()
 users.created_at=now()
+users.settled_seq_watermark=0
 users.status='active'::character varying
+users.sync_deleted_records=0
+users.sync_deleted_trade_ops=0
+users.sync_live_epochs=0
+users.sync_live_records=0
+users.sync_live_trade_ops=0
+users.sync_payload_bytes=0
+users.sync_total_epochs=0
 users.updated_at=now()
 --sequences--
 klines_id_seq:bigint:1:1:9223372036854775807:1:false:1:p
+sync_settled_seq:bigint:1:1:9223372036854775807:1:false:1:p
 training_sets_id_seq:integer:1:1:2147483647:1:false:1:p
 user_identities_id_seq:bigint:1:1:9223372036854775807:1:false:1:p
 --indexes--
@@ -194,6 +299,12 @@ CREATE INDEX idx_klines_lookup ON public.klines USING btree (stock_code, period,
 CREATE INDEX idx_refresh_tokens_expires_at ON public.refresh_tokens USING btree (expires_at) WHERE (revoked_at IS NULL)
 CREATE INDEX idx_refresh_tokens_family_id ON public.refresh_tokens USING btree (family_id)
 CREATE INDEX idx_refresh_tokens_user_id ON public.refresh_tokens USING btree (user_id)
+CREATE INDEX idx_sync_deleted_identities_pull_seq ON public.sync_deleted_identities USING btree (user_id, deleted_seq, entity_type, entity_id) WHERE (cascade_parent_epoch_id IS NULL)
+CREATE INDEX idx_sync_trade_operations_user_seq ON public.sync_trade_operations USING btree (user_id, sync_seq, record_id, op_index)
+CREATE INDEX idx_sync_training_epochs_user_number ON public.sync_training_epochs USING btree (user_id, epoch_number DESC)
+CREATE INDEX idx_sync_training_epochs_user_seq ON public.sync_training_epochs USING btree (user_id, sync_seq, epoch_id) WHERE (deleted_at IS NULL)
+CREATE INDEX idx_sync_training_records_epoch_lookup ON public.sync_training_records USING btree (user_id, epoch_id, epoch_revision)
+CREATE INDEX idx_sync_training_records_user_seq ON public.sync_training_records USING btree (user_id, sync_seq, record_id)
 CREATE INDEX idx_training_sets_lease_expire ON public.training_sets USING btree (lease_expires_at) WHERE ((status)::text = 'reserved'::text)
 CREATE INDEX idx_training_sets_lease ON public.training_sets USING btree (lease_id) WHERE (lease_id IS NOT NULL)
 CREATE INDEX idx_user_identities_user_id ON public.user_identities USING btree (user_id)
@@ -207,8 +318,15 @@ CREATE UNIQUE INDEX klines_stock_code_period_datetime_key ON public.klines USING
 CREATE UNIQUE INDEX refresh_tokens_pkey ON public.refresh_tokens USING btree (token_hash)
 CREATE UNIQUE INDEX stock_coverage_pkey ON public.stock_coverage USING btree (stock_code)
 CREATE UNIQUE INDEX stocks_pkey ON public.stocks USING btree (code)
+CREATE UNIQUE INDEX sync_deleted_identities_pkey ON public.sync_deleted_identities USING btree (user_id, entity_type, entity_id)
+CREATE UNIQUE INDEX sync_trade_operations_pkey ON public.sync_trade_operations USING btree (user_id, op_id)
+CREATE UNIQUE INDEX sync_training_epochs_pkey ON public.sync_training_epochs USING btree (user_id, epoch_id)
+CREATE UNIQUE INDEX sync_training_records_pkey ON public.sync_training_records USING btree (user_id, record_id)
 CREATE UNIQUE INDEX training_sets_pkey ON public.training_sets USING btree (id)
 CREATE UNIQUE INDEX uq_stock_start ON public.training_sets USING btree (stock_code, start_datetime)
+CREATE UNIQUE INDEX uq_sync_trade_ops_record_index ON public.sync_trade_operations USING btree (user_id, record_id, op_index)
+CREATE UNIQUE INDEX uq_sync_training_epochs_live_number ON public.sync_training_epochs USING btree (user_id, epoch_number) WHERE (deleted_at IS NULL)
+CREATE UNIQUE INDEX uq_sync_training_epochs_single_active ON public.sync_training_epochs USING btree (user_id) WHERE (((status)::text = 'active'::text) AND (deleted_at IS NULL))
 CREATE UNIQUE INDEX uq_user_identities_provider_subject ON public.user_identities USING btree (provider, provider_subject)
 CREATE UNIQUE INDEX uq_user_identities_user_provider ON public.user_identities USING btree (user_id, provider)
 CREATE UNIQUE INDEX uq_users_email_lower ON public.users USING btree (lower(email)) WHERE (email IS NOT NULL)

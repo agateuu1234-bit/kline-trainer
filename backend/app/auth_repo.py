@@ -8,6 +8,7 @@ from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import secrets
+import threading
 from typing import Any, Callable, Optional, Sequence
 from uuid import UUID, uuid4
 
@@ -374,6 +375,8 @@ class InMemoryAuthRepository(AuthRepository):
     """In-memory AuthRepository mirroring AsyncpgAuthRepository semantics."""
 
     def __init__(self, *, lease_repo: Optional[Any] = None) -> None:
+        self._lock = threading.RLock()
+        self._sync_repo: Optional[Any] = None
         self._users: dict[str, UserRecord] = {}
         self._tokens: dict[str, RefreshTokenRecord] = {}
         self._lease_repo = lease_repo
@@ -382,6 +385,10 @@ class InMemoryAuthRepository(AuthRepository):
         self._identities_by_subject: dict[str, AppleIdentityRecord] = {}
         self._next_identity_id = 1
         self._outbox: dict[UUID, AppleOutboxItem] = {}
+
+    def attach_sync_repo(self, sync_repo: Any) -> None:
+        with self._lock:
+            self._sync_repo = sync_repo
 
     def _linked_providers_for(self, user_id: str) -> tuple[str, ...]:
         return ("apple",) if user_id in self._identities_by_user else ()
@@ -399,8 +406,9 @@ class InMemoryAuthRepository(AuthRepository):
         )
 
     def is_user_active_sync(self, user_id: str) -> bool:
-        rec = self._users.get(user_id)
-        return rec is not None and rec.status == "active"
+        with self._lock:
+            rec = self._users.get(user_id)
+            return rec is not None and rec.status == "active"
 
     async def create_user_with_refresh_session(
         self,
@@ -413,49 +421,52 @@ class InMemoryAuthRepository(AuthRepository):
         device_info: Optional[str] = None,
     ) -> tuple[UserRecord, str, UUID, datetime]:
         norm_email = normalize_email(email)
-        for existing in self._users.values():
-            if existing.email == norm_email:
-                raise EmailAlreadyExistsError("email already registered")
+        with self._lock:
+            for existing in self._users.values():
+                if existing.email == norm_email:
+                    raise EmailAlreadyExistsError("email already registered")
 
-        user_id = generate_user_id()
-        user = UserRecord(
-            user_id=user_id,
-            email=norm_email,
-            password_hash=password_hash,
-            display_name=display_name,
-            status="active",
-            created_at=now,
-            updated_at=now,
-        )
-        self._users[user_id] = user
+            user_id = generate_user_id()
+            user = UserRecord(
+                user_id=user_id,
+                email=norm_email,
+                password_hash=password_hash,
+                display_name=display_name,
+                status="active",
+                created_at=now,
+                updated_at=now,
+            )
+            self._users[user_id] = user
 
-        raw_refresh = generate_refresh_token()
-        token_hash = hash_refresh_token(raw_refresh)
-        family_id = uuid4()
-        expires_at = now + timedelta(seconds=refresh_ttl_seconds)
-        self._tokens[token_hash] = RefreshTokenRecord(
-            token_hash=token_hash,
-            user_id=user_id,
-            family_id=family_id,
-            device_info=device_info,
-            auth_time=now,
-            expires_at=expires_at,
-            revoked_at=None,
-            replaced_by_hash=None,
-            created_at=now,
-        )
-        return user, raw_refresh, family_id, expires_at
+            raw_refresh = generate_refresh_token()
+            token_hash = hash_refresh_token(raw_refresh)
+            family_id = uuid4()
+            expires_at = now + timedelta(seconds=refresh_ttl_seconds)
+            self._tokens[token_hash] = RefreshTokenRecord(
+                token_hash=token_hash,
+                user_id=user_id,
+                family_id=family_id,
+                device_info=device_info,
+                auth_time=now,
+                expires_at=expires_at,
+                revoked_at=None,
+                replaced_by_hash=None,
+                created_at=now,
+            )
+            return user, raw_refresh, family_id, expires_at
 
     async def get_user_by_email(self, email: str) -> Optional[UserRecord]:
         norm_email = normalize_email(email)
-        for user in self._users.values():
-            if user.email == norm_email:
-                return self._copy_user(user)
-        return None
+        with self._lock:
+            for user in self._users.values():
+                if user.email == norm_email:
+                    return self._copy_user(user)
+            return None
 
     async def get_user_by_id(self, user_id: str) -> Optional[UserRecord]:
-        user = self._users.get(user_id)
-        return None if user is None else self._copy_user(user)
+        with self._lock:
+            user = self._users.get(user_id)
+            return None if user is None else self._copy_user(user)
 
     async def issue_refresh_session(
         self,
@@ -465,27 +476,28 @@ class InMemoryAuthRepository(AuthRepository):
         expires_at: datetime,
         device_info: Optional[str] = None,
     ) -> tuple[str, UUID]:
-        user = self._users.get(user_id)
-        if user is None:
-            raise UserNotFoundError(user_id)
-        if user.status != "active":
-            raise AccountInactiveError(user_id)
+        with self._lock:
+            user = self._users.get(user_id)
+            if user is None:
+                raise UserNotFoundError(user_id)
+            if user.status != "active":
+                raise AccountInactiveError(user_id)
 
-        raw_refresh = generate_refresh_token()
-        token_hash = hash_refresh_token(raw_refresh)
-        family_id = uuid4()
-        self._tokens[token_hash] = RefreshTokenRecord(
-            token_hash=token_hash,
-            user_id=user_id,
-            family_id=family_id,
-            device_info=device_info,
-            auth_time=auth_time,
-            expires_at=expires_at,
-            revoked_at=None,
-            replaced_by_hash=None,
-            created_at=auth_time,
-        )
-        return raw_refresh, family_id
+            raw_refresh = generate_refresh_token()
+            token_hash = hash_refresh_token(raw_refresh)
+            family_id = uuid4()
+            self._tokens[token_hash] = RefreshTokenRecord(
+                token_hash=token_hash,
+                user_id=user_id,
+                family_id=family_id,
+                device_info=device_info,
+                auth_time=auth_time,
+                expires_at=expires_at,
+                revoked_at=None,
+                replaced_by_hash=None,
+                created_at=auth_time,
+            )
+            return raw_refresh, family_id
 
     async def rotate_refresh_token(
         self,
@@ -496,66 +508,68 @@ class InMemoryAuthRepository(AuthRepository):
         device_info: Optional[str] = None,
     ) -> RefreshRotationResult:
         token_hash = hash_refresh_token(raw_token)
-        target = self._tokens.get(token_hash)
-        if target is None:
-            raise InvalidRefreshTokenError("refresh token not found")
+        with self._lock:
+            target = self._tokens.get(token_hash)
+            if target is None:
+                raise InvalidRefreshTokenError("refresh token not found")
 
-        user = self._users.get(target.user_id)
-        if user is None:
-            raise InvalidRefreshTokenError("user missing")
+            user = self._users.get(target.user_id)
+            if user is None:
+                raise InvalidRefreshTokenError("user missing")
 
-        effective_now = (
-            now
-            if now is not None
-            else (now_fn() if now_fn is not None else datetime.now(timezone.utc))
-        )
+            effective_now = (
+                now
+                if now is not None
+                else (now_fn() if now_fn is not None else datetime.now(timezone.utc))
+            )
 
-        # Check reuse BEFORE status & expiry and commit whole-family revocation.
-        if target.revoked_at is not None or target.replaced_by_hash is not None:
-            for row in self._tokens.values():
-                if row.family_id == target.family_id and row.revoked_at is None:
-                    row.revoked_at = effective_now
-            raise InvalidRefreshTokenError("refresh token reuse detected")
+            # Check reuse BEFORE status & expiry and commit whole-family revocation.
+            if target.revoked_at is not None or target.replaced_by_hash is not None:
+                for row in self._tokens.values():
+                    if row.family_id == target.family_id and row.revoked_at is None:
+                        row.revoked_at = effective_now
+                raise InvalidRefreshTokenError("refresh token reuse detected")
 
-        if user.status != "active":
-            raise InvalidRefreshTokenError("user inactive")
+            if user.status != "active":
+                raise InvalidRefreshTokenError("user inactive")
 
-        if target.expires_at <= effective_now:
-            raise InvalidRefreshTokenError("refresh token expired")
+            if target.expires_at <= effective_now:
+                raise InvalidRefreshTokenError("refresh token expired")
 
-        new_raw = generate_refresh_token()
-        new_hash = hash_refresh_token(new_raw)
-        target.revoked_at = effective_now
-        target.replaced_by_hash = new_hash
-        self._tokens[new_hash] = RefreshTokenRecord(
-            token_hash=new_hash,
-            user_id=user.user_id,
-            family_id=target.family_id,
-            device_info=device_info if device_info is not None else target.device_info,
-            auth_time=target.auth_time,
-            expires_at=target.expires_at,
-            revoked_at=None,
-            replaced_by_hash=None,
-            created_at=effective_now,
-        )
-        return RefreshRotationResult(
-            user=self._copy_user(user),
-            new_refresh_token=new_raw,
-            auth_time=target.auth_time,
-            family_id=target.family_id,
-            refresh_expires_at=target.expires_at,
-            rotated_at=effective_now,
-        )
+            new_raw = generate_refresh_token()
+            new_hash = hash_refresh_token(new_raw)
+            target.revoked_at = effective_now
+            target.replaced_by_hash = new_hash
+            self._tokens[new_hash] = RefreshTokenRecord(
+                token_hash=new_hash,
+                user_id=user.user_id,
+                family_id=target.family_id,
+                device_info=device_info if device_info is not None else target.device_info,
+                auth_time=target.auth_time,
+                expires_at=target.expires_at,
+                revoked_at=None,
+                replaced_by_hash=None,
+                created_at=effective_now,
+            )
+            return RefreshRotationResult(
+                user=self._copy_user(user),
+                new_refresh_token=new_raw,
+                auth_time=target.auth_time,
+                family_id=target.family_id,
+                refresh_expires_at=target.expires_at,
+                rotated_at=effective_now,
+            )
 
     async def revoke_refresh_token(self, raw_token: str, *, now: datetime) -> bool:
         token_hash = hash_refresh_token(raw_token)
-        target = self._tokens.get(token_hash)
-        if target is None:
-            return False
-        for row in self._tokens.values():
-            if row.family_id == target.family_id and row.revoked_at is None:
-                row.revoked_at = now
-        return True
+        with self._lock:
+            target = self._tokens.get(token_hash)
+            if target is None:
+                return False
+            for row in self._tokens.values():
+                if row.family_id == target.family_id and row.revoked_at is None:
+                    row.revoked_at = now
+            return True
 
     async def delete_account_atomic(self, user_id: str) -> None:
         await self.delete_user_account_and_enqueue_apple_revocations(
@@ -625,11 +639,12 @@ class InMemoryAuthRepository(AuthRepository):
         return len(expired_keys)
 
     async def get_user_by_apple_subject(self, provider_subject: str) -> Optional[UserRecord]:
-        ident = self._identities_by_subject.get(provider_subject)
-        if ident is None:
-            return None
-        user = self._users.get(ident.user_id)
-        return None if user is None else self._copy_user(user)
+        with self._lock:
+            ident = self._identities_by_subject.get(provider_subject)
+            if ident is None:
+                return None
+            user = self._users.get(ident.user_id)
+            return None if user is None else self._copy_user(user)
 
     def _issue_refresh_in_memory(
         self,
@@ -866,45 +881,48 @@ class InMemoryAuthRepository(AuthRepository):
         *,
         now: datetime,
     ) -> list[UUID]:
-        user = self._users.get(user_id)
-        if user is None:
-            raise UserNotFoundError(user_id)
-        if user.status != "active":
-            raise AccountInactiveError(user_id)
+        with self._lock:
+            user = self._users.get(user_id)
+            if user is None:
+                raise UserNotFoundError(user_id)
+            if user.status != "active":
+                raise AccountInactiveError(user_id)
 
-        ident = self._identities_by_user.pop(user_id, None)
-        outbox_ids: list[UUID] = []
-        if ident is not None:
-            self._identities_by_subject.pop(ident.provider_subject, None)
-            for client_id, ct in sorted(ident.revocation_credentials.items()):
-                oid = uuid4()
-                self._outbox[oid] = AppleOutboxItem(
-                    id=oid,
-                    user_id=user_id,
-                    provider="apple",
-                    apple_client_id=client_id,
-                    token_ciphertext=ct,
-                    status="pending_retry",
-                    attempt_count=0,
-                    lease_token=None,
-                    lease_expires_at=None,
-                    next_retry_at=now,
-                    last_http_status=None,
-                    last_error_code=None,
-                    created_at=now,
-                    updated_at=now,
-                )
-                outbox_ids.append(oid)
+            ident = self._identities_by_user.pop(user_id, None)
+            outbox_ids: list[UUID] = []
+            if ident is not None:
+                self._identities_by_subject.pop(ident.provider_subject, None)
+                for client_id, ct in sorted(ident.revocation_credentials.items()):
+                    oid = uuid4()
+                    self._outbox[oid] = AppleOutboxItem(
+                        id=oid,
+                        user_id=user_id,
+                        provider="apple",
+                        apple_client_id=client_id,
+                        token_ciphertext=ct,
+                        status="pending_retry",
+                        attempt_count=0,
+                        lease_token=None,
+                        lease_expires_at=None,
+                        next_retry_at=now,
+                        last_http_status=None,
+                        last_error_code=None,
+                        created_at=now,
+                        updated_at=now,
+                    )
+                    outbox_ids.append(oid)
 
-        for nh in [k for k, c in self._challenges.items() if c.user_id == user_id]:
-            del self._challenges[nh]
-        if self._lease_repo is not None:
-            for key in [k for k in self._lease_repo._leases if k[0] == user_id]:
-                del self._lease_repo._leases[key]
-        for th in [k for k, tok in self._tokens.items() if tok.user_id == user_id]:
-            del self._tokens[th]
-        del self._users[user_id]
-        return outbox_ids
+            for nh in [k for k, c in self._challenges.items() if c.user_id == user_id]:
+                del self._challenges[nh]
+            if self._lease_repo is not None:
+                for key in [k for k in self._lease_repo._leases if k[0] == user_id]:
+                    del self._lease_repo._leases[key]
+            if self._sync_repo is not None:
+                self._sync_repo.purge_user_unlocked(user_id)
+            for th in [k for k, tok in self._tokens.items() if tok.user_id == user_id]:
+                del self._tokens[th]
+            del self._users[user_id]
+            return outbox_ids
 
     async def enqueue_apple_revocation_handoff(
         self,
@@ -2169,6 +2187,22 @@ class AsyncpgAuthRepository(AuthRepository):
                 )
                 await conn.execute(
                     "DELETE FROM public.user_training_sets WHERE user_id = $1",
+                    user_id,
+                )
+                await conn.execute(
+                    "DELETE FROM public.sync_deleted_identities WHERE user_id = $1",
+                    user_id,
+                )
+                await conn.execute(
+                    "DELETE FROM public.sync_trade_operations WHERE user_id = $1",
+                    user_id,
+                )
+                await conn.execute(
+                    "DELETE FROM public.sync_training_records WHERE user_id = $1",
+                    user_id,
+                )
+                await conn.execute(
+                    "DELETE FROM public.sync_training_epochs WHERE user_id = $1",
                     user_id,
                 )
                 deleted_uid = await conn.fetchval(
