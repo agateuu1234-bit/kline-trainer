@@ -1373,6 +1373,31 @@ extension TrainingEngine {
         if fTarget != fCur { applyOffsetDelta(fTarget - fCur, panel: f) }   // D6（drawing 态照常驱动，D10 1a-iv 改写）
     }
 
+    /// WP-A4：联动屏目标 K 线越出可视安全区时，通过 `.panStarted` + `applyOffsetDelta`
+    /// 温和滚入目标 K 线居中可见（单向操作目标面板，不调用 `propagateLinkage`、绝不泄露未来 K 线）。
+    @discardableResult
+    public func scrollPanelToRevealCandle(index targetIndex: Int, renderBounds bounds: CGRect, panel: PanelId) -> Bool {
+        guard !drawingSession.drawingModeActive else { return false }
+        let candles = allCandles[period(of: panel)] ?? []
+        let atomic = TrainingSetPeriodSemantics.resolveAtomicCandles(in: allCandles)?.candles
+        let state = panelState(panel)
+        guard let targetOffset = CrosshairAutoScrollPlanner.targetOffsetIfOutOfBounds(
+            targetIndex: targetIndex,
+            panelState: state,
+            candles: candles,
+            tick: tick.globalTickIndex,
+            bounds: bounds,
+            atomic: atomic
+        ) else {
+            return false
+        }
+        animator(for: panel).stop()
+        setActiveBounds(nil, panel: panel)
+        _ = reduce(.panStarted, on: panel)
+        applyOffsetDelta(targetOffset - state.offset, panel: panel)
+        return true
+    }
+
     // MARK: R1b-wire offset clamp（D9：drag full / decel·bounce floor-or-full / reducer 无界 D2）
 
     private func activeBoundsFor(_ panel: PanelId) -> ActiveDecel? {

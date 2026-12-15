@@ -88,6 +88,8 @@ public struct KLineRenderState: Equatable, Sendable {
     public let subChartBarStyle: SubChartBarStyle
     /// WP-A2：当前生效的图表主题皮肤。
     public let chartSkin: AppChartSkin
+    /// WP-A4：跨屏联动十字光标对齐目标（仅联动屏非主控态承载；`nil` 表示无联动光标）。
+    public let syncedCrosshair: SyncedCrosshairTarget?
 
     public init(panel: PanelViewState,
                 frames: ChartPanelFrames,
@@ -116,7 +118,8 @@ public struct KLineRenderState: Equatable, Sendable {
                 candleGlyphStyle: CandleGlyphStyle = .default,
                 visualCandles: ArraySlice<KLineCandle>? = nil,
                 subChartBarStyle: SubChartBarStyle = .default,
-                chartSkin: AppChartSkin = .default) {
+                chartSkin: AppChartSkin = .default,
+                syncedCrosshair: SyncedCrosshairTarget? = nil) {
         self.panel = panel
         self.frames = frames
         self.viewport = viewport
@@ -145,6 +148,7 @@ public struct KLineRenderState: Equatable, Sendable {
         self.visualCandles = visualCandles
         self.subChartBarStyle = subChartBarStyle
         self.chartSkin = chartSkin
+        self.syncedCrosshair = syncedCrosshair
     }
 
     public static let empty: KLineRenderState = .init(

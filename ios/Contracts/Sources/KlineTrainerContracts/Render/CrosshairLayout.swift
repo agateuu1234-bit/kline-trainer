@@ -47,6 +47,14 @@ struct CrosshairResolved: Equatable, Sendable {
     }
 }
 
+/// WP-A4：联动屏几何解析结果（贯穿主副图的同步竖线 + 底部时间签 + 可选大→小区间高亮带）。
+struct SyncedCrosshairResolved: Equatable, Sendable {
+    let verticalLine: CrosshairLines.LineSegment
+    let timeLabel: CrosshairResolved.Label
+    let snappedIndex: Int
+    let highlightBandRect: CGRect?
+}
+
 enum CrosshairLayout {
     /// B2.6 §1.1: 十字光标线宽与透明度（在 3x 屏下比 0.33pt 清晰，同时以 0.85 alpha 保持从属层级）。
     static let lineWidthPt: CGFloat = 0.75
@@ -103,6 +111,29 @@ enum CrosshairLayout {
         }
         let bottomY = frames?.contentBottomY ?? (subCharts.last?.frame.maxY ?? mainPlotFrame.maxY)
         return point.y >= mainPlotFrame.minY && point.y < bottomY
+    }
+
+    /// WP-A4：旋转或窗口尺寸收缩后，将原位置已越界的黏滞主控十字光标安全钳制到当前可交互区域内。
+    static func clampedInteractivePoint(
+        _ point: CGPoint,
+        mainPlotFrame: CGRect,
+        frames: ChartPanelFrames?,
+        subCharts: [SubChartRenderData]
+    ) -> CGPoint? {
+        guard mainPlotFrame.width > 0, mainPlotFrame.height > 0,
+              point.x.isFinite, point.y.isFinite else {
+            return nil
+        }
+        let bottomY = subCharts.isEmpty
+            ? mainPlotFrame.maxY
+            : (frames?.contentBottomY ?? (subCharts.last?.frame.maxY ?? mainPlotFrame.maxY))
+        guard bottomY > mainPlotFrame.minY else { return nil }
+        let maxX = max(mainPlotFrame.minX, mainPlotFrame.maxX - 0.5)
+        let maxY = max(mainPlotFrame.minY, bottomY - 0.5)
+        return CGPoint(
+            x: min(max(point.x, mainPlotFrame.minX), maxX),
+            y: min(max(point.y, mainPlotFrame.minY), maxY)
+        )
     }
 
     static func formatSubChartValue(_ value: Double, type: SubChartIndicatorType) -> String {
@@ -238,5 +269,108 @@ enum CrosshairLayout {
             hoverZone: resolvedZone.zone,
             cursorReadingText: cursorReadingText
         )
+    }
+
+    /// WP-A4：解析联动屏同步竖线、底部时间标签与大→小周期纵向区间高亮带。
+    static func resolveSynced(
+        target: SyncedCrosshairTarget?,
+        mapper: CoordinateMapper,
+        candles: ArraySlice<KLineCandle>,
+        frames: ChartPanelFrames? = nil,
+        subCharts: [SubChartRenderData] = []
+    ) -> SyncedCrosshairResolved? {
+        guard let target,
+              let snappedX = resolveSyncedSnappedX(target: target, mapper: mapper, candles: candles) else {
+            return nil
+        }
+        let frame = mapper.viewport.mainChartFrame
+        let verticalTop = frames?.mainChart.minY ?? frame.minY
+        let verticalBottom = frames?.contentBottomY ?? (subCharts.last?.frame.maxY ?? frame.maxY)
+        let verticalLine = CrosshairLines.LineSegment(
+            from: CGPoint(x: snappedX, y: verticalTop),
+            to: CGPoint(x: snappedX, y: verticalBottom)
+        )
+        let timeLabel = makeSyncedTimeLabel(
+            snappedX: snappedX,
+            frame: frame,
+            bottomY: verticalBottom,
+            timestamp: candles[target.snappedIndex].datetime
+        )
+        let bandRect = resolveHighlightBandRect(
+            range: target.highlightIndexRange,
+            mapper: mapper,
+            candles: candles,
+            frame: frame,
+            bottomY: verticalBottom
+        )
+        return SyncedCrosshairResolved(
+            verticalLine: verticalLine,
+            timeLabel: timeLabel,
+            snappedIndex: target.snappedIndex,
+            highlightBandRect: bandRect
+        )
+    }
+
+    private static func resolveSyncedSnappedX(
+        target: SyncedCrosshairTarget,
+        mapper: CoordinateMapper,
+        candles: ArraySlice<KLineCandle>
+    ) -> CGFloat? {
+        guard !candles.isEmpty, candles.indices.contains(target.snappedIndex) else { return nil }
+        let frame = mapper.viewport.mainChartFrame
+        let step = mapper.viewport.geometry.candleStep
+        guard frame.width > 0, frame.height > 0, step.isFinite, step > 0 else { return nil }
+        let snappedX = mapper.indexToX(target.snappedIndex)
+        guard snappedX.isFinite, snappedX >= frame.minX, snappedX <= frame.maxX else { return nil }
+        return snappedX
+    }
+
+    private static func makeSyncedTimeLabel(
+        snappedX: CGFloat,
+        frame: CGRect,
+        bottomY: CGFloat,
+        timestamp: Int64
+    ) -> CrosshairResolved.Label {
+        let timeWidth: CGFloat = 120
+        let timeHeight: CGFloat = 18
+        let maxTimeX = max(frame.minX, frame.maxX - timeWidth)
+        let timeX = min(max(snappedX - timeWidth / 2, frame.minX), maxTimeX)
+        let timeRect = CGRect(x: timeX, y: bottomY - timeHeight, width: timeWidth, height: timeHeight)
+        return CrosshairResolved.Label(rect: timeRect, text: Self.formatTimeLabel(timestamp))
+    }
+
+    private static func resolveHighlightBandRect(
+        range: ClosedRange<Int>?,
+        mapper: CoordinateMapper,
+        candles: ArraySlice<KLineCandle>,
+        frame: CGRect,
+        bottomY: CGFloat
+    ) -> CGRect? {
+        guard let range, range.upperBound > range.lowerBound else {
+            return nil
+        }
+        let visibleStart = candles.startIndex
+        let visibleEnd = candles.endIndex - 1
+        let clippedStart = max(range.lowerBound, visibleStart)
+        let clippedEnd = min(range.upperBound, visibleEnd)
+        guard clippedStart <= clippedEnd else {
+            return nil
+        }
+
+        let step = mapper.viewport.geometry.candleStep
+        let rawLeft = (range.lowerBound < visibleStart)
+            ? frame.minX
+            : (mapper.indexToX(clippedStart) - step * 0.5)
+        let rawRight = (range.upperBound > visibleEnd)
+            ? frame.maxX
+            : (mapper.indexToX(clippedEnd) + step * 0.5)
+        let leftX = min(max(rawLeft, frame.minX), frame.maxX)
+        let rightX = min(max(rawRight, frame.minX), frame.maxX)
+        let width = rightX - leftX
+        let height = bottomY - frame.minY
+        guard width > 0, height > 0 else {
+            return nil
+        }
+        return CGRect(x: leftX, y: frame.minY, width: width, height: height)
     }
 }

@@ -8,6 +8,36 @@
 
 import CoreGraphics
 
+/// WP-A4：打包主操作屏光标与跨屏联动光标输入，保持 `RenderStateBuilder.make` 参数计数稳定。
+public struct CrosshairRenderInput: Equatable, Sendable {
+    public let primaryPoint: CGPoint?
+    public let syncedTarget: SyncedCrosshairTarget?
+
+    public init(primaryPoint: CGPoint? = nil, syncedTarget: SyncedCrosshairTarget? = nil) {
+        self.primaryPoint = primaryPoint
+        self.syncedTarget = syncedTarget
+    }
+}
+
+struct RenderBuildOptions {
+    let topBarStyle: MainLegendTopBarStyle
+    let maxVisibleSubCharts: Int?
+    let panelStateOverride: PanelViewState?
+    let previewPanelPeriods: (upper: Period, lower: Period)?
+
+    init(
+        topBarStyle: MainLegendTopBarStyle = .legacyTrailingPeriod,
+        maxVisibleSubCharts: Int? = nil,
+        panelStateOverride: PanelViewState? = nil,
+        previewPanelPeriods: (upper: Period, lower: Period)? = nil
+    ) {
+        self.topBarStyle = topBarStyle
+        self.maxVisibleSubCharts = maxVisibleSubCharts
+        self.panelStateOverride = panelStateOverride
+        self.previewPanelPeriods = previewPanelPeriods
+    }
+}
+
 public enum RenderStateBuilder {
     /// 渲染常量。defaultVisibleCount = seed/fallback 单一来源（engine init 与 ≤0 兜底共用）；zoom clamp 在 PinchZoomModel。
     static let defaultVisibleCount = 80
@@ -60,186 +90,74 @@ public enum RenderStateBuilder {
                             maxVisibleSubCharts: Int? = nil,
                             panelStateOverride: PanelViewState? = nil,
                             previewPanelPeriods: (upper: Period, lower: Period)? = nil) -> KLineRenderState {
-        let panelState = panelStateOverride ?? ((panel == .upper) ? engine.upperPanel : engine.lowerPanel)
+        make(
+            engine: engine,
+            panel: panel,
+            bounds: bounds,
+            crosshairInput: CrosshairRenderInput(primaryPoint: crosshair, syncedTarget: nil),
+            options: RenderBuildOptions(
+                topBarStyle: topBarStyle,
+                maxVisibleSubCharts: maxVisibleSubCharts,
+                panelStateOverride: panelStateOverride,
+                previewPanelPeriods: previewPanelPeriods
+            )
+        )
+    }
+
+    /// WP-A4：5 参数内部入口，同时支持主操作屏光标与跨屏联动光标（保 public 8-arg `make` 兼容）。
+    @MainActor
+    static func make(
+        engine: TrainingEngine,
+        panel: PanelId,
+        bounds: CGRect,
+        crosshairInput: CrosshairRenderInput,
+        options: RenderBuildOptions = .init()
+    ) -> KLineRenderState {
+        let panelState = options.panelStateOverride ?? ((panel == .upper) ? engine.upperPanel : engine.lowerPanel)
         let candles = engine.allCandles[panelState.period] ?? []
         guard !candles.isEmpty, bounds.width > 0, bounds.height > 0 else { return .empty }
         let tick = engine.tick.globalTickIndex
         let atomic = TrainingSetPeriodSemantics.resolveAtomicCandles(in: engine.allCandles)?.candles
         guard let currentIdx = effectiveCurrentCandleIndex(candles: candles, tick: tick, atomic: atomic) else { return .empty }
         let config = engine.effectiveChartIndicatorConfig
-        let capacityLimit = maxVisibleSubCharts ?? SubChartCapacityPolicy.maxVisibleSubCharts(
+        let capacityLimit = options.maxVisibleSubCharts ?? SubChartCapacityPolicy.maxVisibleSubCharts(
             paneMode: engine.paneMode,
             orientation: SubChartCapacityPolicy.orientation(boundsSize: bounds.size),
             formFactor: .compactPhone
         )
-        let visibleSubCount = min(config.subChartCount, max(0, capacityLimit))
-        let frames = ChartPanelFrames.split(in: bounds, subChartCount: visibleSubCount)
+        let frames = ChartPanelFrames.split(in: bounds, subChartCount: min(config.subChartCount, max(0, capacityLimit)))
+        let isPreview = options.panelStateOverride != nil
+        let effectiveSyncedCrosshair: SyncedCrosshairTarget? =
+            (crosshairInput.primaryPoint == nil && !isPreview) ? crosshairInput.syncedTarget : nil
         let stageInput = IndicatorStageInput(
             engine: engine, panel: panel, panelState: panelState, candles: candles,
             tick: tick, atomic: atomic, currentIdx: currentIdx, bounds: bounds,
-            config: config, frames: frames, crosshair: crosshair,
-            topBarStyle: topBarStyle,
+            config: config, frames: frames, crosshair: crosshairInput.primaryPoint,
+            syncedCrosshairIndex: effectiveSyncedCrosshair?.snappedIndex,
+            topBarStyle: options.topBarStyle,
             maxVisibleSubCharts: capacityLimit,
             candleGlyphStyle: engine.candleGlyphStyle
         )
         guard let stage = resolveIndicatorStage(stageInput) else { return .empty }
-        let slice = stage.slice
-        let renderViewport = stage.renderViewport
-        // C3-C6 渲染收口（modules L1443-1452 字面）：volume 含 0 下界、macd 全 nil/零 fallback。
-        let volumeRange = NonDegenerateRange.make(
-            values: [0.0] + slice.map { Double($0.volume) }, fallback: 0.0...1.0)
-        let macdRange = NonDegenerateRange.make(
-            values: slice.flatMap { [$0.macdDiff, $0.macdDea, $0.macdBar].compactMap { $0 } },
-            fallback: -0.001...0.001)
-        // review-redesign Task 3 / Task 10 的渐显与双层叠加语义**原样保留**，只是判据搬进了
-        // `visibleDrawings`（D40 单一真相，1b-i PR-3）——渲染方从此原样消费，不再内联过滤。
-        let isPreview = panelStateOverride != nil
-        let layered = visibleDrawingsWithLayers(
-            engine: engine,
-            panel: panel,
-            tick: tick,
-            revealingHiddenOriginals: engine.drawingSession.revealingHiddenOriginals,
-            upperPeriodOverride: previewPanelPeriods?.upper,
-            lowerPeriodOverride: previewPanelPeriods?.lower
+        return assembleRenderState(
+            RenderAssemblyContext(
+                engine: engine,
+                panel: panel,
+                panelState: panelState,
+                candles: candles,
+                stage: stage,
+                frames: frames,
+                crosshairInput: CrosshairRenderInput(
+                    primaryPoint: crosshairInput.primaryPoint,
+                    syncedTarget: effectiveSyncedCrosshair
+                ),
+                options: options
+            )
         )
-        let visible = layered.entries.map(\.drawing)
-        let ghostDrawingIDs = layered.ghostDrawingIDs
-        let pendingAnchors = isPreview ? [] : visiblePendingAnchors(engine: engine, panel: panel)
-        let pendingStyle = pendingAnchors.isEmpty
-            ? DrawingDefaultStyle()
-            : engine.drawingSession.defaultStyle.sanitized(for: engine.drawingSession.activeDrawingTool ?? .horizontal)
-        let resolvedMarkers = resolveMarkers(engine: engine, candles: candles, atomic: atomic, tick: tick, slice: slice)
-        let selectedDrawingID = isPreview ? nil : (engine.drawingSession.selectedPanel == panel
-            ? engine.drawingSession.selectedDrawingID : nil)
-        let selectedDrawingIsReadOnly = selectedDrawingID != nil
-            && engine.flow.mode == .review
-            && engine.drawingSession.selectedLayer == .original
-        let renderSelectedNodeIndex: Int? = {
-            guard !selectedDrawingIsReadOnly, let selID = selectedDrawingID else { return nil }
-            if let owner = engine.drawingSession.nodeDragOwner,
-               owner.panel == panel,
-               owner.drawingID == selID,
-               let drawing = visible.last(where: { $0.id == selID }),
-               DrawingNodeGeometry.toolsWithNodes.contains(drawing.toolType),
-               let maxAnchors = DrawingToolRegistry.tools[drawing.toolType]?.requiredAnchors.upperBound {
-                let consumed = min(drawing.anchors.count, max(0, maxAnchors))
-                if owner.anchorIndex >= 0 && owner.anchorIndex < consumed {
-                    return owner.anchorIndex
-                }
-            }
-            // D191：选中带框文字标注时（无论 .draw 或 .select 态）默认在可见尾巴尖显示 ◎ 同心圆提示可拖
-            if let drawing = visible.last(where: { $0.id == selID }),
-               drawing.toolType == .text {
-                return (drawing.textForm != .plain && drawing.tailAnchor != nil)
-                    ? DrawingNodeGeometry.textTailNodeIndex : nil
-            }
-            if engine.drawingSession.mode == .draw {
-                guard engine.drawingSession.pendingAnchors.isEmpty,
-                      let drawing = visible.last(where: { $0.id == selID }),
-                      DrawingNodeGeometry.toolsWithNodes.contains(drawing.toolType),
-                      let maxAnchors = DrawingToolRegistry.tools[drawing.toolType]?.requiredAnchors.upperBound
-                else { return nil }
-                let consumed = min(drawing.anchors.count, max(0, maxAnchors))
-                guard consumed > 0 else { return nil }
-                if let focused = engine.drawingSession.drawModeFocusedNodeIndex,
-                   focused >= 0 && focused < consumed {
-                    return focused
-                }
-                return consumed - 1
-            }
-            return engine.drawingSession.selectedNodeIndex
-        }()
-        let timeRulerDays = resolveTimeRulerDays(visible: visible, period: panelState.period, candles: candles)
-        let nodelessPreview = isPreview ? nil : makeNodelessDragPreview(engine: engine, panel: panel, visible: visible)
-        let editingTextDrawingID: DrawingID? = {
-            guard !isPreview, let edit = engine.drawingSession.activeTextEdit,
-                  edit.panel == panel,
-                  case .editing(let id, _) = edit.kind,
-                  visible.contains(where: { $0.id == id && $0.period == panelState.period })
-            else { return nil }
-            return id
-        }()
-        let pendingSelectedNodeIndex: Int? = {
-            guard !pendingAnchors.isEmpty, engine.drawingSession.isPolylineDraftActive else { return nil }
-            if let owner = engine.drawingSession.nodeDragOwner,
-               owner.mode == .polylineDraftAnchor,
-               owner.panel == panel,
-               owner.drawingID == DrawingSession.polylineDraftPreviewID,
-               pendingAnchors.indices.contains(owner.anchorIndex) {
-                return owner.anchorIndex
-            }
-            if let focused = engine.drawingSession.polylineDraftFocusedNodeIndex,
-               pendingAnchors.indices.contains(focused) {
-                return focused
-            }
-            return pendingAnchors.count - 1
-        }()
-        return KLineRenderState(
-            panel: panelState,
-            frames: frames,
-            viewport: renderViewport,
-            visibleCandles: slice,
-            volumeRange: volumeRange,
-            macdRange: macdRange,
-            markers: engine.markers,
-            drawings: visible,
-            crosshairPoint: crosshair,   // C8b：长按十字光标由 ChartContainerView.Coordinator 视图层透传（D3）
-            previousCloseBeforeVisible: previousCloseBeforeVisible(candles: candles, startIndex: renderViewport.startIndex),
-            // D41/D55：选中是 `(selectedPanel, selectedDrawingID)` **二元组** —— 只在渲染 `selectedPanel`
-            // 那个面板时才带 id 进渲染态。**只带 id 不带 panel 会出错**：D29 下一条线会随切周期迁到
-            // 另一个面板，id-only 判据会让它在用户没选的那个面板里继续高亮、继续可操作。
-            selectedDrawingID: selectedDrawingID,
-            selectedNodeIndex: renderSelectedNodeIndex,
-            pendingAnchors: pendingAnchors,
-            pendingStyle: pendingStyle,
-            pendingSelectedNodeIndex: pendingSelectedNodeIndex,
-            resolvedMarkers: resolvedMarkers,
-            timeRulerDays: timeRulerDays,
-            nodelessDragPreview: nodelessPreview,
-            editingTextDrawingID: editingTextDrawingID,
-            mainOverlayData: stage.mainOverlay,
-            subCharts: stage.subCharts,
-            indicatorLegend: stage.legend,
-            ghostDrawingIDs: ghostDrawingIDs,
-            selectedDrawingIsReadOnly: selectedDrawingIsReadOnly,
-            candleGlyphStyle: engine.candleGlyphStyle,
-            visualCandles: stage.visualCandles,
-            subChartBarStyle: engine.subChartBarStyle,
-            chartSkin: engine.chartSkin)
     }
 
     @MainActor
-    private static func resolveMarkers(
-        engine: TrainingEngine,
-        candles: [KLineCandle],
-        atomic: [KLineCandle]?,
-        tick: Int,
-        slice: ArraySlice<KLineCandle>
-    ) -> [ResolvedMarker] {
-        engine.markers.compactMap { marker in
-            guard marker.globalTick <= tick,
-                  let idx = MarkersLayout.findCandleIndex(for: marker, in: candles[...], atomic: atomic),
-                  slice.indices.contains(idx) else { return nil }
-            return ResolvedMarker(candleIndex: idx, direction: marker.direction)
-        }
-    }
-
-    private static func resolveTimeRulerDays(
-        visible: [DrawingObject],
-        period: Period,
-        candles: [KLineCandle]
-    ) -> [DrawingID: Int] {
-        var result: [DrawingID: Int] = [:]
-        for d in visible where d.toolType == .timeRuler {
-            if let days = TimeRulerMetrics.estimatedDays(drawing: d, period: period, candles: candles) {
-                result[d.id] = days
-            }
-        }
-        return result
-    }
-
-    @MainActor
-    private static func makeNodelessDragPreview(
+    static func makeNodelessDragPreview(
         engine: TrainingEngine,
         panel: PanelId,
         visible: [DrawingObject]

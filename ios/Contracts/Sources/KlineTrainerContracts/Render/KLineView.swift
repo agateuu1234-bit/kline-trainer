@@ -64,7 +64,7 @@ public final class KLineView: UIView {
     public var copySanitizationMode: CopySanitizationMode = .default {
         didSet {
             guard copySanitizationMode != oldValue else { return }
-            if renderState.crosshairPoint != nil {
+            if renderState.crosshairPoint != nil || renderState.syncedCrosshair != nil {
                 setNeedsDisplay()
             }
         }
@@ -236,6 +236,7 @@ public final class KLineView: UIView {
         let mapper = CoordinateMapper(viewport: renderState.viewport, displayScale: scale)
         let axisGrid = buildAxisGrid(mapper: mapper)
         drawGridLines(ctx: ctx, resolved: axisGrid)
+        drawSyncedCrosshairHighlightBand(ctx: ctx, viewport: renderState.viewport)
 
         drawCandles(ctx: ctx, mapper: mapper, candles: renderState.visibleCandles)
         if let overlay = renderState.mainOverlayData {

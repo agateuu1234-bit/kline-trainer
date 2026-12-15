@@ -25,6 +25,7 @@ public struct ChartContainerView: UIViewRepresentable {
     private let periodSwipeController: PeriodSwipeTransitionController?
     private let dualPaneAxis: DualPaneLayoutAxis
     private let drawingCallbacks: ChartDrawingInteractionCallbacks
+    private var crosshairSyncBridge: CrosshairSyncBridge?
 
     /// `crosshairOwner` 默认 `.constant(nil)`：保旧 2-arg `init(panel:engine:)` 源兼容（public API 不破坏，codex WB-high）；
     /// TrainingView 传真 binding 启用跨面板互斥，其余调用方（含测试 2-arg）走默认=无跨面板协调。
@@ -61,6 +62,12 @@ public struct ChartContainerView: UIViewRepresentable {
 
     public func makeCoordinator() -> Coordinator { Coordinator(panel: panel, engine: engine) }
 
+    func crosshairSyncBridge(_ bridge: CrosshairSyncBridge?) -> Self {
+        var copy = self
+        copy.crosshairSyncBridge = bridge
+        return copy
+    }
+
     public func makeUIView(context: Context) -> KLineView {
         let view = KLineView(frame: .zero)
         context.coordinator.attach(to: view)
@@ -70,6 +77,7 @@ public struct ChartContainerView: UIViewRepresentable {
     public func updateUIView(_ view: KLineView, context: Context) {
         // 每次重建刷新 Coordinator 的 engine/panel 引用（ChartContainerView 是值类型，可能换 engine）。
         // RFC-C：传当前 crosshairOwner（跨面板互斥读）+ 刷新 setter（Coordinator 写共享态，仅手势回调/延后触发）。
+        context.coordinator.syncCrosshairBridge(panel: panel, bridge: crosshairSyncBridge)
         context.coordinator.sync(panel: panel, engine: engine, view: view,
                                  crosshairOwner: crosshairOwner,
                                  setCrosshairOwner: { crosshairOwner = $0 },
@@ -86,6 +94,7 @@ public struct ChartContainerView: UIViewRepresentable {
 
     public static func dismantleUIView(_ uiView: KLineView, coordinator: Coordinator) {
         coordinator.unregisterDrawingTapBridge()
+        coordinator.unregisterCrosshairSyncBridge()
         coordinator.unregisterPeriodSwipeProvider()
     }
 
@@ -94,25 +103,36 @@ public struct ChartContainerView: UIViewRepresentable {
     public final class Coordinator {
         var panel: PanelId
         weak var engine: TrainingEngine?
-        private weak var view: KLineView?
-        private let arbiter = ChartGestureArbiter()
+        weak var view: KLineView?
+        let arbiter = ChartGestureArbiter()
         /// P1b-1a-ii D39：画线状态**不再**由 Coordinator 私有持有 —— 真相在 `engine.drawingSession`
         /// （共享容器）。Coordinator 只做「tap → 锚点」的逆映射与投影，不存任何画线状态。
         private let inputController: DrawingInputController = DefaultDrawingInputController()
         /// 视图层瞬态十字光标（D3，不进 engine）。RFC-C：黏滞——长按进入、点击才清。
-        public private(set) var crosshairPoint: CGPoint?
+        public internal(set) var crosshairPoint: CGPoint?
         /// RFC-C 黏滞模式是否激活（= crosshairPoint 已置且未点击退出）。
-        private var crosshairActive = false
+        var crosshairActive = false
         /// RFC-C 吸附 haptic 去重：上次吸附到的 candle index。
-        private var lastSnappedIndex: Int?
+        var lastSnappedIndex: Int?
         /// RFC-C 吸附震动发生器（UIKit）。
         private let snapHaptic = UIImpactFeedbackGenerator(style: .light)
         /// RFC-C 跨面板光标互斥：写共享 crosshairOwner（updateUIView 每帧刷新；仅手势回调/延后调用，不在 view-update 期同步改 @State）。
-        private var setCrosshairOwner: ((PanelId?) -> Void)?
+        var setCrosshairOwner: ((PanelId?) -> Void)?
         /// RFC-E follow-up（tap-anywhere）：上一次 sync 观察到的共享 owner（供 self→nil 跃迁判定 + 谓词读）。
-        private var lastSyncedOwner: PanelId?
+        var lastSyncedOwner: PanelId?
         /// 顶栏 / 相邻面板顶边容差区点击转发桥（weak，生命周期归 TrainingView @State）。
         private weak var drawingTapBridge: ChartDrawingTapBridge?
+        /// WP-A4：跨屏十字光标状态广播桥（weak，生命周期归 TrainingView @State）。
+        weak var crosshairSyncBridge: CrosshairSyncBridge?
+        /// WP-A4：本面板作为联动屏时的实时对齐目标（主控时为 nil）。
+        var syncedCrosshairTarget: SyncedCrosshairTarget?
+        var lastSyncedPeriod: Period?
+        var lastSyncedPaneMode: PaneDisplayMode?
+        var lastPublishedSyncState: CrosshairSyncState?
+        var lastRebuiltRenderBounds: CGRect = .zero
+        var pendingSyncReplayScheduled = false
+        var pendingSyncedRevealScheduled = false
+        var syncedCrosshairTargetForTesting: SyncedCrosshairTarget? { syncedCrosshairTarget }
         /// D1：面板顶条切换单/双屏与点击切红框回调。
         var onTogglePane: (() -> Void)?
         var onActivatePanel: (() -> Void)?
@@ -124,7 +144,7 @@ public struct ChartContainerView: UIViewRepresentable {
         private var registeredSwipePanel: PanelId?
         private weak var registeredSwipeView: KLineView?
         private var offscreenPreviewView: KLineView?
-        private var topBarStyle: MainLegendTopBarStyle {
+        var topBarStyle: MainLegendTopBarStyle {
             guard onTogglePane != nil else { return .legacyTrailingPeriod }
             if let engine, engine.paneMode != .dual {
                 return .legendOnly
@@ -223,26 +243,12 @@ public struct ChartContainerView: UIViewRepresentable {
             view.paneDisplayMode = engine.paneMode
             view.isPanelActive = (engine.activePanel == panel)
             view.copySanitizationMode = engine.copySanitizationMode
-            // RFC-C 跨面板互斥 + RFC-E tap-anywhere 对称退出（纯函数决策，含 standalone 黏滞持久性门控）。
-            switch CrosshairTapResolver.resolveSyncExit(incomingOwner: crosshairOwner,
-                                                        previousOwner: lastSyncedOwner,
-                                                        panel: panel, crosshairActive: crosshairActive) {
-            case .exitTakenOver, .exitOwnerCleared:
-                exitCrosshair(releaseOwnership: false)   // owner 已是对方/nil，本面板仅清自身不重写共享态
-            case .none:
-                break
-            }
-            lastSyncedOwner = crosshairOwner             // 末尾刷新：下次 sync 的 previousOwner
-            // drawing 模式下 arbiter 截获单指 pan（spec §C7）。
-            // P1b-1a-ii D39：**单向**从真相读 —— sync 绝不回写画线状态。
-            // 原 `if manager.activeTool == nil { manager.toggle(.horizontal) }` 自动 re-arm 已删除：
-            // 它会在**每一次** updateUIView 撤销底栏的工具选择（codex R15-high）。
             let drawing = isDrawing(engine: engine)
-            if drawing && crosshairActive {                       // RFC-C：进画线模式先退黏滞光标（双向互斥，codex R5-M2）
-                exitCrosshair(releaseOwnership: false)            // 本地清（view-update 期安全）
-                let release = setCrosshairOwner
-                DispatchQueue.main.async { release?(nil) }        // 释放共享 owner 延后到 update 后（不在 view-update 期改 @State）
-            }
+            reconcileCrosshairLifecycleInSync(
+                engine: engine,
+                crosshairOwner: crosshairOwner,
+                drawing: drawing
+            )
             arbiter.drawingMode = drawing
         }
 
@@ -434,6 +440,7 @@ public struct ChartContainerView: UIViewRepresentable {
             // 会被当 resize → 零宽 offsetBounds → 把 panel offset clamp 到 0（吞掉用户滚动位置，不可逆）；
             // make(.zero) 也只返 .empty。故无效 bounds 直接早返——零→有效的后续 layout 仍会重建（lastLaidOutBounds 已记 .zero）。
             guard bounds.width > 0, bounds.height > 0 else {
+                lastRebuiltRenderBounds = .zero
                 // codex R2-M2 fix：这条早退发生在 mapper 发布（下方 `setViewportMapper`）之前——若不清，
                 // `DrawingSession.viewportMappers` 会保留上一帧的旧值，几何门（`DrawingEditRouter`）拿它
                 // 误判「此刻仍可见」。失败方向不安全：可能放行 `deleteSelected`/`applyStyle`，而当下
@@ -450,24 +457,47 @@ public struct ChartContainerView: UIViewRepresentable {
             // 画线 range / resize 归一都依赖 lastRenderedBounds。静态界面（Review）只走本路径，若不同步则
             // 缓存停在 .zero → 出图后 pinch no-op。recordRenderBounds 内 `previous!=bounds` 守卫保幂等，不扰常态。
             engine.recordRenderBounds(bounds, panel: panel)
+            let boundsChanged = (bounds != lastRebuiltRenderBounds)
+            lastRebuiltRenderBounds = bounds
             let makeToken = RenderSignposter.beginMake(panel: panel)
             let maxVisibleSubs = currentMaxVisibleSubCharts(for: bounds, view: view, engine: engine)
+            let activeSynced = (crosshairPoint == nil) ? syncedCrosshairTarget : nil
             let newState = RenderStateBuilder.make(
-                engine: engine, panel: panel, bounds: bounds, crosshair: crosshairPoint,
-                topBarStyle: topBarStyle,
-                maxVisibleSubCharts: maxVisibleSubs)
+                engine: engine,
+                panel: panel,
+                bounds: bounds,
+                crosshairInput: CrosshairRenderInput(
+                    primaryPoint: crosshairPoint,
+                    syncedTarget: activeSynced
+                ),
+                options: RenderBuildOptions(
+                    topBarStyle: topBarStyle,
+                    maxVisibleSubCharts: maxVisibleSubs
+                )
+            )
             RenderSignposter.end(makeToken)
-            view.renderState = newState
-            // PR-4（PD1/PD2）：发布**这一帧真的用过**的视口 —— SwiftUI 层（🗑 / 样式面板）没有 mapper，
-            // 而重新推导会与 `make` 的聚合分支（重算 priceRange）分叉。
+            let finalState = clampStickyCrosshairIfNeeded(
+                boundsChanged: boundsChanged,
+                state: newState,
+                bounds: bounds,
+                view: view,
+                engine: engine
+            )
+            view.renderState = finalState
+            publishDrawingSessionSources(newState: finalState, bounds: bounds, view: view, engine: engine)
+            refreshSelectionGeometryHint(engine: engine)
+            scheduleStickyCrosshairRepublishIfNeeded(state: finalState, view: view, engine: engine)
+            scheduleSyncedTargetRevealIfNeeded(boundsChanged: boundsChanged, bounds: bounds, engine: engine)
+        }
+
+        private func publishDrawingSessionSources(
+            newState: KLineRenderState,
+            bounds: CGRect,
+            view: KLineView,
+            engine: TrainingEngine
+        ) {
             let session = engine.drawingSession
             if newState.visibleCandles.isEmpty {
-                // codex R2-M2 fix 顺带项（已实测坐实，非猜测）：本面板此刻没有 candles → `make` 返回
-                // `.empty`，其 `mainChartFrame` 全零。这种退化视口对 `.straight` 子类型**不会**
-                // fail-closed —— `priceToY` 在 `frame.height==0` 时恒算出 `y=0`，而 `frame.minY==maxY==0`
-                // 让 `y∈[minY,maxY]` 恒真，`visibleGeometry` 因此返回非 nil 的退化几何
-                // （`(y:0,minX:0,maxX:0)`），不是 nil。发布这种 mapper 会让几何门在"图根本没数据"时
-                // 仍判「可见」。故同样清掉、不发布。
                 session.clearViewportMapper(panel: panel)
                 session.setPreviewSource(nil, panel: panel)
                 lastBuiltViewportKey = nil
@@ -475,7 +505,9 @@ public struct ChartContainerView: UIViewRepresentable {
                 lastBuiltViewportKey = currentViewportFreshnessKey(bounds: bounds, view: view, engine: engine)
                 session.setViewportMapper(
                     CoordinateMapper(viewport: newState.viewport,
-                                     displayScale: view.traitCollection.displayScale), panel: panel)
+                                     displayScale: view.traitCollection.displayScale),
+                    panel: panel
+                )
                 session.setPreviewSource(
                     DrawingSession.LoupePreviewSource(
                         viewport: newState.viewport,
@@ -485,7 +517,6 @@ public struct ChartContainerView: UIViewRepresentable {
                     panel: panel
                 )
             }
-            refreshSelectionGeometryHint(engine: engine)
         }
 
         /// PD2：只在值真的变了时才刷新几何提示（延后到 view-update 期之后写 `@Observable`）。
@@ -512,11 +543,11 @@ public struct ChartContainerView: UIViewRepresentable {
         /// P1b-1a-ii D42：「现在能不能画」的**唯一判据** = 全局会话开关。
         /// **不得**再读面板 `interactionMode` 作第二判据（两个判据必然漂移；引擎侧不变量
         /// 「drawingModeActive ⇔ 两面板 .drawing」由 begin/endDrawingSessionIfActive 维持）。
-        private func isDrawing(engine: TrainingEngine) -> Bool {
+        func isDrawing(engine: TrainingEngine) -> Bool {
             engine.drawingSession.drawingModeActive
         }
 
-        private func currentMaxVisibleSubCharts(
+        func currentMaxVisibleSubCharts(
             for bounds: CGRect,
             view: KLineView,
             engine: TrainingEngine
@@ -539,23 +570,33 @@ public struct ChartContainerView: UIViewRepresentable {
             )
         }
 
-        /// 设置/清空十字光标并即时重渲染（视图层瞬态，不经 SwiftUI observation）。
-        private func setCrosshair(_ point: CGPoint?) {
+        /// 设置/清空主操作屏或联动屏十字光标并即时重渲染（视图层瞬态，不经 SwiftUI observation）。
+        func setCrosshair(_ point: CGPoint?) {
             crosshairPoint = point
             guard let view, let engine else { return }
             // Wave 3 13c-R1：crosshair 旁路 make 用独立区间名（make-crosshair-*），与 update-pass make 分离
             let makeToken = RenderSignposter.beginMakeCrosshair(panel: panel)
             let maxVisibleSubs = currentMaxVisibleSubCharts(for: view.bounds, view: view, engine: engine)
+            let activeSynced = (point == nil) ? syncedCrosshairTarget : nil
             let newState = RenderStateBuilder.make(
-                engine: engine, panel: panel, bounds: view.bounds, crosshair: point,
-                topBarStyle: topBarStyle,
-                maxVisibleSubCharts: maxVisibleSubs)
+                engine: engine,
+                panel: panel,
+                bounds: view.bounds,
+                crosshairInput: CrosshairRenderInput(
+                    primaryPoint: point,
+                    syncedTarget: activeSynced
+                ),
+                options: RenderBuildOptions(
+                    topBarStyle: topBarStyle,
+                    maxVisibleSubCharts: maxVisibleSubs
+                )
+            )
             RenderSignposter.end(makeToken)
             view.renderState = newState
         }
 
         /// B2.6 §1.3 进入黏滞十字光标：放开至主图 + 全部可见副图区域；顶部图例安全带外守卫仍生效。
-        private func enterCrosshair(at location: CGPoint) {
+        func enterCrosshair(at location: CGPoint) {
             guard let view else { return }
             let state = view.renderState
             let vp = state.viewport
@@ -567,17 +608,19 @@ public struct ChartContainerView: UIViewRepresentable {
                       frames: state.frames,
                       subCharts: state.subCharts
                   ) else { return }
+            syncedCrosshairTarget = nil
             crosshairActive = true
             arbiter.crosshairMode = true
             periodSwipeController?.cancelTransition()
             setCrosshairOwner?(panel)              // RFC-C：宣示持有光标 → 另一面板 sync 见 owner≠自己即退出（跨面板互斥）
             snapHaptic.prepare()
             lastSnappedIndex = nil
-            moveCrosshair(to: location)
+            lastPublishedSyncState = nil
+            moveCrosshair(to: location, forcePublish: true)
         }
 
         /// B2.6 §1.3 移动光标：允许在主图与全部可见副图之间连续滑动；越界则保留上次有效位置，不消失。
-        private func moveCrosshair(to location: CGPoint) {
+        func moveCrosshair(to location: CGPoint, forcePublish: Bool = false) {
             guard let view else { return }
             let state = view.renderState
             let vp = state.viewport
@@ -590,23 +633,40 @@ public struct ChartContainerView: UIViewRepresentable {
                       subCharts: state.subCharts
                   ) else { return }
             setCrosshair(location)
-            let mapper = CoordinateMapper(viewport: vp, displayScale: view.traitCollection.displayScale)
-            let idx = CrosshairLayout.snappedCandleIndex(at: location.x, mapper: mapper,
-                                                         candles: state.visibleCandles)
-            if idx != lastSnappedIndex {
-                snapHaptic.impactOccurred()
-                lastSnappedIndex = idx
+            let latestState = view.renderState
+            let mapper = CoordinateMapper(
+                viewport: latestState.viewport,
+                displayScale: view.traitCollection.displayScale
+            )
+            let idx = CrosshairLayout.snappedCandleIndex(
+                at: location.x,
+                mapper: mapper,
+                candles: latestState.visibleCandles
+            )
+            if idx != lastSnappedIndex || forcePublish {
+                if idx != lastSnappedIndex {
+                    snapHaptic.impactOccurred()
+                    lastSnappedIndex = idx
+                }
+                if let engine, engine.paneMode == .dual {
+                    publishSyncedCrosshair(
+                        snappedIndex: idx,
+                        visibleCandles: latestState.visibleCandles,
+                        engine: engine,
+                        force: forcePublish
+                    )
+                }
             }
         }
 
         /// RFC-C 退出黏滞：清光标 + arbiter 解冻 + 复位 haptic 去重。
         /// `releaseOwnership`：user 主动退出（点击）/进画线 → true 释放共享 owner；被另一面板接管退出 → false（对方持有，不碰）。
-        private func exitCrosshair(releaseOwnership: Bool = true) {
-            crosshairActive = false
-            arbiter.crosshairMode = false
-            lastSnappedIndex = nil
-            setCrosshair(nil)
-            if releaseOwnership { setCrosshairOwner?(nil) }
+        func exitCrosshair(releaseOwnership: Bool = true) {
+            demotePrimaryCrosshair(clearSyncedTarget: true)
+            if releaseOwnership {
+                crosshairSyncBridge?.clear()
+                setCrosshairOwner?(nil)
+            }
         }
 
         func unregisterDrawingTapBridge() {

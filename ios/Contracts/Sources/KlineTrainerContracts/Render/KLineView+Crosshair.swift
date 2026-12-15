@@ -11,9 +11,12 @@ import UIKit
 import CoreGraphics
 
 extension KLineView {
-    /// 顺位5 十字光标：point != nil 且在 mainChartFrame 内时画横+竖线（竖线吸附最近蜡烛中心）
-    /// + 右侧价签（自由 Y）+ 底部时签（吸附蜡烛）。守卫由 CrosshairLayout.resolve 统一处理。
+    /// 顺位5 十字光标：point != nil 时画主控完整大十字星；point == nil 且存在 syncedCrosshair 时画联动屏同步竖线+区间带+OHLC卡。
     func drawCrosshair(ctx: CGContext, at point: CGPoint?, viewport: ChartViewport) {
+        guard let point else {
+            drawSyncedCrosshair(ctx: ctx, viewport: viewport)
+            return
+        }
         let mapper = CoordinateMapper(viewport: viewport,
                                       displayScale: self.traitCollection.displayScale)
         let candles = self.renderState.visibleCandles
@@ -36,7 +39,7 @@ extension KLineView {
         drawLabelBox(ctx: ctx, rect: resolved.timeLabel.rect, text: resolved.timeLabel.text)
 
         // RFC-C 悬浮信息卡
-        guard let p = point else { return }
+        let p = point
         let snapped = candles[resolved.snappedIndex]
         // 前收：切片内取 candles[idx-1]；最左可见根(idx==startIndex)取切片外真实前收（codex R2-M）
         let prevClose: Double? = resolved.snappedIndex > candles.startIndex
@@ -56,6 +59,83 @@ extension KLineView {
             cursorReadingOverride: readingOverride,
             chartSkin: renderState.chartSkin,
             copySanitizationMode: self.copySanitizationMode)
+        drawSidebar(ctx: ctx, content: content, panelFrame: viewport.mainChartFrame)
+    }
+
+    /// WP-A4：大→小周期联动时，在网格之后、K线与副图之前绘制极淡纵向区间高亮带。
+    func drawSyncedCrosshairHighlightBand(ctx: CGContext, viewport: ChartViewport) {
+        guard renderState.crosshairPoint == nil,
+              let synced = renderState.syncedCrosshair else { return }
+        let mapper = CoordinateMapper(viewport: viewport,
+                                      displayScale: self.traitCollection.displayScale)
+        guard let resolved = CrosshairLayout.resolveSynced(
+            target: synced,
+            mapper: mapper,
+            candles: renderState.visibleCandles,
+            frames: renderState.frames,
+            subCharts: renderState.subCharts
+        ), let bandRect = resolved.highlightBandRect else { return }
+
+        ctx.saveGState()
+        defer { ctx.restoreGState() }
+        currentPalette.syncedCrosshairHighlightBandFill.setFill()
+        ctx.fill(bandRect)
+        currentPalette.syncedCrosshairHighlightBandBorder.setStroke()
+        ctx.setLineWidth(0.5)
+        ctx.move(to: CGPoint(x: bandRect.minX, y: bandRect.minY))
+        ctx.addLine(to: CGPoint(x: bandRect.minX, y: bandRect.maxY))
+        ctx.move(to: CGPoint(x: bandRect.maxX, y: bandRect.minY))
+        ctx.addLine(to: CGPoint(x: bandRect.maxX, y: bandRect.maxY))
+        ctx.strokePath()
+    }
+
+    /// WP-A4：联动屏仅画贯穿主+副图的虚线竖线、底部时间标签与实时联动 OHLC 信息卡（不画横线与自由价签）。
+    private func drawSyncedCrosshair(ctx: CGContext, viewport: ChartViewport) {
+        guard renderState.crosshairPoint == nil,
+              let synced = renderState.syncedCrosshair else { return }
+        let mapper = CoordinateMapper(viewport: viewport,
+                                      displayScale: self.traitCollection.displayScale)
+        let candles = self.renderState.visibleCandles
+        let frames = self.renderState.frames
+        guard let resolved = CrosshairLayout.resolveSynced(
+            target: synced,
+            mapper: mapper,
+            candles: candles,
+            frames: frames,
+            subCharts: self.renderState.subCharts
+        ) else { return }
+
+        ctx.saveGState()
+        defer { ctx.restoreGState() }
+        currentPalette.syncedCrosshairLine.setStroke()
+        ctx.setLineWidth(CrosshairLayout.lineWidthPt)
+        ctx.setLineDash(phase: 0, lengths: [4, 3])
+        ctx.move(to: resolved.verticalLine.from)
+        ctx.addLine(to: resolved.verticalLine.to)
+        ctx.strokePath()
+        ctx.setLineDash(phase: 0, lengths: [])
+
+        drawLabelBox(
+            ctx: ctx,
+            rect: resolved.timeLabel.rect,
+            text: resolved.timeLabel.text,
+            textColor: currentPalette.syncedCrosshairTimeLabelText
+        )
+
+        let snapped = candles[resolved.snappedIndex]
+        let prevClose: Double? = resolved.snappedIndex > candles.startIndex
+            ? candles[resolved.snappedIndex - 1].close
+            : self.renderState.previousCloseBeforeVisible
+        let content = CrosshairSidebarContent.make(
+            candle: snapped,
+            previousClose: prevClose,
+            cursorPrice: snapped.close,
+            snappedX: resolved.verticalLine.from.x,
+            mainChartMidX: frames.mainChart.midX,
+            cursorReadingOverride: nil,
+            chartSkin: renderState.chartSkin,
+            copySanitizationMode: self.copySanitizationMode
+        )
         drawSidebar(ctx: ctx, content: content, panelFrame: viewport.mainChartFrame)
     }
 
@@ -120,10 +200,10 @@ extension KLineView {
 
     /// RFC-B D1：透明文字、无底框（同花顺式）。去掉 background 实心填充，
     /// 加细阴影防糊在 K 线上不可读。10pt 系统字体，居中。轴标 + crosshair 标共用。
-    func drawLabelBox(ctx: CGContext, rect: CGRect, text: String) {
+    func drawLabelBox(ctx: CGContext, rect: CGRect, text: String, textColor: UIColor? = nil) {
         let attrs: [NSAttributedString.Key: Any] = [
             .font: UIFont.systemFont(ofSize: 10),
-            .foregroundColor: currentPalette.text
+            .foregroundColor: textColor ?? currentPalette.text
         ]
         let str = text as NSString
         let size = str.size(withAttributes: attrs)
