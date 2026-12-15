@@ -207,6 +207,184 @@ struct CrosshairSyncRenderBuilderTests {
     }
 }
 
+@MainActor
+@Suite("CrosshairAutoScrollPlanner & CrosshairLayout 旋转/像素可见性契约")
+struct CrosshairRotationAndVisibilityTests {
+
+    @Test("WP-A4-host-1 overhang: 右缘半根溢出但 visibleEnd==currentIdx 时仍触发滚入安全区")
+    func autoScrollDetectsRightEdgeOverhangEvenWhenVisibleEndEqualsCurrentIdx() throws {
+        let candles = makeRenderCandles(count: 120)
+        let bounds = CGRect(x: 0, y: 0, width: 420, height: 260)
+        let currentIdx = 119
+        let core = RenderStateBuilder.geometryCore(
+            mainFrameWidth: bounds.width,
+            rawVisible: 20,
+            candleCount: candles.count,
+            currentIdx: currentIdx
+        )
+        // offset = 1.25 * step 使 visibleEnd == 119 且 indexToX(119) > bounds.maxX
+        let overhangOffset = 1.25 * core.candleStep
+        let panelState = PanelViewState(
+            period: .m60,
+            interactionMode: .freeScrolling,
+            visibleCount: 20,
+            offset: overhangOffset,
+            revision: 1
+        )
+        let vp = RenderStateBuilder.makeViewport(
+            panelState: panelState,
+            candles: candles,
+            tick: currentIdx,
+            bounds: bounds,
+            atomic: nil
+        )
+        #expect(vp.startIndex + vp.visibleCount - 1 == currentIdx)
+        let mapper = CoordinateMapper(viewport: vp, displayScale: 2)
+        #expect(mapper.indexToX(currentIdx) > vp.mainChartFrame.maxX)
+
+        let targetOffset = CrosshairAutoScrollPlanner.targetOffsetIfOutOfBounds(
+            targetIndex: currentIdx,
+            panelState: panelState,
+            candles: candles,
+            tick: currentIdx,
+            bounds: bounds,
+            atomic: nil
+        )
+        #expect(targetOffset != nil)
+    }
+
+    @Test("WP-A4-host-2 leftOverscroll: 最左根负向过拖至 mainFrame.minX 左侧时触发回正")
+    func autoScrollDetectsLeftOverscrollAtIndexZero() {
+        let candles = makeRenderCandles(count: 80)
+        let bounds = CGRect(x: 0, y: 0, width: 420, height: 260)
+        let currentIdx = 79
+        let core = RenderStateBuilder.geometryCore(
+            mainFrameWidth: bounds.width,
+            rawVisible: 80,
+            candleCount: candles.count,
+            currentIdx: currentIdx
+        )
+        let overscrolledState = PanelViewState(
+            period: .m60,
+            interactionMode: .freeScrolling,
+            visibleCount: 80,
+            offset: -(core.candleStep * 2.0),
+            revision: 1
+        )
+        let targetOffset = CrosshairAutoScrollPlanner.targetOffsetIfOutOfBounds(
+            targetIndex: 0,
+            panelState: overscrolledState,
+            candles: candles,
+            tick: currentIdx,
+            bounds: bounds,
+            atomic: nil
+        )
+        #expect(targetOffset == 0)
+    }
+
+    @Test("WP-A4-host-3 steadyEdges: 正常稳态 offset==0 与 maxOffset 不误触发重复滚动")
+    func autoScrollDoesNotOscillateAtSteadyEdges() {
+        let candles = makeRenderCandles(count: 120)
+        let bounds = CGRect(x: 0, y: 0, width: 420, height: 260)
+        let currentIdx = 119
+        let latestState = PanelViewState(
+            period: .m60,
+            interactionMode: .autoTracking,
+            visibleCount: 80,
+            offset: 0,
+            revision: 1
+        )
+        #expect(
+            CrosshairAutoScrollPlanner.targetOffsetIfOutOfBounds(
+                targetIndex: currentIdx,
+                panelState: latestState,
+                candles: candles,
+                tick: currentIdx,
+                bounds: bounds,
+                atomic: nil
+            ) == nil
+        )
+
+        let ob = RenderStateBuilder.offsetBounds(
+            mainFrameWidth: bounds.width,
+            rawVisible: 80,
+            candleCount: candles.count,
+            currentIdx: currentIdx
+        )
+        let oldestState = PanelViewState(
+            period: .m60,
+            interactionMode: .freeScrolling,
+            visibleCount: 80,
+            offset: ob.maxOffset,
+            revision: 2
+        )
+        #expect(
+            CrosshairAutoScrollPlanner.targetOffsetIfOutOfBounds(
+                targetIndex: 0,
+                panelState: oldestState,
+                candles: candles,
+                tick: currentIdx,
+                bounds: bounds,
+                atomic: nil
+            ) == nil
+        )
+    }
+
+    @Test("WP-A4-host-4 clampPoint: 竖屏切横屏后越界十字光标点钳制回新交互区，有效点保持不变")
+    func clampedInteractivePointProtectsRotationBounds() {
+        let landscapeFrame = CGRect(x: 0, y: 20, width: 333, height: 150)
+        let frames = ChartPanelFrames(
+            mainChart: CGRect(x: 0, y: 0, width: 333, height: 170),
+            subCharts: [CGRect(x: 0, y: 170, width: 333, height: 70)]
+        )
+        let outOfBoundsPortraitPoint = CGPoint(x: 375, y: 310)
+        let clamped = CrosshairLayout.clampedInteractivePoint(
+            outOfBoundsPortraitPoint,
+            mainPlotFrame: landscapeFrame,
+            frames: frames,
+            subCharts: []
+        )
+        #expect(clamped != nil)
+        if let clamped {
+            #expect(CrosshairLayout.containsInteractivePoint(
+                clamped,
+                mainPlotFrame: landscapeFrame,
+                frames: frames,
+                subCharts: []
+            ))
+        }
+
+        let validPoint = CGPoint(x: 120, y: 90)
+        let unchanged = CrosshairLayout.clampedInteractivePoint(
+            validPoint,
+            mainPlotFrame: landscapeFrame,
+            frames: frames,
+            subCharts: []
+        )
+        #expect(unchanged == validPoint)
+    }
+
+    @Test("WP-A4-host-5 forcePublish: publish(force: true) 在同态下强制补发而默认调用仍去重")
+    func bridgeForcePublishRebroadcastsSameStateWhileDefaultDeduplicates() {
+        final class Owner {}
+        let bridge = CrosshairSyncBridge()
+        let owner = Owner()
+        var received: [CrosshairSyncState?] = []
+        bridge.register(panel: .upper, owner: owner) { received.append($0) }
+
+        let candle = makeRenderCandles(count: 5)[3]
+        let state = CrosshairSyncState(sourcePanel: .lower, sourcePeriod: .daily, sourceCandle: candle, sourceIndex: 3)
+
+        bridge.publish(state)
+        bridge.publish(state)
+        #expect(received.count == 1)
+
+        bridge.publish(state, force: true)
+        #expect(received.count == 2)
+        #expect(received.last == .some(state))
+    }
+}
+
 @Suite("Theme & CrosshairSidebarContent 4皮肤双脱敏联动适配")
 struct CrosshairSyncSkinSanitizationTests {
 

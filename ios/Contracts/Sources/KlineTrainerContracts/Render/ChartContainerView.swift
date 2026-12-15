@@ -129,6 +129,9 @@ public struct ChartContainerView: UIViewRepresentable {
         var lastSyncedPeriod: Period?
         var lastSyncedPaneMode: PaneDisplayMode?
         var lastPublishedSyncState: CrosshairSyncState?
+        var lastRebuiltRenderBounds: CGRect = .zero
+        var pendingSyncReplayScheduled = false
+        var pendingSyncedRevealScheduled = false
         var syncedCrosshairTargetForTesting: SyncedCrosshairTarget? { syncedCrosshairTarget }
         /// D1：面板顶条切换单/双屏与点击切红框回调。
         var onTogglePane: (() -> Void)?
@@ -141,7 +144,7 @@ public struct ChartContainerView: UIViewRepresentable {
         private var registeredSwipePanel: PanelId?
         private weak var registeredSwipeView: KLineView?
         private var offscreenPreviewView: KLineView?
-        private var topBarStyle: MainLegendTopBarStyle {
+        var topBarStyle: MainLegendTopBarStyle {
             guard onTogglePane != nil else { return .legacyTrailingPeriod }
             if let engine, engine.paneMode != .dual {
                 return .legendOnly
@@ -437,6 +440,7 @@ public struct ChartContainerView: UIViewRepresentable {
             // 会被当 resize → 零宽 offsetBounds → 把 panel offset clamp 到 0（吞掉用户滚动位置，不可逆）；
             // make(.zero) 也只返 .empty。故无效 bounds 直接早返——零→有效的后续 layout 仍会重建（lastLaidOutBounds 已记 .zero）。
             guard bounds.width > 0, bounds.height > 0 else {
+                lastRebuiltRenderBounds = .zero
                 // codex R2-M2 fix：这条早退发生在 mapper 发布（下方 `setViewportMapper`）之前——若不清，
                 // `DrawingSession.viewportMappers` 会保留上一帧的旧值，几何门（`DrawingEditRouter`）拿它
                 // 误判「此刻仍可见」。失败方向不安全：可能放行 `deleteSelected`/`applyStyle`，而当下
@@ -453,6 +457,8 @@ public struct ChartContainerView: UIViewRepresentable {
             // 画线 range / resize 归一都依赖 lastRenderedBounds。静态界面（Review）只走本路径，若不同步则
             // 缓存停在 .zero → 出图后 pinch no-op。recordRenderBounds 内 `previous!=bounds` 守卫保幂等，不扰常态。
             engine.recordRenderBounds(bounds, panel: panel)
+            let boundsChanged = (bounds != lastRebuiltRenderBounds)
+            lastRebuiltRenderBounds = bounds
             let makeToken = RenderSignposter.beginMake(panel: panel)
             let maxVisibleSubs = currentMaxVisibleSubCharts(for: bounds, view: view, engine: engine)
             let activeSynced = (crosshairPoint == nil) ? syncedCrosshairTarget : nil
@@ -470,10 +476,18 @@ public struct ChartContainerView: UIViewRepresentable {
                 )
             )
             RenderSignposter.end(makeToken)
-            view.renderState = newState
-            publishDrawingSessionSources(newState: newState, bounds: bounds, view: view, engine: engine)
+            let finalState = clampStickyCrosshairIfNeeded(
+                boundsChanged: boundsChanged,
+                state: newState,
+                bounds: bounds,
+                view: view,
+                engine: engine
+            )
+            view.renderState = finalState
+            publishDrawingSessionSources(newState: finalState, bounds: bounds, view: view, engine: engine)
             refreshSelectionGeometryHint(engine: engine)
-            scheduleStickyCrosshairRepublishIfNeeded(state: newState, view: view, engine: engine)
+            scheduleStickyCrosshairRepublishIfNeeded(state: finalState, view: view, engine: engine)
+            scheduleSyncedTargetRevealIfNeeded(boundsChanged: boundsChanged, bounds: bounds, engine: engine)
         }
 
         private func publishDrawingSessionSources(
@@ -533,7 +547,7 @@ public struct ChartContainerView: UIViewRepresentable {
             engine.drawingSession.drawingModeActive
         }
 
-        private func currentMaxVisibleSubCharts(
+        func currentMaxVisibleSubCharts(
             for bounds: CGRect,
             view: KLineView,
             engine: TrainingEngine
@@ -602,11 +616,11 @@ public struct ChartContainerView: UIViewRepresentable {
             snapHaptic.prepare()
             lastSnappedIndex = nil
             lastPublishedSyncState = nil
-            moveCrosshair(to: location)
+            moveCrosshair(to: location, forcePublish: true)
         }
 
         /// B2.6 §1.3 移动光标：允许在主图与全部可见副图之间连续滑动；越界则保留上次有效位置，不消失。
-        func moveCrosshair(to location: CGPoint) {
+        func moveCrosshair(to location: CGPoint, forcePublish: Bool = false) {
             guard let view else { return }
             let state = view.renderState
             let vp = state.viewport
@@ -629,14 +643,17 @@ public struct ChartContainerView: UIViewRepresentable {
                 mapper: mapper,
                 candles: latestState.visibleCandles
             )
-            if idx != lastSnappedIndex {
-                snapHaptic.impactOccurred()
-                lastSnappedIndex = idx
+            if idx != lastSnappedIndex || forcePublish {
+                if idx != lastSnappedIndex {
+                    snapHaptic.impactOccurred()
+                    lastSnappedIndex = idx
+                }
                 if let engine, engine.paneMode == .dual {
                     publishSyncedCrosshair(
                         snappedIndex: idx,
                         visibleCandles: latestState.visibleCandles,
-                        engine: engine
+                        engine: engine,
+                        force: forcePublish
                     )
                 }
             }

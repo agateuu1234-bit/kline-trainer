@@ -34,10 +34,10 @@ public final class CrosshairSyncBridge {
         registrations.removeValue(forKey: panel)
     }
 
-    /// 广播当前主控屏吸附状态至其余已注册面板（同状态去重）。
-    public func publish(_ state: CrosshairSyncState) {
+    /// 广播当前主控屏吸附状态至其余已注册面板（同状态默认去重；`force: true` 用于新长按强制补发）。
+    public func publish(_ state: CrosshairSyncState, force: Bool = false) {
         pruneDeallocatedRegistrations()
-        guard currentState != state else { return }
+        guard force || currentState != state else { return }
         currentState = state
         for (panel, entry) in registrations where panel != state.sourcePanel {
             guard entry.owner != nil else { continue }

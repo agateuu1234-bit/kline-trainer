@@ -37,6 +37,29 @@ extension ChartContainerView.Coordinator {
         bridge?.register(panel: panel, owner: self) { [weak self] state in
             self?.applySyncedCrosshair(state)
         }
+        scheduleReplayActiveSyncStateIfNeeded(panel: panel, bridge: bridge)
+    }
+
+    private func scheduleReplayActiveSyncStateIfNeeded(panel: PanelId, bridge: CrosshairSyncBridge?) {
+        guard !pendingSyncReplayScheduled,
+              !crosshairActive,
+              syncedCrosshairTarget == nil,
+              let activeState = bridge?.currentState,
+              activeState.sourcePanel != panel else {
+            return
+        }
+        pendingSyncReplayScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.pendingSyncReplayScheduled = false
+            guard !self.crosshairActive,
+                  self.syncedCrosshairTarget == nil,
+                  let latestState = self.crosshairSyncBridge?.currentState,
+                  latestState.sourcePanel != self.panel else {
+                return
+            }
+            self.applySyncedCrosshair(latestState)
+        }
     }
 
     func unregisterCrosshairSyncBridge() {
@@ -124,7 +147,8 @@ extension ChartContainerView.Coordinator {
     func publishSyncedCrosshair(
         snappedIndex: Int,
         visibleCandles: ArraySlice<KLineCandle>,
-        engine: TrainingEngine
+        engine: TrainingEngine,
+        force: Bool = false
     ) {
         guard engine.paneMode == .dual,
               let syncState = buildSyncState(
@@ -132,11 +156,96 @@ extension ChartContainerView.Coordinator {
                   visibleCandles: visibleCandles,
                   engine: engine
               ),
-              syncState != lastPublishedSyncState else {
+              force || syncState != lastPublishedSyncState else {
             return
         }
         lastPublishedSyncState = syncState
-        crosshairSyncBridge?.publish(syncState)
+        crosshairSyncBridge?.publish(syncState, force: force)
+    }
+
+    func clampStickyCrosshairIfNeeded(
+        boundsChanged: Bool,
+        state: KLineRenderState,
+        bounds: CGRect,
+        view: KLineView,
+        engine: TrainingEngine
+    ) -> KLineRenderState {
+        guard boundsChanged,
+              crosshairActive,
+              let point = crosshairPoint,
+              !CrosshairLayout.containsInteractivePoint(
+                  point,
+                  mainPlotFrame: state.viewport.mainChartFrame,
+                  frames: state.frames,
+                  subCharts: state.subCharts
+              ),
+              let clamped = CrosshairLayout.clampedInteractivePoint(
+                  point,
+                  mainPlotFrame: state.viewport.mainChartFrame,
+                  frames: state.frames,
+                  subCharts: state.subCharts
+              ) else {
+            return state
+        }
+        crosshairPoint = clamped
+        let maxVisibleSubs = currentMaxVisibleSubCharts(for: bounds, view: view, engine: engine)
+        return RenderStateBuilder.make(
+            engine: engine,
+            panel: panel,
+            bounds: bounds,
+            crosshairInput: CrosshairRenderInput(primaryPoint: clamped, syncedTarget: nil),
+            options: RenderBuildOptions(topBarStyle: topBarStyle, maxVisibleSubCharts: maxVisibleSubs)
+        )
+    }
+
+    func scheduleSyncedTargetRevealIfNeeded(
+        boundsChanged: Bool,
+        bounds: CGRect,
+        engine: TrainingEngine
+    ) {
+        guard boundsChanged,
+              !crosshairActive,
+              crosshairPoint == nil,
+              !pendingSyncedRevealScheduled,
+              let target = syncedCrosshairTarget,
+              engine.paneMode == .dual,
+              !isDrawing(engine: engine) else {
+            return
+        }
+        let panelState = (panel == .upper) ? engine.upperPanel : engine.lowerPanel
+        let candles = engine.allCandles[panelState.period] ?? []
+        let atomic = TrainingSetPeriodSemantics.resolveAtomicCandles(in: engine.allCandles)?.candles
+        guard CrosshairAutoScrollPlanner.targetOffsetIfOutOfBounds(
+            targetIndex: target.snappedIndex,
+            panelState: panelState,
+            candles: candles,
+            tick: engine.tick.globalTickIndex,
+            bounds: bounds,
+            atomic: atomic
+        ) != nil else {
+            return
+        }
+        pendingSyncedRevealScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            self?.revealSyncedTargetIfStillNeeded()
+        }
+    }
+
+    private func revealSyncedTargetIfStillNeeded() {
+        pendingSyncedRevealScheduled = false
+        guard !crosshairActive,
+              crosshairPoint == nil,
+              let target = syncedCrosshairTarget,
+              let engine,
+              let view,
+              engine.paneMode == .dual,
+              !isDrawing(engine: engine),
+              !view.bounds.isEmpty else {
+            return
+        }
+        if engine.scrollPanelToRevealCandle(index: target.snappedIndex, renderBounds: view.bounds, panel: panel) {
+            setSyncedCrosshair(target)
+        }
     }
 
     private static func snappedIndex(

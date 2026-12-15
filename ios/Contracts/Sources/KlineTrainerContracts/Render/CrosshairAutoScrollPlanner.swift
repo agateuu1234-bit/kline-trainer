@@ -75,11 +75,24 @@ enum CrosshairAutoScrollPlanner {
         return (currentIdx, vp)
     }
 
+    private static func isPixelVisible(targetIndex: Int, viewport: ChartViewport) -> Bool {
+        let frame = viewport.mainChartFrame
+        let step = viewport.geometry.candleStep
+        guard frame.width > 0, step.isFinite, step > 0 else { return false }
+        let rawX = CGFloat(targetIndex - viewport.startIndex) * step + viewport.pixelShift
+        guard rawX.isFinite else { return false }
+        let edgeInset = min(step * 0.35, 1.0)
+        return rawX >= frame.minX + edgeInset && rawX <= frame.maxX - edgeInset
+    }
+
     private static func isWithinSafeVisibleBand(
         targetIndex: Int,
         viewport: ChartViewport,
         currentIdx: Int
     ) -> Bool {
+        guard isPixelVisible(targetIndex: targetIndex, viewport: viewport) else {
+            return false
+        }
         let visibleStart = viewport.startIndex
         let visibleEnd = viewport.startIndex + viewport.visibleCount - 1
         let margin = safeVisibleMargin(visibleCount: viewport.visibleCount)

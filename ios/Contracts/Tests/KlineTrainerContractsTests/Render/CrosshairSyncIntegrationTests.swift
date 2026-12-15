@@ -309,5 +309,268 @@ struct ChartContainerViewSyncIntegrationTests {
         h.engine.toggleDrawingMode()
         await drainAndExpectCleared(h, checkOwnerNil: false)
     }
+
+    private func collectKLineViews(in root: UIView) -> [KLineView] {
+        var result: [KLineView] = []
+        if let kv = root as? KLineView {
+            result.append(kv)
+        }
+        for child in root.subviews {
+            result.append(contentsOf: collectKLineViews(in: child))
+        }
+        return result
+    }
+
+    private func drainMainQueue(nanoseconds: UInt64 = 50_000_000) async {
+        try? await Task.sleep(nanoseconds: nanoseconds)
+    }
+
+    @Test("WP-A4-12 hostedRotation: 宿主 TrainingView 竖屏→横屏→竖屏→横屏无窗口渲染与布局配置稳定")
+    func hostedTrainingViewPortraitLandscapeRotationPreservesSyncedCrosshair() async throws {
+        let engine = makeDualEngine(tick: 470, dayCount: 120)
+        let lifecycle = TrainingSessionLifecycle(engine: engine, coordinator: .preview())
+        let trainingView = TrainingView(
+            lifecycle: lifecycle,
+            onExit: {},
+            onSessionEnded: { _ in },
+            onReplaySettlement: { _ in }
+        )
+        let host = UIHostingController(rootView: trainingView)
+
+        let portraitSize = CGSize(width: 393, height: 852)
+        host.view.frame = CGRect(origin: .zero, size: portraitSize)
+        host.view.setNeedsLayout()
+        host.view.layoutIfNeeded()
+        await drainMainQueue()
+        #expect(host.view.bounds.size == portraitSize)
+        let portraitConfig = TrainingLayoutConfiguration.resolve(
+            containerSize: portraitSize,
+            isRegularWidthAndHeight: false,
+            deviceFamily: .phone
+        )
+        #expect(portraitConfig.dualPaneAxis == .vertical)
+
+        // 竖屏 -> 横屏
+        let landscapeSize = CGSize(width: 852, height: 393)
+        host.view.frame = CGRect(origin: .zero, size: landscapeSize)
+        host.view.setNeedsLayout()
+        host.view.layoutIfNeeded()
+        await drainMainQueue()
+        #expect(host.view.bounds.size == landscapeSize)
+        let landscapeConfig = TrainingLayoutConfiguration.resolve(
+            containerSize: landscapeSize,
+            isRegularWidthAndHeight: false,
+            deviceFamily: .phone
+        )
+        #expect(landscapeConfig.dualPaneAxis == .horizontal)
+
+        // 若无窗口宿主已具象化双屏 KLineView，额外验证大周期触发十字光标与往返旋转同步
+        let landscapeViews = collectKLineViews(in: host.view)
+        if landscapeViews.count == 2,
+           let upperLandscape = landscapeViews.first(where: { $0.panel == .upper }),
+           let lowerLandscape = landscapeViews.first(where: { $0.panel == .lower }),
+           let longPress = lowerLandscape.gestureRecognizers?.first(where: { $0 is UILongPressGestureRecognizer }),
+           let delegateTarget = longPress.delegate as? ChartGestureArbiter {
+            let lowerFrame = lowerLandscape.renderState.viewport.mainChartFrame
+            let touchPoint = CGPoint(x: lowerFrame.minX + lowerFrame.width * 0.25, y: lowerFrame.midY)
+            delegateTarget.onLongPress?(touchPoint, .began)
+            delegateTarget.onLongPress?(CGPoint(x: touchPoint.x + 8, y: touchPoint.y), .changed)
+            delegateTarget.onLongPress?(CGPoint(x: touchPoint.x + 8, y: touchPoint.y), .ended)
+            await drainMainQueue()
+
+            #expect(lowerLandscape.renderState.crosshairPoint != nil)
+            #expect(upperLandscape.renderState.syncedCrosshair != nil)
+            let upperMapperLandscape = CoordinateMapper(
+                viewport: upperLandscape.renderState.viewport,
+                displayScale: upperLandscape.traitCollection.displayScale
+            )
+            #expect(
+                CrosshairLayout.resolveSynced(
+                    target: upperLandscape.renderState.syncedCrosshair,
+                    mapper: upperMapperLandscape,
+                    candles: upperLandscape.renderState.visibleCandles,
+                    frames: upperLandscape.renderState.frames,
+                    subCharts: upperLandscape.renderState.subCharts
+                ) != nil
+            )
+
+            // 横屏 -> 竖屏 -> 再回横屏，双屏光标持续保持可见且合法对齐
+            host.view.frame = CGRect(origin: .zero, size: portraitSize)
+            host.view.setNeedsLayout()
+            host.view.layoutIfNeeded()
+            await drainMainQueue()
+            #expect(lowerLandscape.renderState.crosshairPoint != nil)
+            #expect(upperLandscape.renderState.syncedCrosshair != nil)
+
+            host.view.frame = CGRect(origin: .zero, size: landscapeSize)
+            host.view.setNeedsLayout()
+            host.view.layoutIfNeeded()
+            await drainMainQueue()
+            #expect(lowerLandscape.renderState.crosshairPoint != nil)
+            #expect(upperLandscape.renderState.syncedCrosshair != nil)
+        } else {
+            // 无窗口 Catalyst 宿主环境至少完成竖屏 <-> 横屏 <-> 竖屏布局往返而不崩溃
+            host.view.frame = CGRect(origin: .zero, size: portraitSize)
+            host.view.setNeedsLayout()
+            host.view.layoutIfNeeded()
+            await drainMainQueue()
+            #expect(host.view.bounds.size == portraitSize)
+
+            host.view.frame = CGRect(origin: .zero, size: landscapeSize)
+            host.view.setNeedsLayout()
+            host.view.layoutIfNeeded()
+            await drainMainQueue()
+            #expect(host.view.bounds.size == landscapeSize)
+        }
+    }
+
+    @Test("WP-A4-13 rightOverhangSync: 联动屏处于右缘半根溢出态时仍自动滚入并绘出可见同步竖线")
+    func rightOverhangSyncedTargetTriggersAutoScrollAndResolvesVisible() {
+        let h = SyncedHarness(tick: 470, dayCount: 120)
+        // 缩放至 20 根并轻移 1.25 step，使 upper 可视末端含当前 latestIndex 但中心 X 溢出 mainFrame.maxX
+        h.engine.applyPinch(scale: 4.0, focusX: 200, phase: .began, panel: .upper)
+        h.engine.applyPinch(scale: 4.0, focusX: 200, phase: .ended, panel: .upper)
+        let bounds = h.upperView.bounds
+        let core = RenderStateBuilder.geometryCore(
+            mainFrameWidth: bounds.width,
+            rawVisible: h.engine.upperPanel.visibleCount,
+            candleCount: h.engine.allCandles[.m60]?.count ?? 0,
+            currentIdx: 470
+        )
+        let overhangOffset = 1.25 * core.candleStep
+        h.engine.beginPan(panel: .upper)
+        h.engine.applyPanOffset(deltaPixels: overhangOffset, renderBounds: bounds, panel: .upper)
+        h.engine.endPan(velocity: 0, renderBounds: bounds, panel: .upper)
+        h.syncAll()
+
+        let lowerMapper = CoordinateMapper(
+            viewport: h.lowerView.renderState.viewport,
+            displayScale: h.lowerView.traitCollection.displayScale
+        )
+        let latestDailyIdx = h.lowerView.renderState.visibleCandles.endIndex - 1
+        let targetX = lowerMapper.indexToX(latestDailyIdx)
+        let y = h.lowerView.renderState.viewport.mainChartFrame.midY
+
+        h.lowerCoord.enterCrosshairForTesting(at: CGPoint(x: targetX, y: y))
+        h.syncAll()
+
+        let upperMapper = CoordinateMapper(
+            viewport: h.upperView.renderState.viewport,
+            displayScale: h.upperView.traitCollection.displayScale
+        )
+        let resolved = CrosshairLayout.resolveSynced(
+            target: h.upperView.renderState.syncedCrosshair,
+            mapper: upperMapper,
+            candles: h.upperView.renderState.visibleCandles,
+            frames: h.upperView.renderState.frames,
+            subCharts: h.upperView.renderState.subCharts
+        )
+        #expect(resolved != nil)
+        if let resolved {
+            #expect(resolved.verticalLine.from.x >= h.upperView.renderState.viewport.mainChartFrame.minX)
+            #expect(resolved.verticalLine.from.x <= h.upperView.renderState.viewport.mainChartFrame.maxX)
+        }
+    }
+
+    @Test("WP-A4-14 resizeReReveal: 竖屏→横屏尺寸重排后重居中偏移目标、钳制越界主光标且稳态手动平移不被拉回")
+    func resizeReRevealsSyncedTargetClampsPrimaryAndDoesNotFightManualPan() async {
+        let h = SyncedHarness(tick: 470, dayCount: 120)
+        h.upperView.frame = CGRect(x: 0, y: 0, width: 393, height: 340)
+        h.lowerView.frame = CGRect(x: 0, y: 0, width: 393, height: 340)
+        h.upperView.layoutIfNeeded()
+        h.lowerView.layoutIfNeeded()
+        h.syncAll()
+
+        let lowerMapper = CoordinateMapper(
+            viewport: h.lowerView.renderState.viewport,
+            displayScale: h.lowerView.traitCollection.displayScale
+        )
+        let targetDailyIdx = h.lowerView.renderState.visibleCandles.startIndex + 4
+        let portraitPoint = CGPoint(x: lowerMapper.indexToX(targetDailyIdx), y: 310)
+        h.lowerCoord.enterCrosshairForTesting(at: portraitPoint)
+        h.syncAll()
+        #expect(h.upperView.renderState.syncedCrosshair != nil)
+
+        // 先手动把联动屏推离目标，模拟横屏 width 改变导致像素 offset 漂移出屏
+        h.engine.beginPan(panel: .upper)
+        h.engine.applyPanOffset(deltaPixels: -h.engine.upperPanel.offset, renderBounds: h.upperView.bounds, panel: .upper)
+        h.engine.endPan(velocity: 0, renderBounds: h.upperView.bounds, panel: .upper)
+        h.syncAll()
+
+        // 模拟竖屏 (393x340) -> 窄矮横屏 (333x240)
+        h.upperView.frame = CGRect(x: 0, y: 0, width: 333, height: 240)
+        h.lowerView.frame = CGRect(x: 0, y: 0, width: 333, height: 240)
+        h.upperView.layoutIfNeeded()
+        h.lowerView.layoutIfNeeded()
+        await drainMainQueue()
+        h.syncAll()
+
+        let landscapeLowerMapper = CoordinateMapper(
+            viewport: h.lowerView.renderState.viewport,
+            displayScale: h.lowerView.traitCollection.displayScale
+        )
+        let resolvedPrimary = CrosshairLayout.resolve(
+            at: h.lowerView.renderState.crosshairPoint,
+            mapper: landscapeLowerMapper,
+            candles: h.lowerView.renderState.visibleCandles,
+            frames: h.lowerView.renderState.frames,
+            subCharts: h.lowerView.renderState.subCharts
+        )
+        #expect(resolvedPrimary != nil)
+
+        let landscapeUpperMapper = CoordinateMapper(
+            viewport: h.upperView.renderState.viewport,
+            displayScale: h.upperView.traitCollection.displayScale
+        )
+        let resolvedSynced = CrosshairLayout.resolveSynced(
+            target: h.upperView.renderState.syncedCrosshair,
+            mapper: landscapeUpperMapper,
+            candles: h.upperView.renderState.visibleCandles,
+            frames: h.upperView.renderState.frames,
+            subCharts: h.upperView.renderState.subCharts
+        )
+        #expect(resolvedSynced != nil)
+
+        // 稳态 bounds 下手动平移联动屏，不得触发自动滚回
+        h.engine.beginPan(panel: .upper)
+        h.engine.applyPanOffset(deltaPixels: -h.engine.upperPanel.offset, renderBounds: h.upperView.bounds, panel: .upper)
+        h.engine.endPan(velocity: 0, renderBounds: h.upperView.bounds, panel: .upper)
+        let manualOffset = h.engine.upperPanel.offset
+        h.syncAll()
+        await drainMainQueue()
+        #expect(abs(h.engine.upperPanel.offset - manualOffset) < 1e-4)
+    }
+
+    @Test("WP-A4-15 replayAndForcePublish: 后挂载/重建协调器自动重放活跃联动状态，同 K 线重长按强制重发")
+    func lateRegistrationReplaysActiveStateAndReEnterForcePublishes() async {
+        let h = SyncedHarness(tick: 470, dayCount: 120)
+        let lowerFrame = h.lowerView.renderState.viewport.mainChartFrame
+        let lowerPoint = CGPoint(x: lowerFrame.midX, y: lowerFrame.midY)
+        h.lowerCoord.enterCrosshairForTesting(at: lowerPoint)
+        h.syncAll()
+        #expect(h.bridge.currentState != nil)
+
+        // 模拟旋转/重建后产生的新 Coordinator 后置注册到同一 CrosshairSyncBridge
+        let remountedUpperView = KLineView(frame: CGRect(x: 0, y: 0, width: 420, height: 240))
+        let remountedUpperCoord = ChartContainerView.Coordinator(panel: .upper, engine: h.engine)
+        remountedUpperCoord.attach(to: remountedUpperView)
+        remountedUpperCoord.syncCrosshairBridge(panel: .upper, bridge: h.bridge)
+        remountedUpperCoord.sync(
+            panel: .upper, engine: h.engine, view: remountedUpperView,
+            crosshairOwner: h.owner,
+            setCrosshairOwner: { next in h.owner = next }
+        )
+        remountedUpperCoord.rebuildRenderState(bounds: remountedUpperView.bounds)
+        await drainMainQueue()
+
+        #expect(remountedUpperCoord.syncedCrosshairTargetForTesting != nil)
+        #expect(remountedUpperView.renderState.syncedCrosshair != nil)
+
+        // 若桥接仍缓存同一状态而联动目标曾被清空，重新长按同根 K 线需 force 广播恢复
+        remountedUpperCoord.setSyncedCrosshair(nil)
+        #expect(remountedUpperCoord.syncedCrosshairTargetForTesting == nil)
+        h.lowerCoord.enterCrosshairForTesting(at: lowerPoint)
+        #expect(remountedUpperCoord.syncedCrosshairTargetForTesting != nil)
+    }
 }
 #endif

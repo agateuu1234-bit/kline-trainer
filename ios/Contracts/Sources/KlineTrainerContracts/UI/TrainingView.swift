@@ -1462,7 +1462,7 @@ public struct TrainingView: View {
         if requestPeriodSwitchIfNeeded(.singlePane(period)) { return }
         tradeStrip = nil
         drawingSettingsPresented = false
-        crosshairOwner = nil
+        clearAllCrosshairs()
         engine.selectSinglePanePeriod(period)
         lifecycle.autosave(immediate: true)
     }
@@ -1529,7 +1529,7 @@ public struct TrainingView: View {
         case .singlePane(let period):
             tradeStrip = nil
             drawingSettingsPresented = false
-            crosshairOwner = nil
+            clearAllCrosshairs()
             engine.selectSinglePanePeriod(period)
             lifecycle.autosave(immediate: true)
         }

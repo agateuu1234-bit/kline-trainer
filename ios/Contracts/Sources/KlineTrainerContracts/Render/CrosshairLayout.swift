@@ -113,6 +113,29 @@ enum CrosshairLayout {
         return point.y >= mainPlotFrame.minY && point.y < bottomY
     }
 
+    /// WP-A4：旋转或窗口尺寸收缩后，将原位置已越界的黏滞主控十字光标安全钳制到当前可交互区域内。
+    static func clampedInteractivePoint(
+        _ point: CGPoint,
+        mainPlotFrame: CGRect,
+        frames: ChartPanelFrames?,
+        subCharts: [SubChartRenderData]
+    ) -> CGPoint? {
+        guard mainPlotFrame.width > 0, mainPlotFrame.height > 0,
+              point.x.isFinite, point.y.isFinite else {
+            return nil
+        }
+        let bottomY = subCharts.isEmpty
+            ? mainPlotFrame.maxY
+            : (frames?.contentBottomY ?? (subCharts.last?.frame.maxY ?? mainPlotFrame.maxY))
+        guard bottomY > mainPlotFrame.minY else { return nil }
+        let maxX = max(mainPlotFrame.minX, mainPlotFrame.maxX - 0.5)
+        let maxY = max(mainPlotFrame.minY, bottomY - 0.5)
+        return CGPoint(
+            x: min(max(point.x, mainPlotFrame.minX), maxX),
+            y: min(max(point.y, mainPlotFrame.minY), maxY)
+        )
+    }
+
     static func formatSubChartValue(_ value: Double, type: SubChartIndicatorType) -> String {
         guard value.isFinite else { return "--" }
         switch type {

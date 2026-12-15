@@ -96,6 +96,10 @@ layoutSubviews 同 bounds 只回调一次（lastLaidOutBounds 去重，挡重复
 WP-A4-1 dualSync: 主屏长按拖动联动副屏竖线与去重广播，松手后切换主控权平滑接管
 WP-A4-2 autoScroll: 大→小周期联动目标越出可视区时温和滚入且不泄露未来 K 线
 WP-A4-3 cleanup: 退出光标、切入画线模式、切单屏与切周期均彻底清空双屏
+WP-A4-12 hostedRotation: 宿主 TrainingView 竖屏→横屏→竖屏→横屏无窗口渲染与布局配置稳定
+WP-A4-13 rightOverhangSync: 联动屏处于右缘半根溢出态时仍自动滚入并绘出可见同步竖线
+WP-A4-14 resizeReReveal: 竖屏→横屏尺寸重排后重居中偏移目标、钳制越界主光标且稳态手动平移不被拉回
+WP-A4-15 replayAndForcePublish: 后挂载/重建协调器自动重放活跃联动状态，同 K 线重长按强制重发
 WP-A4-4 renderBand: KLineView 绘制联动竖线、大→小区间高亮带与主控十字星均不崩溃
 WP-A4-5 sanitizeRedraw: copySanitizationMode 变更在仅存在 syncedCrosshair 时触发重绘且保留联动状态
 D94 spike：defaultStyle 变化 → onChange 触发 → coordinator 真落盘一次
