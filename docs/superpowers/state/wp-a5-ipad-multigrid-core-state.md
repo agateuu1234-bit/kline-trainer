@@ -6,8 +6,8 @@
 - **Branch**: `feat/wp-a5-ipad-multigrid-core`
 - **Base Commit (`origin/main`)**: `1bf67157` (includes PR #293 `WP-A4` and PR #294 `WP-B3`, `CONTRACT_VERSION = "1.23"`)
 - **Workflow Level**: `W3 — Full` (`workflow-routing` V1.1.1)
-- **Review Tier**: `L2 — Deep` (`review-routing` V1.8.2; 3 soft / 6 hard rounds per gate)
-- **Current Stage**: `pre_pr_review`
+- **Review Tier**: `L2 — Deep` (`review-routing` V1.8.2; 3 soft / 6 hard default, user-authorized +2 extension to max 8 rounds for Pre-PR gate)
+- **Current Stage**: `pr_opened`
 - **Authoritative Spec**: `docs/superpowers/specs/2026-12-15-wp-a5-ipad-multigrid-core-design.md` (v5 — `PASS` R5)
 - **Authoritative Plan**: `docs/superpowers/plans/2026-12-15-wp-a5-ipad-multigrid-core.md` (v2 — `PASS` R2)
 
@@ -34,7 +34,7 @@
 - [x] Generalize `TrainingEngine` & coordinators for 1–9 panels
 - [x] Update render, crosshair sync, drawing safety, `TrainingView`, `SettingsPeriodPaneView`, and `TrainingPeriodQuickSheet`
 - [x] Add independent unit/UIKit test suites & pass `swift test`, Catalyst gate (0 warnings), Simulator builds, and `quality-check`
-- [ ] Pass L2 Pre-PR Review & open PR with non-programmer Chinese real-device checklist
+- [x] Pass L2 Pre-PR Review & open PR with non-programmer Chinese real-device checklist
 
 ## 4. Independent Review Ledgers (L2 — Deep)
 
@@ -123,4 +123,77 @@
   - Unresolved blockers: `none` (0 Critical, 0 Major, 0 Minor)
 
 ### 4.3 Pre-PR Review
-- Status: `PENDING`
+- Status: `PASS` (Round 8 closed cleanly; reviewed code HEAD `ccdc354bc1de0c51012b70915d3e0a57fb6df27f`)
+- Round 1 (`167c3613`):
+  - Review: Pre-PR Review R1 (`1bf67157..167c3613`)
+  - Tier: `L2 — Deep`
+  - Reviewer requested: `omp / opencode-go / glm-5.3 / high` -> fallback `omp / kimi-code / k3.1-pro / high`
+  - Runtime observed: `providers=['kimi-code']`, `models=['k3.1-pro']`, 140 read-only tool calls, `stopReason='stop'`
+  - Outcome: `CHANGES_REQUIRED`
+  - Rounds: `1 / 3 / 6`
+  - Failed invocations: `1` (`opencode-go/glm-5.3` HTTP 402 limit used up)
+  - Fallback / escalation: Pool fallback `opencode-go` -> `kimi-code`
+  - Budget extensions: `none`
+  - Unresolved blockers: Missing multi-grid crosshair publish & edge fixes (fixed in `a2d177e2`)
+- Round 2 (`a2d177e2`):
+  - Review: Pre-PR Review R2 (`1bf67157..a2d177e2`)
+  - Tier: `L2 — Deep`
+  - Reviewer requested: `omp / kimi-code / k3.1-pro / high` -> fallback `omp / openai-codex / gpt-6.2-sol / medium`
+  - Runtime observed: `providers=['openai-codex']`, `models=['gpt-6.2-sol']`, 42 read-only tool calls, `stopReason='stop'`
+  - Outcome: `CHANGES_REQUIRED` (2 Major, 1 Minor)
+  - Rounds: `2 / 3 / 6`
+  - Failed invocations: `1` (`kimi-code/k3.1-pro` HTTP 429 5-hour quota exceeded)
+  - Fallback / escalation: Pool fallback `kimi-code` -> `openai-codex`
+  - Budget extensions: `none`
+  - Unresolved blockers: Rotation inherit layout decision, active period preservation across resize, UI hierarchy test coverage (fixed in `4358a281`)
+- Round 3 (`4358a281`):
+  - Review: Pre-PR Review R3 (`1bf67157..4358a281`)
+  - Tier: `L2 — Deep`
+  - Reviewer requested / observed: `openai-codex / gpt-6.2-sol / medium`, 54 read-only tool calls, `stopReason='stop'`
+  - Outcome: `CHANGES_REQUIRED`
+  - Rounds: `3 / 3 / 6`
+  - Failed invocations / Fallback: `0` / `none` (reused `openai-codex`)
+  - Budget extensions: `none`
+  - Unresolved blockers: Explicit `1×1` still allowed return-to-dual toggle (fixed in `5e19ff30`)
+- Round 4 (`5e19ff30`):
+  - Review: Pre-PR Review R4 (`1bf67157..5e19ff30`)
+  - Tier: `L2 — Deep`
+  - Reviewer requested / observed: `openai-codex / gpt-6.2-sol / medium`, 43 read-only tool calls, `stopReason='stop'`
+  - Outcome: `CHANGES_REQUIRED`
+  - Rounds: `4 / 4 / 6`
+  - Failed invocations / Fallback: `0` / `none`
+  - Budget extensions (`review-routing` §4): Extended +1 (`4 / 4 / 6`) to verify explicit `1×1` return-to-dual UI & positive-control tests (`bd166f78`)
+  - Unresolved blockers: Explicit `1×1` return-to-dual UI affordance verification gap (added in `bd166f78`)
+- Round 5 (`bd166f78`):
+  - Review: Pre-PR Review R5 (`1bf67157..bd166f78`)
+  - Tier: `L2 — Deep`
+  - Reviewer requested / observed: `openai-codex / gpt-6.2-sol / medium`, 80 read-only tool calls, `stopReason='stop'`
+  - Outcome: `CHANGES_REQUIRED`
+  - Rounds: `5 / 5 / 6`
+  - Failed invocations / Fallback: `0` / `none`
+  - Budget extensions (`review-routing` §4): Extended +1 (`5 / 5 / 6`) -> then +1 (`6 / 6 / 6`) to run live iPad Simulator XCUITest acceptance on `iPad Pro 13-inch (M5)`
+  - Unresolved blockers: Required live iPad Simulator interactive run (caught & fixed 3 real iPadOS keyboard/menu issues in `9e7869ed`)
+- Round 6 (`9e7869ed`):
+  - Review: Pre-PR Review R6 (`1bf67157..9e7869ed`)
+  - Tier: `L2 — Deep`
+  - Reviewer requested / observed: `openai-codex / gpt-6.2-sol / medium`, 35 read-only tool calls, `stopReason='stop'`
+  - Outcome: `CHANGES_REQUIRED` (closed R5 live finding; 1 newly surfaced High defect)
+  - Rounds: `6 / 6 / 6` (default hard cap reached -> escalated to user; user approved Option A: fix + one-time +2 extension up to 8 total rounds)
+  - Failed invocations / Fallback: `0` / `none`
+  - Unresolved blockers: `TrainingKeyboardShortcutBridge.swift` only registered `UIKeyCommand`s `"1"`–`"2"`, omitting `"3"`–`"9"` (fixed + UIKit tests in `4770cf59`)
+- Round 7 (`4770cf59`):
+  - Review: Pre-PR Review R7 (`1bf67157..4770cf59`)
+  - Tier: `L2 — Deep`
+  - Reviewer requested / observed: `openai-codex / gpt-6.2-sol / medium`, 41 read-only tool calls, `stopReason='stop'`
+  - Outcome: `INSUFFICIENT` (0 Critical/Major code defects in `4770cf59`)
+  - Rounds: `7 / 8 / 8` (user-authorized +2 extension)
+  - Failed invocations / Fallback: `0` / `none`
+  - Unresolved items: Requested verbatim `9e7869ed..HEAD` diff + `1bf67157..HEAD` file manifest + live mounted-app hardware-key trace (`unfocused` -> `focused TextField` -> `post-blur`). Live `XCUIElement.typeKey` trace caught a real post-blur first-responder recovery bug in `TrainingKeyboardShortcutBridge.swift`, fixed + regression-tested in `ccdc354b`
+- Round 8 (`ccdc354bc1de0c51012b70915d3e0a57fb6df27f`):
+  - Review: Pre-PR Review R8 (`1bf67157..ccdc354bc1de0c51012b70915d3e0a57fb6df27f`, corrective final verification)
+  - Tier: `L2 — Deep`
+  - Reviewer requested / observed: `openai-codex / gpt-6.2-sol / medium`, 28 read-only tool calls (`grep`, `read`), `stopReason='stop'`
+  - Outcome: **`PASS`** (`VERDICT: PASS — Round 8/8, ccdc354b. No Critical or Major findings in the corrective scope.`)
+  - Rounds: `8 / 8 / 8`
+  - Failed invocations / Fallback: `0` / `none`
+  - Unresolved blockers: `none`
