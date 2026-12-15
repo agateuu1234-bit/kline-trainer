@@ -53,7 +53,10 @@ def _validate_strict_int(value: Any) -> int:
 def _validate_finite_float(value: Any) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ValueError("expected finite float (bool rejected)")
-    fval = float(value)
+    try:
+        fval = float(value)
+    except (OverflowError, TypeError, ValueError) as exc:
+        raise ValueError("expected finite float (overflow or invalid numeric)") from exc
     if not math.isfinite(fval):
         raise ValueError("expected finite float (NaN/Inf rejected)")
     return 0.0 if fval == 0.0 else fval
@@ -607,6 +610,11 @@ def verify_record_and_fold(
     shares = 0
     average_cost = 0.0
     total_invested = 0.0
+    # Mirror Swift ReviewLedger.swift exactly against persisted op values so accepted
+    # settlements can never throw AppError.persistence(.dbCorrupted) on device replay.
+    swift_cash = float(canonical_opening)
+    swift_invested = 0.0
+    swift_avg = 0.0
 
     for item in ordered:
         op = item.payload
@@ -638,6 +646,7 @@ def verify_record_and_fold(
             if (
                 not math.isfinite(expected_total_cost)
                 or expected_total_cost <= 0.0
+                or op.totalCost <= 0.0
                 or abs(op.totalCost - expected_total_cost) > cost_tol
             ):
                 raise SyncError(422, "validation_error", "buy totalCost quote mismatch")
@@ -645,12 +654,24 @@ def verify_record_and_fold(
                 raise SyncError(422, "validation_error", "shares overflow")
             next_invested = total_invested + expected_total_cost
             new_cash = cash - expected_total_cost
-            if not math.isfinite(next_invested) or not math.isfinite(new_cash) or new_cash < -1e-6:
+            swift_next_invested = swift_invested + op.totalCost
+            swift_new_cash = swift_cash - op.totalCost
+            if (
+                not math.isfinite(next_invested)
+                or not math.isfinite(new_cash)
+                or new_cash < -1e-6
+                or not math.isfinite(swift_next_invested)
+                or not math.isfinite(swift_new_cash)
+                or swift_new_cash < -1e-6
+            ):
                 raise SyncError(422, "validation_error", "insufficient cash or overflow on buy")
             shares += op.shares
             total_invested = next_invested
             average_cost = total_invested / shares
             cash = new_cash
+            swift_invested = swift_next_invested
+            swift_avg = swift_invested / shares
+            swift_cash = swift_new_cash
             _check_position_invariants(shares, average_cost, total_invested)
         else:
             if op.shares > shares or (op.shares != shares and op.shares % 100 != 0):
@@ -666,19 +687,30 @@ def verify_record_and_fold(
             if not math.isfinite(expected_proceeds) or abs(op.totalCost - expected_proceeds) > proc_tol:
                 raise SyncError(422, "validation_error", "sell proceeds quote mismatch")
             new_cash = cash + expected_proceeds
-            if not math.isfinite(new_cash) or new_cash < 0.0:
+            swift_proceeds = notional - op.commission - op.stampDuty
+            swift_new_cash = swift_cash + swift_proceeds
+            if (
+                not math.isfinite(new_cash)
+                or new_cash < 0.0
+                or not math.isfinite(swift_proceeds)
+                or not math.isfinite(swift_new_cash)
+            ):
                 raise SyncError(422, "validation_error", "negative cash after sell")
             remaining = shares - op.shares
             shares = remaining
             cash = new_cash
+            swift_cash = swift_new_cash
             if remaining == 0:
                 average_cost = 0.0
                 total_invested = 0.0
+                swift_invested = 0.0
+                swift_avg = 0.0
             else:
                 total_invested = average_cost * remaining
+                swift_invested = swift_avg * remaining
             _check_position_invariants(shares, average_cost, total_invested)
 
-    if shares != 0 or not math.isfinite(cash) or cash < 0.0:
+    if shares != 0 or not math.isfinite(cash) or cash < 0.0 or not math.isfinite(swift_cash):
         raise SyncError(422, "validation_error", "record must close position cleanly with non-negative cash")
 
     expected_profit = cash - float(canonical_opening)

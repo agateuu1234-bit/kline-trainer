@@ -22,6 +22,7 @@ on:
       - 'backend/tests/_qmt_fixtures.py'
       - 'backend/tests/fixtures/business_catalog_fingerprint.txt'
       - 'backend/tests/fixtures/sync_settled_v1.json'
+      - 'backend/tests/fixtures/uax29_grapheme_break_test_v16.txt'
       - 'backend/tests/test_schema.py'
       - 'docs/runbooks/2026-08-24-qmt-nas-p6b-schema-shape-check.sql'
       - 'docs/runbooks/2026-12-02-qmt-nas-p11c-relativize-file-path.sql'
@@ -470,6 +471,14 @@ jobs:
         run: |
           createdb kt_mig_0010_rehearsal
           git show 649d7efc89defc43f0b10eea3e38976e5955e3d7:backend/sql/schema.sql | psql -v ON_ERROR_STOP=1 -d kt_mig_0010_rehearsal -f -
+          psql -v ON_ERROR_STOP=1 -d kt_mig_0010_rehearsal -c "ALTER TABLE public.users ADD CONSTRAINT ck_tmp_not_valid CHECK (length(user_id) > 0) NOT VALID;"
+          ERR_10_PRE=$(mktemp)
+          if psql -v ON_ERROR_STOP=1 -d kt_mig_0010_rehearsal -f backend/sql/migrations/0010_sync_settled_stream/forward.sql 2>"$ERR_10_PRE"; then
+              rm -f "$ERR_10_PRE"; echo "FAIL: 0010 forward must abort on NOT VALID public.users constraint"; exit 1
+          fi
+          grep -q 'NOT VALID' "$ERR_10_PRE" || { cat "$ERR_10_PRE"; rm -f "$ERR_10_PRE"; exit 1; }
+          rm -f "$ERR_10_PRE"
+          psql -v ON_ERROR_STOP=1 -d kt_mig_0010_rehearsal -c "ALTER TABLE public.users DROP CONSTRAINT ck_tmp_not_valid;"
           psql -v ON_ERROR_STOP=1 -d kt_mig_0010_rehearsal -f backend/sql/migrations/0010_sync_settled_stream/forward.sql
           P6B_10_FWD=$(psql -v ON_ERROR_STOP=1 -d kt_mig_0010_rehearsal -f docs/runbooks/2026-08-24-qmt-nas-p6b-schema-shape-check.sql 2>&1)
           printf '%s\n' "$P6B_10_FWD"
@@ -489,6 +498,11 @@ jobs:
           ERR_10=$(mktemp)
           if psql -v ON_ERROR_STOP=1 -d kt_mig_0010_rehearsal -f backend/sql/migrations/0010_sync_settled_stream/rollback.sql 2>"$ERR_10"; then
               rm -f "$ERR_10"; echo "FAIL: 0010 rollback must abort when populated without confirmation"; exit 1
+          fi
+          grep -q 'ALLOW_DROP_POPULATED_SYNC_SETTLED' "$ERR_10" || { cat "$ERR_10"; rm -f "$ERR_10"; exit 1; }
+          psql -v ON_ERROR_STOP=1 -d kt_mig_0010_rehearsal -c "DELETE FROM public.sync_training_epochs;"
+          if psql -v ON_ERROR_STOP=1 -d kt_mig_0010_rehearsal -f backend/sql/migrations/0010_sync_settled_stream/rollback.sql 2>"$ERR_10"; then
+              rm -f "$ERR_10"; echo "FAIL: 0010 rollback must abort on non-zero users counters without confirmation"; exit 1
           fi
           grep -q 'ALLOW_DROP_POPULATED_SYNC_SETTLED' "$ERR_10" || { cat "$ERR_10"; rm -f "$ERR_10"; exit 1; }
           rm -f "$ERR_10"

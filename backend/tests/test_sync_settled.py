@@ -20,7 +20,7 @@ def _load_fixture() -> dict:
 
 
 def test_uax29_grapheme_clusters_match_unicode_16_and_swift():
-    from app.uax29_grapheme import grapheme_len
+    from app.uax29_grapheme import grapheme_clusters, grapheme_len
 
     fix = _load_fixture()
     for item in fix["uax29Vectors"]:
@@ -29,6 +29,31 @@ def test_uax29_grapheme_clusters_match_unicode_16_and_swift():
     assert grapheme_len("क\u0BCDक") == 2
     # ZWNJ (U+200C) is GCB=Extend but InCB=None -> interrupts Indic conjunct
     assert grapheme_len("क\u094D\u200Cक") == 2
+    # Halfwidth voiced sound mark U+FF9E is Unicode 16.0 GCB=Extend (not Other)
+    assert grapheme_len("ｶﾞ") == 1
+
+    # Official Unicode 16.0.0 GraphemeBreakTest.txt conformance vectors (all lines)
+    uax_path = BACKEND_DIR / "tests" / "fixtures" / "uax29_grapheme_break_test_v16.txt"
+    total_vectors = 0
+    for raw in uax_path.read_text(encoding="utf-8").splitlines():
+        data = raw.split("#", 1)[0].strip()
+        if not data:
+            continue
+        total_vectors += 1
+        expected: list[str] = []
+        cur: list[int] = []
+        text_cps: list[int] = []
+        for tok in data.split()[1:]:
+            if tok == "÷":
+                if cur:
+                    expected.append("".join(chr(x) for x in cur))
+                    cur = []
+            elif tok != "×":
+                cp = int(tok, 16)
+                cur.append(cp)
+                text_cps.append(cp)
+        assert grapheme_clusters("".join(chr(x) for x in text_cps)) == expected, raw
+    assert total_vectors == 1093
 
 
 def test_metadata_pipeline_trims_normalizes_newlines_and_enforces_limits():
@@ -37,10 +62,15 @@ def test_metadata_pipeline_trims_normalizes_newlines_and_enforces_limits():
     assert normalize_epoch_metadata_text("  a\r\nb\rc  ", field_name="customName", max_graphemes=30, max_bytes=512) == "a\nb\nc"
     assert normalize_epoch_metadata_text(" \t\r\n\u3000 ", field_name="note", max_graphemes=120, max_bytes=2048) is None
     assert normalize_epoch_metadata_text("क्ष" * 30, field_name="customName", max_graphemes=30, max_bytes=512) == "क्ष" * 30
+    assert normalize_epoch_metadata_text("ｶﾞ" * 30, field_name="customName", max_graphemes=30, max_bytes=512) == "ｶﾞ" * 30
 
     with pytest.raises(SyncError) as exc_len:
         normalize_epoch_metadata_text("क्ष" * 31, field_name="customName", max_graphemes=30, max_bytes=512)
     assert exc_len.value.status_code == 422
+
+    with pytest.raises(SyncError) as exc_kana:
+        normalize_epoch_metadata_text("ｶﾞ" * 31, field_name="customName", max_graphemes=30, max_bytes=512)
+    assert exc_kana.value.status_code == 422
 
     # Multi-ZWJ family emoji: 21 graphemes (<= 30) yet 525 UTF-8 bytes (> 512)
     over_bytes = "👩\u200d👩\u200d👧\u200d👦" * 21
@@ -1226,5 +1256,185 @@ def test_lifespan_startup_gate_requires_0010_sync_objects(monkeypatch: pytest.Mo
         asyncio.run(_run())
     assert "0010" in str(exc_gate.value)
     assert any("sync_settled_seq" in s and "sync_training_epochs" in s for s in captured_sql)
+
+
+def test_review_ledger_fully_invested_boundary_retry_order_and_numeric_overflow_422():
+    import httpx
+    from app import auth_routes, main, routes, sync_settled_routes
+    from app.auth import mint_access_token
+    from app.auth_repo import InMemoryAuthRepository
+    from app.lease_repo import InMemoryLeaseRepository
+    from app.sync_settled_models import (
+        RecordPayload,
+        SyncError,
+        TradeOpPushItem,
+        parse_push_request,
+        verify_record_and_fold,
+    )
+    from app.sync_settled_repo import InMemorySyncSettledRepository
+
+    fix = _load_fixture()
+    opening = 100_000_000.0
+    base_rec = dict(
+        fix["negativeDrawdownRecord"]["record"],
+        totalCapital=opening,
+        profit=0.0,
+        returnRate=0.0,
+        buyCount=1,
+        sellCount=1,
+        feeSnapshot={"commissionRate": 0.0, "minCommissionEnabled": False},
+    )
+    t_buy_tpl = fix["negativeDrawdownRecord"]["trade_operations"][0]["payload"]
+    t_sell_tpl = fix["negativeDrawdownRecord"]["trade_operations"][1]["payload"]
+    buy_over_cash = TradeOpPushItem.model_validate(
+        {
+            "op_id": "11111111-1111-4111-8111-111111111111",
+            "op_index": 0,
+            "payloadVersion": 1,
+            "payload": dict(
+                t_buy_tpl,
+                direction="buy",
+                globalTick=1,
+                price=100.0,
+                shares=1_000_000,
+                commission=0.0,
+                stampDuty=0.0,
+                totalCost=100_000_000.00005,
+                createdAt=1730000001000,
+            ),
+        }
+    )
+    sell_exact = TradeOpPushItem.model_validate(
+        {
+            "op_id": "22222222-2222-4222-8222-222222222222",
+            "op_index": 1,
+            "payloadVersion": 1,
+            "payload": dict(
+                t_sell_tpl,
+                direction="sell",
+                globalTick=2,
+                price=100.0,
+                shares=1_000_000,
+                commission=0.0,
+                stampDuty=50000.0,
+                totalCost=99950000.0,
+                createdAt=1730000002000,
+            ),
+        }
+    )
+    # 100_000_000.00005 passes 0.0001 quote tol yet makes Swift cash=-0.00005 < -1e-6 -> MUST 422!
+    with pytest.raises(SyncError) as exc_swift:
+        verify_record_and_fold(
+            opening,
+            RecordPayload.model_validate(
+                dict(base_rec, profit=-50000.0, returnRate=-50000.0 / opening)
+            ),
+            [buy_over_cash, sell_exact],
+            max_ops_per_record=100,
+        )
+    assert exc_swift.value.status_code == 422
+
+    # Exact totalCost=100_000_000.0 at 100%-invested boundary succeeds cleanly
+    buy_exact = TradeOpPushItem.model_validate(
+        {
+            "op_id": "11111111-1111-4111-8111-111111111111",
+            "op_index": 0,
+            "payloadVersion": 1,
+            "payload": dict(buy_over_cash.payload.model_dump(), totalCost=100_000_000.0),
+        }
+    )
+    next_cap = verify_record_and_fold(
+        opening,
+        RecordPayload.model_validate(
+            dict(base_rec, profit=-50000.0, returnRate=-50000.0 / opening)
+        ),
+        [buy_exact, sell_exact],
+        max_ops_per_record=100,
+    )
+    assert next_cap == opening - 50000.0
+
+    # Numeric overflow (10**400 -> OverflowError in float()) -> 422 validation_error
+    with pytest.raises(SyncError) as exc_ov:
+        parse_push_request(
+            {
+                "ops": [
+                    {
+                        "kind": "epoch_create",
+                        "payloadVersion": 1,
+                        "epoch_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                        "payload": dict(fix["validActiveEpoch"], initialCapital=10**400),
+                    }
+                ]
+            },
+            max_ops_per_push=10,
+        )
+    assert exc_ov.value.status_code == 422
+
+    # Out-of-order contiguous [1, 0] trade_operations exact byte-for-byte retry -> idempotent
+    async def _retry_reordered() -> None:
+        settings = _make_settings()
+        auth_repo = InMemoryAuthRepository()
+        sync_repo = InMemorySyncSettledRepository(auth_repo=auth_repo)
+        uid = await _create_test_user(auth_repo, "reorder-mem@example.com")
+        neg = fix["negativeDrawdownRecord"]
+        ep_id = neg["epoch_id"]
+        await sync_repo.push_ops(
+            uid,
+            parse_push_request(
+                {"ops": [{"kind": "epoch_create", "payloadVersion": 1, "epoch_id": ep_id, "payload": fix["validActiveEpoch"]}]},
+                max_ops_per_push=settings.sync_max_ops_per_push,
+            ),
+            settings=settings,
+        )
+        reordered_rec = dict(
+            neg,
+            trade_operations=[neg["trade_operations"][1], neg["trade_operations"][0]],
+        )
+        req = parse_push_request(
+            {"ops": [{"kind": "record_create", "payloadVersion": 1, **reordered_rec}]},
+            max_ops_per_push=settings.sync_max_ops_per_push,
+        )
+        r1 = await sync_repo.push_ops(uid, req, settings=settings)
+        r2 = await sync_repo.push_ops(uid, req, settings=settings)
+        assert r1.results[0].status == "applied"
+        assert r2.results[0].status == "idempotent"
+        assert r2.results[0].sync_seq == r1.results[0].sync_seq
+
+    asyncio.run(_retry_reordered())
+
+    # HTTP route catches Python JSON integer digit-limit ValueError (>4300 digits) -> 422 no-store
+    settings = _make_settings()
+    auth_repo = InMemoryAuthRepository()
+    sync_repo = InMemorySyncSettledRepository(auth_repo=auth_repo)
+    lease_repo = InMemoryLeaseRepository()
+
+    async def _mk_u() -> str:
+        return await _create_test_user(auth_repo, "json-4500@example.com")
+
+    uid = asyncio.run(_mk_u())
+    import time
+    tok = mint_access_token(settings, user_id=uid, auth_time=int(time.time()))
+    main.app.dependency_overrides[routes.get_settings] = lambda: settings
+    main.app.dependency_overrides[routes.get_rate_limiter] = lambda: None
+    main.app.dependency_overrides[routes.get_repo] = lambda: lease_repo
+    main.app.dependency_overrides[auth_routes.get_auth_repository] = lambda: auth_repo
+    main.app.dependency_overrides[sync_settled_routes.get_sync_repo] = lambda: sync_repo
+    try:
+        async def _post_4500() -> None:
+            transport = httpx.ASGITransport(app=main.app)
+            async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+                huge_int_json = '{"ops":[{"kind":' + ("9" * 4500) + "}]}"
+                resp = await client.post(
+                    "/sync/settled/push",
+                    content=huge_int_json.encode("utf-8"),
+                    headers={"Authorization": f"Bearer {tok}", "Content-Type": "application/json"},
+                )
+                assert resp.status_code == 422 and resp.json()["error"] == "validation_error"
+                assert resp.headers.get("cache-control") == "no-store"
+
+        asyncio.run(_post_4500())
+    finally:
+        main.app.dependency_overrides.clear()
+
 
 

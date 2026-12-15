@@ -1013,12 +1013,14 @@ def test_pg_04_closure_arrival_paths_and_bounded_reads() -> None:
             # Case A: r1 at sync_seq=4 brings parent e3 into closure_epochs[] (e3.sync_seq was bumped to 5),
             # triggering retirement closure for active_epoch_id=e1 and e3.supersedes_epoch_id=e2!
             p_case_a = await sync_repo.pull_since(uid1, since_seq=3, limit=1, settings=settings, active_epoch_id=e1)
+            assert p_case_a.next_seq == 4
+            assert p_case_a.has_more is True
             closure_ids = {e.epoch_id for e in p_case_a.closure_epochs}
             assert e3 in closure_ids
             assert e2 in closure_ids
             assert e1 in closure_ids
             # Case B: rollover e3 -> e4 at sync_seq=6; pull since_seq=5, limit=1 -> e4 arrives directly in epochs[],
-            # while active_epoch_id=e1 and supersedes_epoch_id=e3 arrive in closure_epochs[]!
+            # while active_epoch_id=e1 and supersedes_epoch_id=e3 arrive in closure_epochs!
             await sync_repo.push_ops(
                 uid1,
                 parse_push_request(
@@ -1046,8 +1048,54 @@ def test_pg_04_closure_arrival_paths_and_bounded_reads() -> None:
                 settings=settings,
                 active_epoch_id=e1,
             )
-            assert any(e.epoch_id == e4 for e in p_case_b.epochs)
-            assert any(e.epoch_id == e1 for e in p_case_b.closure_epochs)
+            assert p_case_b.next_seq == 6
+            assert {e3, e4} <= {e.epoch_id for e in p_case_b.epochs}
+            assert e1 in {e.epoch_id for e in p_case_b.closure_epochs}
+
+            # Mixed archived-row + tombstone closure AND out-of-order [op_index=1, op_index=0] PG retry
+            neg = fix["negativeDrawdownRecord"]
+            r_mix = dict(
+                neg,
+                record_id="66666666-6666-4666-8666-666666666666",
+                epoch_id=e4,
+                record=dict(
+                    neg["record"],
+                    epochId=e4,
+                ),
+                trade_operations=[
+                    dict(neg["trade_operations"][1], op_id="77777777-7777-4777-8777-777777777777"),
+                    dict(neg["trade_operations"][0], op_id="88888888-8888-4888-8888-888888888888"),
+                ],
+            )
+            mix_req = parse_push_request(
+                {"ops": [{"kind": "record_create", "payloadVersion": 1, **r_mix}]},
+                max_ops_per_push=settings.sync_max_ops_per_push,
+            )
+            m1 = await sync_repo.push_ops(uid1, mix_req, settings=settings)
+            m2 = await sync_repo.push_ops(uid1, mix_req, settings=settings)
+            assert m1.results[0].status == "applied"
+            assert m2.results[0].status == "idempotent"
+            assert m2.results[0].sync_seq == m1.results[0].sync_seq
+
+            # Delete archived e1 (seq=8) -> pull since_seq=6, limit=1, active_epoch_id=e1:
+            # cursor advances only to seq=7 (e4/r_mix), archived e3 arrives in closure_epochs,
+            # tombstoned ("epoch", e1) arrives in closure_deleted_identities (NOT deleted_identities),
+            # and next_seq remains 7!
+            await sync_repo.push_ops(
+                uid1,
+                parse_push_request(
+                    {"ops": [{"kind": "epoch_delete", "payloadVersion": 1, "epoch_id": e1, "base_epoch_version": 2}]},
+                    max_ops_per_push=settings.sync_max_ops_per_push,
+                ),
+                settings=settings,
+            )
+            p_mix = await sync_repo.pull_since(uid1, since_seq=6, limit=1, settings=settings, active_epoch_id=e1)
+            assert p_mix.has_more is True
+            assert p_mix.next_seq == 7
+            assert e4 in {e.epoch_id for e in p_mix.epochs} | {e.epoch_id for e in p_mix.closure_epochs}
+            assert e3 in {e.epoch_id for e in p_mix.closure_epochs}
+            assert ("epoch", e1) in {(d.entity_type, d.entity_id) for d in p_mix.closure_deleted_identities}
+            assert ("epoch", e1) not in {(d.entity_type, d.entity_id) for d in p_mix.deleted_identities}
 
             # 2. Bounded-read test at limit=500 with >= 515 archived epochs, >= 515 records, AND >= 515 tombstones
             uid2 = await _create_pg_user(auth_repo, "bounded-500@example.com")
@@ -1148,9 +1196,13 @@ def test_pg_04_closure_arrival_paths_and_bounded_reads() -> None:
                 if "payload" in q[0].split("FROM")[0] and "ANY($2::uuid[])" in q[0]
             ]
             assert len(count_queries) == 1 and len(count_queries[0][2][1]) == 502
+            assert {str(u) for u in count_queries[0][2][1]} == {
+                str(UUID(int=0x100000 + i)) for i in range(502)
+            }
             assert hydration_queries
             assert count_queries[0][0] < hydration_queries[0][0]
             assert len(hydration_queries[0][2][1]) == 500
+            assert {str(u) for u in hydration_queries[0][2][1]} == {e.epoch_id for e in res_500.epochs}
         finally:
             await pool.close()
 

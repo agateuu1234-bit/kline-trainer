@@ -162,14 +162,17 @@ def _digest_record_create_inputs(
     canon_record: dict[str, Any],
     canon_ops: list[tuple[str, int, dict[str, Any]]],
 ) -> str:
-    return compute_op_digest("record_create", record_id, epoch_id, epoch_revision, canon_record, canon_ops)
+    canonical_order_ops = sorted(canon_ops, key=lambda item: (item[1], item[0]))
+    return compute_op_digest(
+        "record_create", record_id, epoch_id, epoch_revision, canon_record, canonical_order_ops
+    )
 
 
 def _digest_record_create_op(op: RecordCreateOp) -> str:
     canon_rec = record_payload_to_canonical_dict(op.record)
     canon_ops = [
         (t.op_id, t.op_index, trade_op_payload_to_canonical_dict(t.payload))
-        for t in op.trade_operations
+        for t in sorted(op.trade_operations, key=lambda item: (item.op_index, item.op_id))
     ]
     return _digest_record_create_inputs(op.record_id, op.epoch_id, op.epoch_revision, canon_rec, canon_ops)
 
