@@ -151,9 +151,9 @@ struct DrawingTapHitShieldTests {
         let dsp = try readSource("UI/DrawingStylePanel.swift")
         #expect(dsp.contains(".contentShape(Rectangle())"))
         let cc = try readSource("Render/ChartContainerView.swift")
-        // 切片2 Task2：ChartContainerView 侧断言也改锚新 API——session.shield[...] 三态 switch，
-        // 本地绑定改名 shield（同旧变量名，保持 `shield.contains(point)` 字面锚不变）。
-        #expect(cc.contains("session.shield[") && cc.contains("shield.contains(point)"))
+        let ds = try readSource("Drawing/DrawingSession.swift")
+        #expect(cc.contains("session.isPointShielded("))
+        #expect(ds.contains("switch shield[key]") && ds.contains("switch textInputShieldStates[key]") && ds.contains("rect.contains(point)"))
     }
 
     @Test("到达顺序置换（codex 计划-R15-F1）：任何『几何未到齐』的中间态都不得标记收敛（fail-closed）")
@@ -185,7 +185,9 @@ struct DrawingTapHitShieldTests {
         #expect(tv.contains("clearAllShields"))                      // 显式清盾一次清两面板
         #expect(!tv.contains("setShieldRect"))       // 切片1 的旧 API 必须整体绝迹（已被 PanelShield 三态取代）
         let cc = try readSource("Render/ChartContainerView.swift")
-        #expect(cc.contains("session.shield[") && cc.contains("shield.contains(point)"))   // 输入层守卫仍在，新 API
+        let ds = try readSource("Drawing/DrawingSession.swift")
+        #expect(cc.contains("session.isPointShielded("))
+        #expect(ds.contains("switch shield[key]") && ds.contains("switch textInputShieldStates[key]") && ds.contains("rect.contains(point)"))
         #expect(!cc.contains("shieldRect"))                          // 旧 API 在输入层也整体绝迹
     }
 

@@ -3,10 +3,12 @@ import Foundation
 public enum PaneDisplayMode: Codable, Equatable, Hashable, Sendable {
     case dual
     case single(PanelId)
+    case multiGrid(MultiGridTemplate)
 
     private enum CodingKeys: String, CodingKey {
         case kind
         case panel
+        case template
     }
 
     public init(from decoder: Decoder) throws {
@@ -18,6 +20,9 @@ public enum PaneDisplayMode: Codable, Equatable, Hashable, Sendable {
         case "single":
             let panel = try c.decode(PanelId.self, forKey: .panel)
             self = .single(panel)
+        case "multiGrid":
+            let template = try c.decode(MultiGridTemplate.self, forKey: .template)
+            self = .multiGrid(template)
         default:
             throw DecodingError.dataCorruptedError(
                 forKey: .kind,
@@ -35,6 +40,51 @@ public enum PaneDisplayMode: Codable, Equatable, Hashable, Sendable {
         case .single(let panel):
             try c.encode("single", forKey: .kind)
             try c.encode(panel, forKey: .panel)
+        case .multiGrid(let template):
+            try c.encode("multiGrid", forKey: .kind)
+            try c.encode(template, forKey: .template)
+        }
+    }
+
+    public var isMultiPanel: Bool {
+        switch self {
+        case .dual:
+            return true
+        case .single:
+            return false
+        case .multiGrid(let template):
+            return template.cellCount >= 2
+        }
+    }
+
+    public var isMultiGrid: Bool {
+        if case .multiGrid = self {
+            return true
+        }
+        return false
+    }
+
+    public var visiblePanels: [PanelId] {
+        switch self {
+        case .dual:
+            return [.upper, .lower]
+        case .single(let panel):
+            return [panel]
+        case .multiGrid(let template):
+            return template.panelIds
+        }
+    }
+
+    public var visiblePanelCount: Int {
+        visiblePanels.count
+    }
+
+    public var multiGridTemplate: MultiGridTemplate? {
+        switch self {
+        case .multiGrid(let template):
+            return template
+        case .dual, .single:
+            return nil
         }
     }
 }
@@ -44,17 +94,52 @@ public struct SessionPeriodPaneState: Codable, Equatable, Sendable {
     public var paneMode: PaneDisplayMode
     public var activePanel: PanelId
     public var singlePaneReturnSide: PanelId
+    public var multiGridConfig: MultiGridLayoutConfig?
+    public var multiGridWindowStartIndex: Int?
 
     public init(
         periodOrder: [Period],
         paneMode: PaneDisplayMode,
         activePanel: PanelId,
-        singlePaneReturnSide: PanelId
+        singlePaneReturnSide: PanelId,
+        multiGridConfig: MultiGridLayoutConfig? = nil,
+        multiGridWindowStartIndex: Int? = nil
     ) {
         self.periodOrder = periodOrder
         self.paneMode = paneMode
         self.activePanel = activePanel
         self.singlePaneReturnSide = singlePaneReturnSide
+        self.multiGridConfig = multiGridConfig
+        self.multiGridWindowStartIndex = multiGridWindowStartIndex
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case periodOrder
+        case paneMode
+        case activePanel
+        case singlePaneReturnSide
+        case multiGridConfig
+        case multiGridWindowStartIndex
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.periodOrder = try c.decode([Period].self, forKey: .periodOrder)
+        self.paneMode = try c.decode(PaneDisplayMode.self, forKey: .paneMode)
+        self.activePanel = try c.decode(PanelId.self, forKey: .activePanel)
+        self.singlePaneReturnSide = try c.decode(PanelId.self, forKey: .singlePaneReturnSide)
+        self.multiGridConfig = try c.decodeIfPresent(MultiGridLayoutConfig.self, forKey: .multiGridConfig)
+        self.multiGridWindowStartIndex = try c.decodeIfPresent(Int.self, forKey: .multiGridWindowStartIndex)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(periodOrder, forKey: .periodOrder)
+        try c.encode(paneMode, forKey: .paneMode)
+        try c.encode(activePanel, forKey: .activePanel)
+        try c.encode(singlePaneReturnSide, forKey: .singlePaneReturnSide)
+        try c.encodeIfPresent(multiGridConfig, forKey: .multiGridConfig)
+        try c.encodeIfPresent(multiGridWindowStartIndex, forKey: .multiGridWindowStartIndex)
     }
 }
 
@@ -119,6 +204,7 @@ public enum SessionPeriodPlanner {
 
     public static func resolveInitialSessionState(
         config: PeriodPaneConfig,
+        multiGridConfig: MultiGridLayoutConfig? = nil,
         allCandles: [Period: [KLineCandle]],
         savedPending: SessionPeriodPaneState?,
         isResume: Bool = false,
@@ -131,6 +217,7 @@ public enum SessionPeriodPlanner {
         guard isResume else {
             return resolveFreshSession(
                 config: normalizedConfig,
+                multiGridConfig: multiGridConfig,
                 available: configAvailable,
                 fallbackUpper: fallbackUpper,
                 fallbackLower: fallbackLower
@@ -147,7 +234,9 @@ public enum SessionPeriodPlanner {
                     periodOrder: saved.periodOrder,
                     paneMode: saved.paneMode,
                     activePanel: saved.activePanel,
-                    singlePaneReturnSide: saved.singlePaneReturnSide
+                    singlePaneReturnSide: saved.singlePaneReturnSide,
+                    multiGridConfig: saved.multiGridConfig,
+                    multiGridWindowStartIndex: saved.multiGridWindowStartIndex
                 ),
                 upper: upperValid,
                 lower: lowerValid,
@@ -161,6 +250,47 @@ public enum SessionPeriodPlanner {
             fallbackLower: fallbackLower,
             allCandles: allCandles
         )
+    }
+
+    public static func resolvedSlotPeriods(
+        template: MultiGridTemplate,
+        availableOrder: [Period],
+        windowStartIndex: Int,
+        fallbackPeriod: Period
+    ) -> [PanelId: Period] {
+        guard !availableOrder.isEmpty else {
+            var emptyMap: [PanelId: Period] = [:]
+            for panel in template.panelIds {
+                emptyMap[panel] = fallbackPeriod
+            }
+            return emptyMap
+        }
+        let maxStart = max(0, availableOrder.count - template.cellCount)
+        let clampedStart = min(max(0, windowStartIndex), maxStart)
+        var result: [PanelId: Period] = [:]
+        for (offset, panel) in template.panelIds.enumerated() {
+            let idx = min(clampedStart + offset, availableOrder.count - 1)
+            result[panel] = availableOrder[idx]
+        }
+        return result
+    }
+
+    public static func stepMultiGrid(
+        template: MultiGridTemplate,
+        windowStartIndex: Int,
+        direction: PeriodDirection,
+        order: [Period],
+        allCandles: [Period: [KLineCandle]]
+    ) -> (nextStartIndex: Int, periods: [Period])? {
+        let cellCount = template.cellCount
+        guard cellCount > 0, order.count > cellCount else { return nil }
+        let delta = (direction == .toLarger) ? 1 : -1
+        let maxStart = order.count - cellCount
+        let nextStart = windowStartIndex + delta
+        guard (0...maxStart).contains(nextStart) else { return nil }
+        let slice = Array(order[nextStart..<(nextStart + cellCount)])
+        guard slice.allSatisfy({ !(allCandles[$0] ?? []).isEmpty }) else { return nil }
+        return (nextStart, slice)
     }
 
     public static func stepDual(
@@ -218,7 +348,9 @@ public enum SessionPeriodPlanner {
                 periodOrder: newOrder,
                 paneMode: currentState.paneMode,
                 activePanel: currentState.activePanel,
-                singlePaneReturnSide: currentState.singlePaneReturnSide
+                singlePaneReturnSide: currentState.singlePaneReturnSide,
+                multiGridConfig: currentState.multiGridConfig,
+                multiGridWindowStartIndex: currentState.multiGridWindowStartIndex
             )
             return (fallbackState, upper, lower)
         }
@@ -227,7 +359,9 @@ public enum SessionPeriodPlanner {
                 periodOrder: available,
                 paneMode: .single(.upper),
                 activePanel: .upper,
-                singlePaneReturnSide: .upper
+                singlePaneReturnSide: .upper,
+                multiGridConfig: currentState.multiGridConfig,
+                multiGridWindowStartIndex: currentState.multiGridWindowStartIndex != nil ? 0 : nil
             )
             return (state, firstAvailable, firstAvailable)
         }
@@ -244,6 +378,15 @@ public enum SessionPeriodPlanner {
             )
         case .dual:
             return reconcileDualPane(
+                available: available,
+                firstAvailable: firstAvailable,
+                upper: upper,
+                lower: lower,
+                currentState: currentState
+            )
+        case .multiGrid(let template):
+            return reconcileMultiGridPane(
+                template: template,
                 available: available,
                 firstAvailable: firstAvailable,
                 upper: upper,
@@ -307,7 +450,9 @@ private extension SessionPeriodPlanner {
             periodOrder: available,
             paneMode: .single(side),
             activePanel: side,
-            singlePaneReturnSide: currentState.singlePaneReturnSide
+            singlePaneReturnSide: currentState.singlePaneReturnSide,
+            multiGridConfig: currentState.multiGridConfig,
+            multiGridWindowStartIndex: currentState.multiGridWindowStartIndex
         )
         return (state, resolvedUpper, resolvedLower)
     }
@@ -319,28 +464,35 @@ private extension SessionPeriodPlanner {
         lower: Period,
         currentState: SessionPeriodPaneState
     ) -> (state: SessionPeriodPaneState, upper: Period, lower: Period) {
+        let clampedActive: PanelId = [.upper, .lower].contains(currentState.activePanel)
+            ? currentState.activePanel
+            : .lower
         let pairs = adjacentPairs(from: available)
         if pairs.contains(PeriodPair(upper: upper, lower: lower)) {
             let state = SessionPeriodPaneState(
                 periodOrder: available,
                 paneMode: .dual,
-                activePanel: currentState.activePanel,
-                singlePaneReturnSide: currentState.singlePaneReturnSide
+                activePanel: clampedActive,
+                singlePaneReturnSide: clampedActive,
+                multiGridConfig: currentState.multiGridConfig,
+                multiGridWindowStartIndex: currentState.multiGridWindowStartIndex
             )
             return (state, upper, lower)
         }
-        let activeRaw = (currentState.activePanel == .upper) ? upper : lower
+        let activeRaw = (clampedActive == .upper) ? upper : lower
         let anchorPeriod = available.contains(activeRaw) ? activeRaw : firstAvailable
         if let repaired = pairForReturningToDual(
             currentPeriod: anchorPeriod,
-            preferredSide: currentState.activePanel,
+            preferredSide: clampedActive,
             order: available
         ) {
             let state = SessionPeriodPaneState(
                 periodOrder: available,
                 paneMode: .dual,
                 activePanel: repaired.landedPanel,
-                singlePaneReturnSide: repaired.landedPanel
+                singlePaneReturnSide: repaired.landedPanel,
+                multiGridConfig: currentState.multiGridConfig,
+                multiGridWindowStartIndex: currentState.multiGridWindowStartIndex
             )
             return (state, repaired.pair.upper, repaired.pair.lower)
         }
@@ -348,9 +500,62 @@ private extension SessionPeriodPlanner {
             periodOrder: available,
             paneMode: .dual,
             activePanel: .lower,
-            singlePaneReturnSide: .lower
+            singlePaneReturnSide: .lower,
+            multiGridConfig: currentState.multiGridConfig,
+            multiGridWindowStartIndex: currentState.multiGridWindowStartIndex
         )
         return (state, available[0], available[1])
+    }
+
+    static func reconcileMultiGridPane(
+        template: MultiGridTemplate,
+        available: [Period],
+        firstAvailable: Period,
+        upper: Period,
+        lower: Period,
+        currentState: SessionPeriodPaneState
+    ) -> (state: SessionPeriodPaneState, upper: Period, lower: Period) {
+        let inferredOrientation: MultiGridOrientation = (template.columns >= template.rows)
+            ? .landscape
+            : .portrait
+        let effectiveTemplate = template.fallback(
+            forAvailablePeriodCount: available.count,
+            orientation: inferredOrientation
+        )
+        if effectiveTemplate == .grid1x1 {
+            let visible = available.contains(upper) ? upper : firstAvailable
+            let other = adjacentNeighbor(to: visible, in: available)
+            let state = SessionPeriodPaneState(
+                periodOrder: available,
+                paneMode: .single(.upper),
+                activePanel: .upper,
+                singlePaneReturnSide: .upper,
+                multiGridConfig: currentState.multiGridConfig,
+                multiGridWindowStartIndex: 0
+            )
+            return (state, visible, other)
+        }
+        let maxStart = max(0, available.count - effectiveTemplate.cellCount)
+        let rawStart = currentState.multiGridWindowStartIndex ?? available.firstIndex(of: upper) ?? 0
+        let clampedStart = min(max(0, rawStart), maxStart)
+        let resolvedUpper = available[clampedStart]
+        let resolvedLower = (clampedStart + 1 < available.count) ? available[clampedStart + 1] : lower
+        let visiblePanels = effectiveTemplate.panelIds
+        let clampedActive = visiblePanels.contains(currentState.activePanel)
+            ? currentState.activePanel
+            : (visiblePanels.first ?? .upper)
+        let returnSide: PanelId = [.upper, .lower].contains(currentState.singlePaneReturnSide)
+            ? currentState.singlePaneReturnSide
+            : .lower
+        let state = SessionPeriodPaneState(
+            periodOrder: available,
+            paneMode: .multiGrid(effectiveTemplate),
+            activePanel: clampedActive,
+            singlePaneReturnSide: returnSide,
+            multiGridConfig: currentState.multiGridConfig,
+            multiGridWindowStartIndex: clampedStart
+        )
+        return (state, resolvedUpper, resolvedLower)
     }
 
     static func pickFreshDualPair(desired: PeriodPair, from pairs: [PeriodPair]) -> PeriodPair {
@@ -365,10 +570,15 @@ private extension SessionPeriodPlanner {
 
     static func resolveFreshSession(
         config: PeriodPaneConfig,
+        multiGridConfig: MultiGridLayoutConfig?,
         available: [Period],
         fallbackUpper: Period,
         fallbackLower: Period
     ) -> (state: SessionPeriodPaneState, upper: Period, lower: Period) {
+        let persistedMultiGridConfig: MultiGridLayoutConfig? = (multiGridConfig == nil || multiGridConfig == .default)
+            ? nil
+            : multiGridConfig
+        let initialWindowStart: Int? = persistedMultiGridConfig != nil ? 0 : nil
         guard let first = available.first else {
             let isSingle = config.defaultPaneMode == .single
             let active: PanelId = isSingle ? .upper : .lower
@@ -376,7 +586,9 @@ private extension SessionPeriodPlanner {
                 periodOrder: config.enabledOrder,
                 paneMode: isSingle ? .single(.upper) : .dual,
                 activePanel: active,
-                singlePaneReturnSide: active
+                singlePaneReturnSide: active,
+                multiGridConfig: persistedMultiGridConfig,
+                multiGridWindowStartIndex: initialWindowStart
             )
             return (state, fallbackUpper, fallbackLower)
         }
@@ -385,7 +597,9 @@ private extension SessionPeriodPlanner {
                 periodOrder: available,
                 paneMode: .single(.upper),
                 activePanel: .upper,
-                singlePaneReturnSide: .upper
+                singlePaneReturnSide: .upper,
+                multiGridConfig: persistedMultiGridConfig,
+                multiGridWindowStartIndex: initialWindowStart
             )
             return (state, first, first)
         }
@@ -396,7 +610,9 @@ private extension SessionPeriodPlanner {
                 periodOrder: available,
                 paneMode: .dual,
                 activePanel: .lower,
-                singlePaneReturnSide: .lower
+                singlePaneReturnSide: .lower,
+                multiGridConfig: persistedMultiGridConfig,
+                multiGridWindowStartIndex: initialWindowStart
             )
             return (state, pair.upper, pair.lower)
         case .single:
@@ -408,7 +624,9 @@ private extension SessionPeriodPlanner {
                 periodOrder: available,
                 paneMode: .single(.upper),
                 activePanel: .upper,
-                singlePaneReturnSide: .upper
+                singlePaneReturnSide: .upper,
+                multiGridConfig: persistedMultiGridConfig,
+                multiGridWindowStartIndex: initialWindowStart
             )
             return (state, target, hiddenLower)
         }

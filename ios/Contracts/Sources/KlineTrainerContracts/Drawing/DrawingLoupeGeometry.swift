@@ -211,6 +211,7 @@ public enum DrawingLoupeLayout {
         dualAxis _: DualPaneLayoutAxis = .vertical,
         deviceFamily _: AppDeviceFamily = .phone
     ) -> CGRect {
+        guard sourcePanel == .upper || sourcePanel == .lower else { return .zero }
         let targetFrame: CGRect = (sourcePanel == .upper) ? lowerFrame : upperFrame
         let inset = horizontalInset
         guard targetFrame.minX.isFinite, targetFrame.minY.isFinite,

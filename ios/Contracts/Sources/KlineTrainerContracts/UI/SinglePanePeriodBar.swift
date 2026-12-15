@@ -10,7 +10,7 @@ public enum TrainingPanelHighlight {
         panel: PanelId,
         activePanel: PanelId
     ) -> Bool {
-        showsActivePanelHighlight && paneMode == .dual && panel == activePanel
+        showsActivePanelHighlight && paneMode.isMultiPanel && panel == activePanel
     }
 }
 

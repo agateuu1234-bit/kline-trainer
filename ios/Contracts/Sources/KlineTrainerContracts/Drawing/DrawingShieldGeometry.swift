@@ -13,6 +13,12 @@ enum DrawingTextInputShieldResolution: Equatable, Sendable {
     case resolved(upper: CGRect?, lower: CGRect?)
 }
 
+enum MultiGridPanelShieldResolution: Equatable, Sendable {
+    case clearAll
+    case pendingAll
+    case resolved([PanelId: DrawingSession.PanelShield])
+}
+
 enum DrawingShieldGeometry {
 
     static func resolveStyleShields(
@@ -44,6 +50,8 @@ enum DrawingShieldGeometry {
                 upper: .unshielded,
                 lower: panelShield(overlay: overlayFrame, panelFrame: lowerFrame)
             )
+        case .single, .multiGrid:
+            return .pendingAll
         }
     }
 
@@ -76,7 +84,61 @@ enum DrawingShieldGeometry {
                 upper: nil,
                 lower: localIntersection(overlay: overlayFrame, panelFrame: lowerFrame)
             )
+        case .single, .multiGrid:
+            return .hold
         }
+    }
+
+    static func resolveMultiGridStyleShields(
+        visiblePanels: [PanelId],
+        stylePanelVisible: Bool,
+        overlayFrame: CGRect?,
+        panelFrames: [PanelId: CGRect]
+    ) -> MultiGridPanelShieldResolution {
+        guard stylePanelVisible else { return .clearAll }
+        guard let overlayFrame,
+              overlayFrame.minX.isFinite, overlayFrame.minY.isFinite,
+              overlayFrame.width.isFinite, overlayFrame.height.isFinite,
+              !visiblePanels.isEmpty else {
+            return .pendingAll
+        }
+        var result: [PanelId: DrawingSession.PanelShield] = [:]
+        for panel in visiblePanels {
+            guard let panelFrame = panelFrames[panel],
+                  panelFrame.minX.isFinite, panelFrame.minY.isFinite,
+                  panelFrame.width.isFinite, panelFrame.height.isFinite,
+                  panelFrame.width > 0, panelFrame.height > 0 else {
+                return .pendingAll
+            }
+            result[panel] = panelShield(overlay: overlayFrame, panelFrame: panelFrame)
+        }
+        return .resolved(result)
+    }
+
+    static func resolveMultiGridTextInputShields(
+        visiblePanels: [PanelId],
+        showsTextInputBar: Bool,
+        overlayFrame: CGRect?,
+        panelFrames: [PanelId: CGRect]
+    ) -> MultiGridPanelShieldResolution {
+        guard showsTextInputBar else { return .clearAll }
+        guard let overlayFrame,
+              overlayFrame.minX.isFinite, overlayFrame.minY.isFinite,
+              overlayFrame.width.isFinite, overlayFrame.height.isFinite,
+              !visiblePanels.isEmpty else {
+            return .pendingAll
+        }
+        var result: [PanelId: DrawingSession.PanelShield] = [:]
+        for panel in visiblePanels {
+            guard let panelFrame = panelFrames[panel],
+                  panelFrame.minX.isFinite, panelFrame.minY.isFinite,
+                  panelFrame.width.isFinite, panelFrame.height.isFinite,
+                  panelFrame.width > 0, panelFrame.height > 0 else {
+                return .pendingAll
+            }
+            result[panel] = panelShield(overlay: overlayFrame, panelFrame: panelFrame)
+        }
+        return .resolved(result)
     }
 
     private static func panelShield(overlay: CGRect, panelFrame: CGRect) -> DrawingSession.PanelShield {

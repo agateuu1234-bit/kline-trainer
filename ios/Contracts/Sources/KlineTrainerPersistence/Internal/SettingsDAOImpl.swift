@@ -19,6 +19,7 @@ enum SettingsDAOImpl {
     private static let keySubChartBarStyle = "sub_chart_bar_style"
     private static let keyChartSkin = "chart_skin"
     private static let keyCopySanitizationMode = "copy_sanitization_mode"
+    private static let keyMultiGridLayoutConfig = "multi_grid_layout_config"
 
     static func loadSettings(_ db: Database) throws -> AppSettings {
         // R1 修订（codex high-2）：分 missing vs malformed 两路。
@@ -44,6 +45,7 @@ enum SettingsDAOImpl {
         let subChartBarStyle = SubChartBarStyle.decodeTolerant(from: dict[keySubChartBarStyle])
         let chartSkin = AppChartSkin.decodeTolerant(from: dict[keyChartSkin])
         let copySanitizationMode = CopySanitizationMode.decodeTolerant(from: dict[keyCopySanitizationMode])
+        let multiGridLayoutConfig = MultiGridLayoutConfig.decodeTolerant(from: dict[keyMultiGridLayoutConfig])
 
         return AppSettings(commissionRate: commissionRate,
                            minCommissionEnabled: minCommissionEnabled,
@@ -57,7 +59,8 @@ enum SettingsDAOImpl {
                            candleGlyphStyle: candleGlyphStyle,
                            subChartBarStyle: subChartBarStyle,
                            chartSkin: chartSkin,
-                           copySanitizationMode: copySanitizationMode)
+                           copySanitizationMode: copySanitizationMode,
+                           multiGridLayoutConfig: multiGridLayoutConfig)
     }
 
     private static func parseDouble(_ raw: String?, default def: Double) throws -> Double {
@@ -213,6 +216,13 @@ enum SettingsDAOImpl {
             defaultValue: .default,
             encode: { $0.rawValue }
         )
+        try saveDefaultableJSONSetting(
+            db,
+            key: keyMultiGridLayoutConfig,
+            value: s.multiGridLayoutConfig,
+            defaultValue: .default,
+            encode: { $0.encodeJSONString() }
+        )
     }
 
     private static func saveDefaultableJSONSetting<T: Equatable>(
@@ -311,7 +321,8 @@ enum SettingsDAOImpl {
             keyCandleGlyphStyle,
             keySubChartBarStyle,
             keyChartSkin,
-            keyCopySanitizationMode
+            keyCopySanitizationMode,
+            keyMultiGridLayoutConfig
         ])
     }
 

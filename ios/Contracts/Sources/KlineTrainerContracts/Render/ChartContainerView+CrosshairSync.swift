@@ -78,7 +78,7 @@ extension ChartContainerView.Coordinator {
     }
 
     private func clearCrosshairIfPeriodOrPaneChanged(engine: TrainingEngine) {
-        let currentPeriod = (panel == .upper) ? engine.upperPanel.period : engine.lowerPanel.period
+        let currentPeriod = engine.period(of: panel)
         let periodChanged = lastSyncedPeriod != nil && lastSyncedPeriod != currentPeriod
         let paneModeChanged = lastSyncedPaneMode != nil && lastSyncedPaneMode != engine.paneMode
         lastSyncedPeriod = currentPeriod
@@ -111,7 +111,7 @@ extension ChartContainerView.Coordinator {
     }
 
     private func clearCrosshairIfDisallowed(engine: TrainingEngine, drawing: Bool) {
-        if engine.paneMode != .dual, syncedCrosshairTarget != nil {
+        if !engine.paneMode.isMultiPanel, syncedCrosshairTarget != nil {
             setSyncedCrosshair(nil)
         }
         if drawing, crosshairActive || syncedCrosshairTarget != nil {
@@ -135,7 +135,7 @@ extension ChartContainerView.Coordinator {
         engine: TrainingEngine
     ) -> CrosshairSyncState? {
         guard visibleCandles.indices.contains(snappedIndex) else { return nil }
-        let period = (panel == .upper) ? engine.upperPanel.period : engine.lowerPanel.period
+        let period = engine.period(of: panel)
         return CrosshairSyncState(
             sourcePanel: panel,
             sourcePeriod: period,
@@ -150,7 +150,8 @@ extension ChartContainerView.Coordinator {
         engine: TrainingEngine,
         force: Bool = false
     ) {
-        guard engine.paneMode == .dual,
+        guard engine.paneMode.isMultiPanel,
+              engine.paneMode.visiblePanels.contains(panel),
               let syncState = buildSyncState(
                   snappedIndex: snappedIndex,
                   visibleCandles: visibleCandles,
@@ -208,11 +209,12 @@ extension ChartContainerView.Coordinator {
               crosshairPoint == nil,
               !pendingSyncedRevealScheduled,
               let target = syncedCrosshairTarget,
-              engine.paneMode == .dual,
+              engine.paneMode.isMultiPanel,
+              engine.paneMode.visiblePanels.contains(panel),
               !isDrawing(engine: engine) else {
             return
         }
-        let panelState = (panel == .upper) ? engine.upperPanel : engine.lowerPanel
+        let panelState = engine.panelState(for: panel)
         let candles = engine.allCandles[panelState.period] ?? []
         let atomic = TrainingSetPeriodSemantics.resolveAtomicCandles(in: engine.allCandles)?.candles
         guard CrosshairAutoScrollPlanner.targetOffsetIfOutOfBounds(
@@ -238,7 +240,8 @@ extension ChartContainerView.Coordinator {
               let target = syncedCrosshairTarget,
               let engine,
               let view,
-              engine.paneMode == .dual,
+              engine.paneMode.isMultiPanel,
+              engine.paneMode.visiblePanels.contains(panel),
               !isDrawing(engine: engine),
               !view.bounds.isEmpty else {
             return
@@ -268,7 +271,8 @@ extension ChartContainerView.Coordinator {
     ) {
         guard crosshairActive,
               let point = crosshairPoint,
-              engine.paneMode == .dual,
+              engine.paneMode.isMultiPanel,
+              engine.paneMode.visiblePanels.contains(panel),
               let snappedIdx = Self.snappedIndex(
                   forPointX: point.x,
                   in: state,
@@ -291,7 +295,8 @@ extension ChartContainerView.Coordinator {
         guard crosshairActive,
               let engine,
               let view,
-              engine.paneMode == .dual,
+              engine.paneMode.isMultiPanel,
+              engine.paneMode.visiblePanels.contains(panel),
               let point = crosshairPoint else {
             return
         }
@@ -320,7 +325,8 @@ extension ChartContainerView.Coordinator {
         }
         guard let engine,
               let view,
-              engine.paneMode == .dual,
+              engine.paneMode.isMultiPanel,
+              engine.paneMode.visiblePanels.contains(panel),
               !isDrawing(engine: engine),
               state.sourcePanel != panel else {
             return
@@ -346,7 +352,7 @@ extension ChartContainerView.Coordinator {
         for state: CrosshairSyncState,
         engine: TrainingEngine
     ) -> SyncedCrosshairTarget? {
-        let targetPeriod = (panel == .upper) ? engine.upperPanel.period : engine.lowerPanel.period
+        let targetPeriod = engine.period(of: panel)
         let allTarget = engine.allCandles[targetPeriod] ?? []
         let atomic = TrainingSetPeriodSemantics.resolveAtomicCandles(in: engine.allCandles)?.candles
         guard let currentIdx = RenderStateBuilder.effectiveCurrentCandleIndex(

@@ -42,6 +42,7 @@ public struct AppSettings: Equatable, Sendable {
     public var subChartBarStyle: SubChartBarStyle
     public var chartSkin: AppChartSkin
     public var copySanitizationMode: CopySanitizationMode
+    public var multiGridLayoutConfig: MultiGridLayoutConfig
 
     public init(commissionRate: Double,
                 minCommissionEnabled: Bool,
@@ -55,7 +56,8 @@ public struct AppSettings: Equatable, Sendable {
                 candleGlyphStyle: CandleGlyphStyle = .default,
                 subChartBarStyle: SubChartBarStyle = .default,
                 chartSkin: AppChartSkin = .default,
-                copySanitizationMode: CopySanitizationMode = .default) {
+                copySanitizationMode: CopySanitizationMode = .default,
+                multiGridLayoutConfig: MultiGridLayoutConfig = .default) {
         self.commissionRate = commissionRate
         self.minCommissionEnabled = minCommissionEnabled
         self.totalCapital = totalCapital
@@ -69,6 +71,7 @@ public struct AppSettings: Equatable, Sendable {
         self.subChartBarStyle = subChartBarStyle
         self.chartSkin = chartSkin
         self.copySanitizationMode = copySanitizationMode
+        self.multiGridLayoutConfig = multiGridLayoutConfig
     }
 }
 

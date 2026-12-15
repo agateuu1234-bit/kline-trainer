@@ -55,8 +55,31 @@ public enum DisplayMode: String, Codable, Equatable, Sendable {
     case light, dark, system
 }
 
-public enum PanelId: String, Codable, Equatable, Sendable {
-    case upper, lower
+public enum PanelId: String, Codable, Equatable, Hashable, Sendable {
+    case upper, lower, cell2, cell3, cell4, cell5, cell6, cell7, cell8
+
+    public static let allSlots: [PanelId] = [
+        .upper, .lower, .cell2, .cell3, .cell4, .cell5, .cell6, .cell7, .cell8
+    ]
+
+    public var slotIndex: Int {
+        switch self {
+        case .upper: return 0
+        case .lower: return 1
+        case .cell2: return 2
+        case .cell3: return 3
+        case .cell4: return 4
+        case .cell5: return 5
+        case .cell6: return 6
+        case .cell7: return 7
+        case .cell8: return 8
+        }
+    }
+
+    public init?(slotIndex: Int) {
+        guard Self.allSlots.indices.contains(slotIndex) else { return nil }
+        self = Self.allSlots[slotIndex]
+    }
 }
 
 public enum SwipeDirection: Equatable, Sendable {

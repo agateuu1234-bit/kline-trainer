@@ -71,11 +71,13 @@ import SwiftUI
 public struct SettingsPeriodPaneView: View {
     private let settings: SettingsStore
     @State private var config: PeriodPaneConfig
+    @State private var multiGridConfig: MultiGridLayoutConfig
     @State private var toast = ToastState()
 
     public init(settings: SettingsStore) {
         self.settings = settings
         self._config = State(initialValue: settings.settings.periodPaneConfig.normalized())
+        self._multiGridConfig = State(initialValue: settings.settings.multiGridLayoutConfig)
     }
 
     public var body: some View {
@@ -85,6 +87,11 @@ public struct SettingsPeriodPaneView: View {
                 disabledSection
             }
             defaultModeSection
+            PadMultiGridSettingsSection(
+                config: multiGridBinding,
+                enabledOrder: config.enabledOrder,
+                fallbackPaneMode: config.defaultPaneMode
+            )
             PeriodSwipeLabSection()
         }
         #if canImport(UIKit)
@@ -96,6 +103,11 @@ public struct SettingsPeriodPaneView: View {
             let norm = latest.normalized()
             if norm != config {
                 config = norm
+            }
+        }
+        .onChange(of: settings.settings.multiGridLayoutConfig) { _, latest in
+            if latest != multiGridConfig {
+                multiGridConfig = latest
             }
         }
     }
@@ -205,6 +217,19 @@ public struct SettingsPeriodPaneView: View {
                 var next = config
                 next.defaultDualPair = newValue
                 persist(next.normalized())
+            }
+        )
+    }
+
+    private var multiGridBinding: Binding<MultiGridLayoutConfig> {
+        Binding(
+            get: { multiGridConfig },
+            set: { newValue in
+                guard newValue != multiGridConfig else { return }
+                multiGridConfig = newValue
+                Task {
+                    try? await settings.update { $0.multiGridLayoutConfig = newValue }
+                }
             }
         )
     }

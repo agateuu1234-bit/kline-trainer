@@ -139,11 +139,14 @@ public final class TrainingEngine {
     @ObservationIgnored public var heikinAshiCache = HeikinAshiCache()
     public private(set) var upperPanel: PanelViewState
     public private(set) var lowerPanel: PanelViewState
+    var extraPanelStates: [PanelId: PanelViewState] = [:]
     /// D1: session-scoped period order, pane display mode, active panel, and return-side preference.
     public private(set) var sessionPeriodOrder: [Period]
     public private(set) var paneMode: PaneDisplayMode
     public private(set) var activePanel: PanelId
     public private(set) var singlePaneReturnSide: PanelId
+    public var sessionMultiGridConfig: MultiGridLayoutConfig
+    public private(set) var multiGridWindowStartIndex: Int
     public private(set) var periodStateRevision: Int = 0
     public private(set) var tradeOperations: [TradeOperation]
 
@@ -156,11 +159,14 @@ public final class TrainingEngine {
     }
 
     public var sessionPeriodPaneState: SessionPeriodPaneState {
-        SessionPeriodPaneState(
+        let hasMultiGrid = (paneMode.multiGridTemplate != nil) || (sessionMultiGridConfig != .default)
+        return SessionPeriodPaneState(
             periodOrder: sessionPeriodOrder,
             paneMode: paneMode,
             activePanel: activePanel,
-            singlePaneReturnSide: singlePaneReturnSide
+            singlePaneReturnSide: singlePaneReturnSide,
+            multiGridConfig: sessionMultiGridConfig == .default ? nil : sessionMultiGridConfig,
+            multiGridWindowStartIndex: hasMultiGrid ? multiGridWindowStartIndex : nil
         )
     }
 
@@ -175,16 +181,20 @@ public final class TrainingEngine {
     public let initialCapital: Double
 
     private let animators: (upper: DecelerationAnimator, lower: DecelerationAnimator)
+    @ObservationIgnored private let decelerationDriverFactory: (@escaping @MainActor (CGFloat) -> Bool) -> FrameDriving
+    @ObservationIgnored var extraAnimators: [PanelId: DecelerationAnimator] = [:]
 
     /// C8b：渲染路径缓存的最近 bounds（按面板）。`activateDrawingTool` 算 candleRange 复用
     /// （spec `activateDrawingTool` 签名无 bounds 参数 → 缓存，D1）。`@ObservationIgnored`：
     /// 渲染层 `recordRenderBounds` 写入不得触发观察重建（否则 updateUIView 写 → 重渲染循环）。
     @ObservationIgnored private var lastRenderedBounds: (upper: CGRect, lower: CGRect) = (.zero, .zero)
+    @ObservationIgnored var extraRenderedBounds: [PanelId: CGRect] = [:]
 
     /// 顺位 3 pinch per-gesture 状态（设计 D6）：`.began` 捕获（base visibleCount, scaleAtBegan）；
     /// `.ended/.cancelled` 清空。scaleAtBegan 用于锁定点归一（D4，消 ±2% 死区）。
     @ObservationIgnored private var pinchBase:
         (upper: (base: Int, scaleAtBegan: CGFloat)?, lower: (base: Int, scaleAtBegan: CGFloat)?) = (nil, nil)
+    @ObservationIgnored var extraPinchBase: [PanelId: (base: Int, scaleAtBegan: CGFloat)] = [:]
 
     /// 按周期记住的期望视野根数（ephemeral，随双指捏合更新；双屏竖滑留屏与切到短历史周期再切回时均保持各周期自身缩放偏好）。
     @ObservationIgnored private var preferredVisibleCountByPeriod: [Period: Int] = [:]
@@ -197,11 +207,13 @@ public final class TrainingEngine {
         let allowOverscroll: Bool
     }
     @ObservationIgnored private var activeBounds: (upper: ActiveDecel?, lower: ActiveDecel?) = (nil, nil)
+    @ObservationIgnored var extraActiveBounds: [PanelId: ActiveDecel] = [:]
 
     /// R1b-drag（D1）：单指 drag 期**未阻尼累计意图位移**（raw）。`beginPan` seed=归一后 offset；
     /// `applyPanOffset` 累加；`endPan`/`cancelPan` 清 nil；`recordRenderBounds` resize 时重同步（E5）。
     /// `@ObservationIgnored`：纯 numeric（同 activeBounds 模式）。
     @ObservationIgnored private var dragRaw: (upper: CGFloat?, lower: CGFloat?) = (nil, nil)
+    @ObservationIgnored var extraDragRaw: [PanelId: CGFloat] = [:]
 
     /// 横滑触边标识（`.min` 最新端 / `.max` 最老端），供统一触觉总开关派发单次轻震。
     public enum HorizontalBoundaryEdge: Equatable, Sendable {
@@ -214,6 +226,7 @@ public final class TrainingEngine {
     /// D1.6.2 横滑拖拽或惯性甩到左/右边界回弹时触发一次（同一边界不连震）。
     @ObservationIgnored public var onHorizontalBoundaryBounce: ((PanelId, HorizontalBoundaryEdge) -> Void)?
     @ObservationIgnored private var activeHorizontalOverscrollEdge: (upper: HorizontalBoundaryEdge?, lower: HorizontalBoundaryEdge?) = (nil, nil)
+    @ObservationIgnored var extraHorizontalOverscrollEdge: [PanelId: HorizontalBoundaryEdge] = [:]
 
     /// 构造运行时引擎（D9 校验边界契约）。
     ///
@@ -250,6 +263,8 @@ public final class TrainingEngine {
         initialPaneMode: PaneDisplayMode = .dual,
         initialActivePanel: PanelId = .lower,
         initialSinglePaneReturnSide: PanelId = .lower,
+        initialMultiGridConfig: MultiGridLayoutConfig? = nil,
+        initialMultiGridWindowStartIndex: Int? = nil,
         decelerationDriverFactory: @escaping (@escaping @MainActor (CGFloat) -> Bool) -> FrameDriving = { onTick in
             RealFrameDriver(onTick: onTick)
         }
@@ -320,14 +335,48 @@ public final class TrainingEngine {
         self.lowerPanel = PanelViewState(period: initialLowerPeriod, interactionMode: .autoTracking,
                                          visibleCount: RenderStateBuilder.defaultVisibleCount,
                                          offset: 0, revision: 0)
-        self.sessionPeriodOrder = initialSessionPeriodOrder ?? PeriodPaneConfig.commonPreset
+        let resolvedOrder = initialSessionPeriodOrder ?? PeriodPaneConfig.commonPreset
+        self.sessionPeriodOrder = resolvedOrder
         self.paneMode = initialPaneMode
-        self.activePanel = initialActivePanel
-        self.singlePaneReturnSide = initialSinglePaneReturnSide
-
+        let visiblePanels = initialPaneMode.visiblePanels
+        self.activePanel = visiblePanels.contains(initialActivePanel)
+            ? initialActivePanel
+            : (visiblePanels.first ?? .upper)
+        self.singlePaneReturnSide = [.upper, .lower].contains(initialSinglePaneReturnSide)
+            ? initialSinglePaneReturnSide
+            : .lower
+        self.sessionMultiGridConfig = initialMultiGridConfig ?? .default
+        let resolvedAvailable = SessionPeriodPlanner.availableOrder(from: resolvedOrder, allCandles: allCandles)
+        let templateCellCount = initialPaneMode.multiGridTemplate?.cellCount ?? 2
+        let maxStart = max(0, resolvedAvailable.count - templateCellCount)
+        let clampedStart = min(max(0, initialMultiGridWindowStartIndex ?? 0), maxStart)
+        self.multiGridWindowStartIndex = clampedStart
+        self.decelerationDriverFactory = decelerationDriverFactory
         self.animators = (
             upper: DecelerationAnimator(makeDriver: decelerationDriverFactory),
             lower: DecelerationAnimator(makeDriver: decelerationDriverFactory))
+        if let template = initialPaneMode.multiGridTemplate {
+            let slotPeriods = SessionPeriodPlanner.resolvedSlotPeriods(
+                template: template,
+                availableOrder: resolvedAvailable,
+                windowStartIndex: clampedStart,
+                fallbackPeriod: initialUpperPeriod
+            )
+            if let p0 = slotPeriods[.upper] { self.upperPanel.period = p0 }
+            if template.cellCount >= 2, let p1 = slotPeriods[.lower] {
+                self.lowerPanel.period = p1
+            }
+            for panel in template.panelIds where panel != .upper && panel != .lower {
+                let p = slotPeriods[panel] ?? initialUpperPeriod
+                self.extraPanelStates[panel] = PanelViewState(
+                    period: p,
+                    interactionMode: .autoTracking,
+                    visibleCount: RenderStateBuilder.defaultVisibleCount,
+                    offset: 0,
+                    revision: 0
+                )
+            }
+        }
         // C8b：减速每帧 delta 必经 reducer offsetApplied（spec §C2 闸门 #2 F2，禁直写 offset）。
         // self 此时已全初始化（animators 为最后一个无默认值的存储属性；lastRenderedBounds 有默认值）。
         // R1b-wire（D9）：减速/bounce 每帧 delta 经 floor-or-full clamp（bounce floor 放 overscroll / decel full 硬停）。
@@ -373,7 +422,9 @@ public final class TrainingEngine {
         initialSessionPeriodOrder: [Period]? = nil,
         initialPaneMode: PaneDisplayMode = .dual,
         initialActivePanel: PanelId = .lower,
-        initialSinglePaneReturnSide: PanelId = .lower
+        initialSinglePaneReturnSide: PanelId = .lower,
+        initialMultiGridConfig: MultiGridLayoutConfig? = nil,
+        initialMultiGridWindowStartIndex: Int? = nil
     ) throws -> TrainingEngine {
         // 内部建 flow，先验 maxTick>=0 —— 杜绝外部非法 flow 在读 allowedTickRange 时 trap（final-R8-F1）。
         let maxTick: Int
@@ -447,7 +498,9 @@ public final class TrainingEngine {
             initialSessionPeriodOrder: initialSessionPeriodOrder,
             initialPaneMode: initialPaneMode,
             initialActivePanel: initialActivePanel,
-            initialSinglePaneReturnSide: initialSinglePaneReturnSide)
+            initialSinglePaneReturnSide: initialSinglePaneReturnSide,
+            initialMultiGridConfig: initialMultiGridConfig,
+            initialMultiGridWindowStartIndex: initialMultiGridWindowStartIndex)
     }
 
     // MARK: - 派生 accessor（只读纯值计算属性；买卖可用门见 E5b / D4）
@@ -535,10 +588,7 @@ public final class TrainingEngine {
     // MARK: - D1 周期顺序 / 单双屏切换 / 活跃面板（红框）
 
     private var requiredDrawingPanels: [PanelId] {
-        switch paneMode {
-        case .dual: return [.upper, .lower]
-        case .single(let visiblePanel): return [visiblePanel]
-        }
+        paneMode.visiblePanels
     }
 
     private func armRequiredPanelsForDrawing(_ tool: DrawingToolType) {
@@ -552,7 +602,9 @@ public final class TrainingEngine {
     }
 
     public func setActivePanel(_ panel: PanelId) {
-        guard paneMode == .dual, activePanel != panel else { return }
+        guard paneMode.isMultiPanel,
+              paneMode.visiblePanels.contains(panel),
+              activePanel != panel else { return }
         activePanel = panel
         periodStateRevision &+= 1
     }
@@ -565,6 +617,8 @@ public final class TrainingEngine {
             return enterSinglePane(panel)
         case .single(let visiblePanel):
             return returnToDualPane(from: visiblePanel, available: available)
+        case .multiGrid:
+            return .switched(paneMode)
         }
     }
 
@@ -576,7 +630,16 @@ public final class TrainingEngine {
     }
 
     public func canSwitchPeriodCombo(direction: PeriodDirection) -> Bool {
-        previewPanelStatesAfterStep(direction) != nil
+        if case .multiGrid(let template) = paneMode {
+            return SessionPeriodPlanner.stepMultiGrid(
+                template: template,
+                windowStartIndex: multiGridWindowStartIndex,
+                direction: direction,
+                order: sessionPeriodOrder,
+                allCandles: allCandles
+            ) != nil
+        }
+        return previewPanelStatesAfterStep(direction) != nil
     }
 
     public func selectSinglePanePeriod(_ target: Period) {
@@ -630,16 +693,19 @@ public final class TrainingEngine {
     }
 
     private func enterSinglePane(_ panel: PanelId) -> PaneToggleOutcome {
+        let previousVisible = paneMode.visiblePanels
         let hidden: PanelId = (panel == .upper) ? .lower : .upper
         if drawingSession.activeTextEdit?.panel == hidden {
             _ = DrawingEditRouter.commitOrCancelTextEdit(engine: self)
         }
-        animator(for: hidden).stop()
+        stopDecelerationIfInstantiated(for: hidden)
         setActiveBounds(nil, panel: hidden)
+        cleanupHiddenSlots(previousVisible: previousVisible, nextVisible: [panel], clearRenderedBounds: false)
         paneMode = .single(panel)
         activePanel = panel
         singlePaneReturnSide = panel
         periodStateRevision &+= 1
+        drawingSession.reconcileVisiblePanels(paneMode.visiblePanels)
         return .switched(.single(panel))
     }
 
@@ -650,6 +716,7 @@ public final class TrainingEngine {
                 activePanel = .upper
                 singlePaneReturnSide = .upper
                 periodStateRevision &+= 1
+                drawingSession.reconcileVisiblePanels(paneMode.visiblePanels)
             }
             return .stayedSingleOnlyOnePeriod
         }
@@ -668,31 +735,28 @@ public final class TrainingEngine {
         if drawingSession.isTextEditingActive && (upperChanged || lowerChanged) {
             _ = DrawingEditRouter.commitOrCancelTextEdit(engine: self)
         }
+        let previousVisible = paneMode.visiblePanels
         if upperChanged {
             resetPanelForDualReturn(.upper, newPeriod: pairing.pair.upper)
         }
         if lowerChanged {
             resetPanelForDualReturn(.lower, newPeriod: pairing.pair.lower)
         }
+        cleanupHiddenSlots(previousVisible: previousVisible, nextVisible: [.upper, .lower], clearRenderedBounds: false)
         paneMode = .dual
         activePanel = pairing.landedPanel
         singlePaneReturnSide = pairing.landedPanel
         periodStateRevision &+= 1
+        drawingSession.reconcileVisiblePanels(paneMode.visiblePanels)
         rearmDrawingAfterReturningToDual(visibleChanged: visibleChanged)
         return .switched(.dual)
     }
 
     private func resetPanelForDualReturn(_ panel: PanelId, newPeriod: Period) {
-        animator(for: panel).stop()
+        stopDecelerationIfInstantiated(for: panel)
         setActiveBounds(nil, panel: panel)
-        switch panel {
-        case .upper:
-            upperPanel.period = newPeriod
-            _ = upperPanel.reduce(.periodComboSwitched)
-        case .lower:
-            lowerPanel.period = newPeriod
-            _ = lowerPanel.reduce(.periodComboSwitched)
-        }
+        setPanelPeriod(newPeriod, panel: panel)
+        _ = reduce(.periodComboSwitched, on: panel)
         resetOffsetAfterAutoTracking(panel)
         reconcileVisibleCountForCurrentPeriod(panel)
     }
@@ -710,9 +774,13 @@ public final class TrainingEngine {
             drawingSession.endNodeDrag()
             drawingSession.clearSelection()
         }
-        // Arm any dual panel that already has valid non-zero bounds; a newly mounted
+        // Arm any visible panel that already has valid non-zero bounds; a newly mounted
         // panel with zero bounds will auto-arm inside recordRenderBounds once laid out.
-        for targetPanel in [PanelId.upper, .lower] {
+        armVisiblePanelsIfActive(tool: tool, panels: paneMode.visiblePanels)
+    }
+
+    func armVisiblePanelsIfActive(tool: DrawingToolType, panels: [PanelId]) {
+        for targetPanel in panels {
             let b = renderBounds(targetPanel)
             if b.width > 0, b.height > 0, !isDrawingActive(on: targetPanel) {
                 armPanelForDrawing(tool, panel: targetPanel)
@@ -725,7 +793,9 @@ public final class TrainingEngine {
             periodOrder: sessionPeriodOrder,
             paneMode: paneMode,
             activePanel: activePanel,
-            singlePaneReturnSide: singlePaneReturnSide
+            singlePaneReturnSide: singlePaneReturnSide,
+            multiGridConfig: sessionMultiGridConfig == .default ? nil : sessionMultiGridConfig,
+            multiGridWindowStartIndex: multiGridWindowStartIndex
         )
         let resolved = SessionPeriodPlanner.reconcileAfterOrderChange(
             newOrder: desiredOrder,
@@ -740,6 +810,7 @@ public final class TrainingEngine {
     public func resetSessionPeriodOrderToGlobal(_ globalConfig: PeriodPaneConfig) {
         let resolved = SessionPeriodPlanner.resolveInitialSessionState(
             config: globalConfig,
+            multiGridConfig: sessionMultiGridConfig,
             allCandles: allCandles,
             savedPending: nil,
             isResume: false,
@@ -752,46 +823,102 @@ public final class TrainingEngine {
     private func applyReconciledPeriodPaneState(
         _ resolved: (state: SessionPeriodPaneState, upper: Period, lower: Period)
     ) {
+        let previousVisible = paneMode.visiblePanels
         let upperChanged = resolved.upper != upperPanel.period
         let lowerChanged = resolved.lower != lowerPanel.period
         let orderChanged = resolved.state.periodOrder != sessionPeriodOrder
         let modeChanged = resolved.state.paneMode != paneMode
         let activeChanged = resolved.state.activePanel != activePanel
         let returnSideChanged = resolved.state.singlePaneReturnSide != singlePaneReturnSide
+        let resolvedStart = resolved.state.multiGridWindowStartIndex ?? multiGridWindowStartIndex
+        let startChanged = resolvedStart != multiGridWindowStartIndex
+
+        var multiGridSlotPeriods: [PanelId: Period] = [:]
+        var multiGridSlotsChanged = false
+        if let template = resolved.state.paneMode.multiGridTemplate {
+            let available = SessionPeriodPlanner.availableOrder(
+                from: resolved.state.periodOrder,
+                allCandles: allCandles
+            )
+            multiGridSlotPeriods = SessionPeriodPlanner.resolvedSlotPeriods(
+                template: template,
+                availableOrder: available,
+                windowStartIndex: resolvedStart,
+                fallbackPeriod: resolved.upper
+            )
+            for panel in template.panelIds {
+                if let p = multiGridSlotPeriods[panel], p != period(of: panel) {
+                    multiGridSlotsChanged = true
+                }
+            }
+        }
 
         guard upperChanged || lowerChanged || orderChanged || modeChanged
-                || activeChanged || returnSideChanged else {
+                || activeChanged || returnSideChanged || startChanged || multiGridSlotsChanged else {
             return
         }
-        if drawingSession.isTextEditingActive && (upperChanged || lowerChanged) {
+        let anyPeriodChanged = upperChanged || lowerChanged || multiGridSlotsChanged
+        if drawingSession.isTextEditingActive && (anyPeriodChanged || modeChanged) {
             _ = DrawingEditRouter.commitOrCancelTextEdit(engine: self)
         }
-        if upperChanged || lowerChanged {
+        if anyPeriodChanged || modeChanged {
             stopAllDeceleration()
         }
-        if upperChanged {
-            upperPanel.period = resolved.upper
-            _ = upperPanel.reduce(.periodComboSwitched)
-            resetOffsetAfterAutoTracking(.upper)
-            reconcileVisibleCountForCurrentPeriod(.upper)
-        }
-        if lowerChanged {
-            lowerPanel.period = resolved.lower
-            _ = lowerPanel.reduce(.periodComboSwitched)
-            resetOffsetAfterAutoTracking(.lower)
-            reconcileVisibleCountForCurrentPeriod(.lower)
+        cleanupHiddenSlots(
+            previousVisible: previousVisible,
+            nextVisible: resolved.state.paneMode.visiblePanels,
+            clearRenderedBounds: modeChanged
+        )
+        if let template = resolved.state.paneMode.multiGridTemplate {
+            for panel in template.panelIds {
+                if let nextPeriod = multiGridSlotPeriods[panel], nextPeriod != period(of: panel) || panel == .upper && upperChanged || panel == .lower && lowerChanged {
+                    setPanelPeriod(nextPeriod, panel: panel)
+                    _ = reduce(.periodComboSwitched, on: panel)
+                    resetOffsetAfterAutoTracking(panel)
+                    reconcileVisibleCountForCurrentPeriod(panel)
+                }
+            }
+            if template.cellCount == 1, lowerChanged {
+                setPanelPeriod(resolved.lower, panel: .lower)
+                _ = reduce(.periodComboSwitched, on: .lower)
+                resetOffsetAfterAutoTracking(.lower)
+                reconcileVisibleCountForCurrentPeriod(.lower)
+            }
+        } else {
+            if upperChanged {
+                upperPanel.period = resolved.upper
+                _ = upperPanel.reduce(.periodComboSwitched)
+                resetOffsetAfterAutoTracking(.upper)
+                reconcileVisibleCountForCurrentPeriod(.upper)
+            }
+            if lowerChanged {
+                lowerPanel.period = resolved.lower
+                _ = lowerPanel.reduce(.periodComboSwitched)
+                resetOffsetAfterAutoTracking(.lower)
+                reconcileVisibleCountForCurrentPeriod(.lower)
+            }
         }
         sessionPeriodOrder = resolved.state.periodOrder
         paneMode = resolved.state.paneMode
-        activePanel = resolved.state.activePanel
-        singlePaneReturnSide = resolved.state.singlePaneReturnSide
+        let visiblePanels = paneMode.visiblePanels
+        activePanel = visiblePanels.contains(resolved.state.activePanel)
+            ? resolved.state.activePanel
+            : (visiblePanels.first ?? .upper)
+        singlePaneReturnSide = [.upper, .lower].contains(resolved.state.singlePaneReturnSide)
+            ? resolved.state.singlePaneReturnSide
+            : .lower
+        if let nextConfig = resolved.state.multiGridConfig {
+            sessionMultiGridConfig = nextConfig
+        }
+        multiGridWindowStartIndex = resolvedStart
         periodStateRevision &+= 1
 
+        drawingSession.reconcileVisiblePanels(visiblePanels)
         if drawingSession.drawingModeActive {
-            if upperChanged || lowerChanged {
+            if anyPeriodChanged || modeChanged {
                 restoreDrawingSessionAfterPeriodChange()
-            } else if case .dual = paneMode, let tool = drawingSession.activeDrawingTool {
-                for targetPanel in [PanelId.upper, .lower] {
+            } else if paneMode.isMultiPanel, let tool = drawingSession.activeDrawingTool {
+                for targetPanel in visiblePanels {
                     let b = renderBounds(targetPanel)
                     if b.width > 0, b.height > 0, !isDrawingActive(on: targetPanel) {
                         armPanelForDrawing(tool, panel: targetPanel)
@@ -823,6 +950,8 @@ public final class TrainingEngine {
             ),
                   let resolved = resolvedSinglePanePair(visiblePanel: visiblePanel, target: target) else { return nil }
             next = resolved
+        case .multiGrid:
+            return nil
         }
         guard next.upper != upperPanel.period || next.lower != lowerPanel.period else { return nil }
 
@@ -906,6 +1035,9 @@ public final class TrainingEngine {
             ),
                   let resolved = resolvedSinglePanePair(visiblePanel: visiblePanel, target: target) else { return }
             next = resolved
+        case .multiGrid(let template):
+            switchMultiGridWindowCombo(template: template, direction: direction)
+            return
         }
         // D31 判据与 .periodComboSwitched 保持在函数体内以满足 DrawingGestureSourceGuardTests 静态切片。
         guard next.upper != upperPanel.period || next.lower != lowerPanel.period else { return }
@@ -1018,9 +1150,15 @@ public final class TrainingEngine {
     /// 持有(有仓)/观察(空仓)：仅推进 tick（plan v1.5 L944「直接推进 1 根当前周期 K 线」），
     /// 无成交、无 marker/operation。review 现 canAdvance()==true（新需求10 复盘可步进），
     /// advanceAndAccount 在 review 下无成交、无 forceClose（capability matrix L836）。
+    /// 被点击/指令面板对应的有效交易面板：仅当 `requested` 处于当前可见面板集合时按其周期执行，
+    /// 否则自动回落至当前活跃红框格 `activePanel`（D2b-1 活跃红框防越界）。
+    private func effectiveTradePanel(_ requested: PanelId) -> PanelId {
+        paneMode.visiblePanels.contains(requested) ? requested : activePanel
+    }
+
     public func holdOrObserve(panel: PanelId) {
         guard flow.canAdvance() else { return }
-        advanceAndAccount(panel: panel)
+        advanceAndAccount(panel: effectiveTradePanel(panel))
     }
 
     // MARK: - 新需求10：复盘步进（B2）
@@ -1031,66 +1169,58 @@ public final class TrainingEngine {
         guard flow.canJumpToEnd() else { return }
         stopAllDeceleration()
         tick.reset(to: tick.maxTick)
-        _ = upperPanel.reduce(.tradeTriggered)
-        _ = lowerPanel.reduce(.tradeTriggered)
-        resetOffsetAfterAutoTracking(.upper)
-        resetOffsetAfterAutoTracking(.lower)
+        for slot in allSlotIdsWithStates {
+            _ = reduce(.tradeTriggered, on: slot)
+            resetOffsetAfterAutoTracking(slot)
+        }
         endDrawingSessionIfActive()      // D45
         drawdown.update(currentCapital: currentTotalCapital)
     }
 
-    /// 复盘「下一根」逐根推进。**按两 panel 中更细（stepsForPeriod 更小的正数步）的周期步进**，
-    /// 而非 activePanel（复盘隐藏了周期选择条，activePanel 停在默认 .lower=粗周期会一击跳一整天）。
-    /// 复用 holdOrObserve（canAdvance 门控 + 只读无成交）。用户可单指竖滑切周期组合改粒度。
-    /// 耗尽面板（stepsForPeriod==0）绝不被选中（codex whole-branch R2-F2）：若一方耗尽则选另一方；
-    /// 皆耗尽时（已到结尾）no-op。
+    /// 复盘「下一根」逐根推进。**在当前可见面板中选更细（stepsForPeriod 更小的正数步）的周期步进**，
+    /// 而非 activePanel（复盘隐藏了周期选择条，activePanel 停在粗周期时会一击跳过过多 K 线）。
+    /// 耗尽面板（stepsForPeriod==0）绝不被选中；皆耗尽时（已到结尾）no-op。
     public func stepReviewForward() {
-        if case .single(let visiblePanel) = paneMode {
-            if stepsForPeriod(period(of: visiblePanel)) > 0 {
-                holdOrObserve(panel: visiblePanel)
+        guard flow.canAdvance() else { return }
+        let chosen = paneMode.visiblePanels
+            .compactMap { panel -> (panel: PanelId, steps: Int)? in
+                let steps = stepsForPeriod(period(of: panel))
+                return steps > 0 ? (panel, steps) : nil
             }
-            return
-        }
-        let upperSteps = stepsForPeriod(upperPanel.period)
-        let lowerSteps = stepsForPeriod(lowerPanel.period)
-        let panel: PanelId
-        if upperSteps > 0 && lowerSteps > 0 {
-            panel = upperSteps <= lowerSteps ? .upper : .lower   // 皆可推进 → 选更细
-        } else if upperSteps > 0 {
-            panel = .upper                                        // 仅 upper 能推进
-        } else if lowerSteps > 0 {
-            panel = .lower                                        // 仅 lower 能推进
-        } else {
-            return                                                // 皆耗尽=到结尾，no-op
-        }
-        holdOrObserve(panel: panel)
+            .min { $0.steps < $1.steps }?
+            .panel
+        guard let target = chosen else { return }
+        advanceAndAccount(panel: target)
     }
 
-    /// 复盘按指定面板步进一根（红框所选周期）。该面板已到末尾则步进另一面板；皆耗尽=到结尾 no-op。
+    /// 复盘按指定面板步进一根（红框所选周期）。单格仅用当前可见格；多格优先用 `requested`（若不可见则回落 `activePanel`），
+    /// 所选耗尽则按可见格顺序回落到首个可步进格；皆耗尽=到结尾 no-op。直接调用 `advanceAndAccount(panel:)`，不改动 `activePanel`。
     public func stepReviewForward(panel requested: PanelId) {
-        if case .single(let visiblePanel) = paneMode {
-            if stepsForPeriod(period(of: visiblePanel)) > 0 {
-                holdOrObserve(panel: visiblePanel)
+        guard flow.canAdvance() else { return }
+        let visible = paneMode.visiblePanels
+        guard !visible.isEmpty else { return }
+        if visible.count == 1 {
+            let v = visible[0]
+            if stepsForPeriod(period(of: v)) > 0 {
+                advanceAndAccount(panel: v)
             }
             return
         }
-        let requestedSteps = stepsForPeriod(requested == .upper ? upperPanel.period : lowerPanel.period)
-        if requestedSteps > 0 {
-            holdOrObserve(panel: requested); return
+        let target = visible.contains(requested) ? requested : activePanel
+        if stepsForPeriod(period(of: target)) > 0 {
+            advanceAndAccount(panel: target)
+            return
         }
-        let other: PanelId = requested == .upper ? .lower : .upper
-        let otherSteps = stepsForPeriod(other == .upper ? upperPanel.period : lowerPanel.period)
-        if otherSteps > 0 { holdOrObserve(panel: other) }   // 所选耗尽 → 用另一面板；皆耗尽 → no-op
+        if let fallback = visible.first(where: { $0 != target && stepsForPeriod(period(of: $0)) > 0 }) {
+            advanceAndAccount(panel: fallback)
+        }
     }
 
     // MARK: - 私有：步进 + 联动 + 记账（buy/sell/holdOrObserve 共用）
 
-    /// 被点击面板对应的周期。
-    private func period(of panel: PanelId) -> Period {
-        switch panel {
-        case .upper: return upperPanel.period
-        case .lower: return lowerPanel.period
-        }
+    /// 指定面板当前绑定的周期。
+    public func period(of panel: PanelId) -> Period {
+        panelState(for: panel).period
     }
 
     /// 步进量（plan v1.5 §4.1）：该周期首个 `endGlobalIndex > currentTick` 的 K 线的
@@ -1104,13 +1234,13 @@ public final class TrainingEngine {
         return candles[idx].endGlobalIndex - current
     }
 
-    /// 两面板硬切 autoTracking（D4，plan v1.5 L235）→ 推进 tick → 更新回撤 → 局终强平（Task 6 接入）。
+    /// 所有面板硬切 autoTracking（D4，plan v1.5 L235）→ 推进 tick → 更新回撤 → 局终强平（Task 6 接入）。
     private func advanceAndAccount(panel: PanelId) {
         stopAllDeceleration()                       // D7：立即中断 free-scrolling 惯性（spec L235）
-        _ = upperPanel.reduce(.tradeTriggered)
-        _ = lowerPanel.reduce(.tradeTriggered)
-        resetOffsetAfterAutoTracking(.upper)        // D8：autoTracking ⇒ offset==0
-        resetOffsetAfterAutoTracking(.lower)
+        for slot in allSlotIdsWithStates {
+            _ = reduce(.tradeTriggered, on: slot)
+            resetOffsetAfterAutoTracking(slot)        // D8：autoTracking ⇒ offset==0
+        }
         endDrawingSessionIfActive()                 // D45
         _ = tick.advance(steps: stepsForPeriod(period(of: panel)))
         drawdown.update(currentCapital: currentTotalCapital)
@@ -1131,9 +1261,10 @@ public final class TrainingEngine {
     /// 失败(模式不允许 / quoteBuy 校验失败)返 `.failure(.trade(...))`，**不** mutate、**不** advance（D9）。
     public func buy(panel: PanelId, shares: Int) -> Result<TradeOperation, AppError> {
         guard flow.canBuySell() else { return .failure(.trade(.disabled)) }
+        let tradePanel = effectiveTradePanel(panel)
         let price = currentPrice
         let entryTick = tick.globalTickIndex
-        let p = period(of: panel)
+        let p = period(of: tradePanel)
         let cashBefore = cashBalance
         switch TradeCalculator.quoteBuy(cash: cashBefore, shares: shares, price: price, fees: fees) {
         case .failure(let reason):
@@ -1150,7 +1281,7 @@ public final class TrainingEngine {
                 commission: quote.commission, stampDuty: 0,
                 totalCost: quote.totalCost, createdAt: candleDatetime(atTick: entryTick))
             tradeOperations.append(op)
-            advanceAndAccount(panel: panel)
+            advanceAndAccount(panel: tradePanel)
             return .success(op)
         }
     }
@@ -1160,9 +1291,10 @@ public final class TrainingEngine {
     /// 故下方直接 mutate（与 TradeBoxContent 同一可执行性判定，UI/engine 不再发散）。
     public func sell(panel: PanelId, shares: Int) -> Result<TradeOperation, AppError> {
         guard flow.canBuySell() else { return .failure(.trade(.disabled)) }
+        let tradePanel = effectiveTradePanel(panel)
         let price = currentPrice
         let entryTick = tick.globalTickIndex
-        let p = period(of: panel)
+        let p = period(of: tradePanel)
         let holdingBefore = position.shares
         switch TradeCalculator.quoteSell(cash: cashBalance, holding: holdingBefore, shares: shares, price: price, fees: fees) {
         case .failure(let reason):
@@ -1179,7 +1311,7 @@ public final class TrainingEngine {
                 commission: quote.commission, stampDuty: quote.stampDuty,
                 totalCost: quote.proceeds, createdAt: candleDatetime(atTick: entryTick))
             tradeOperations.append(op)
-            advanceAndAccount(panel: panel)
+            advanceAndAccount(panel: tradePanel)
             return .success(op)
         }
     }
@@ -1267,6 +1399,9 @@ public final class TrainingEngine {
     public func onSceneActivated() {
         animators.upper.resetOnSceneActive()
         animators.lower.resetOnSceneActive()
+        for anim in extraAnimators.values {
+            anim.resetOnSceneActive()
+        }
     }
 
     /// 现价查找（静态，供 init seeding 与实例 `currentPrice` 复用）：`.m3` 驱动序列中首个
@@ -1317,26 +1452,107 @@ public final class TrainingEngine {
 
 extension TrainingEngine {
 
-    // MARK: 私有 helper（面板/动画/bounds 取址 + 经 reducer 的 offset 派发）
+    // MARK: 私有/内部 helper（面板/动画/bounds 取址 + 经 reducer 的 offset 派发）
 
-    private func panelState(_ panel: PanelId) -> PanelViewState {
-        panel == .upper ? upperPanel : lowerPanel
+    func panelState(_ panel: PanelId) -> PanelViewState {
+        panelState(for: panel)
     }
 
-    private func renderBounds(_ panel: PanelId) -> CGRect {
-        panel == .upper ? lastRenderedBounds.upper : lastRenderedBounds.lower
+    func setPanelPeriod(_ period: Period, panel: PanelId) {
+        switch panel {
+        case .upper:
+            upperPanel.period = period
+        case .lower:
+            lowerPanel.period = period
+        default:
+            var s = panelState(for: panel)
+            s.period = period
+            extraPanelStates[panel] = s
+        }
+    }
+
+    func setPaneModeValue(_ mode: PaneDisplayMode) {
+        paneMode = mode
+    }
+
+    func setActivePanelValue(_ panel: PanelId) {
+        activePanel = panel
+    }
+
+    func setMultiGridWindowStartIndexValue(_ index: Int) {
+        multiGridWindowStartIndex = index
+    }
+
+    func bumpPeriodStateRevision() {
+        periodStateRevision &+= 1
+    }
+
+    func restoreDrawingSessionAfterPeriodChangeInternal() {
+        restoreDrawingSessionAfterPeriodChange()
+    }
+
+    func renderBounds(_ panel: PanelId) -> CGRect {
+        switch panel {
+        case .upper: return lastRenderedBounds.upper
+        case .lower: return lastRenderedBounds.lower
+        default: return extraRenderedBounds[panel] ?? .zero
+        }
+    }
+
+    func clearRenderBounds(for panel: PanelId) {
+        switch panel {
+        case .upper: lastRenderedBounds.upper = .zero
+        case .lower: lastRenderedBounds.lower = .zero
+        default: extraRenderedBounds.removeValue(forKey: panel)
+        }
+    }
+
+    func isAnimatorDecelerating(for panel: PanelId) -> Bool {
+        switch panel {
+        case .upper: return animators.upper.isDecelerating
+        case .lower: return animators.lower.isDecelerating
+        default: return extraAnimators[panel]?.isDecelerating == true
+        }
     }
 
     private func animator(for panel: PanelId) -> DecelerationAnimator {
-        panel == .upper ? animators.upper : animators.lower
+        switch panel {
+        case .upper: return animators.upper
+        case .lower: return animators.lower
+        default:
+            if let existing = extraAnimators[panel] {
+                return existing
+            }
+            let created = DecelerationAnimator(makeDriver: decelerationDriverFactory)
+            created.onUpdate = { [weak self] delta in
+                self?.floorOrFullClampedOffsetDelta(delta, panel: panel)
+            }
+            created.onBoundaryCrossed = { [weak self] isMaxEdge in
+                self?.onHorizontalBoundaryBounce?(panel, isMaxEdge ? .max : .min)
+            }
+            extraAnimators[panel] = created
+            return created
+        }
+    }
+
+    private var allInstantiatedAnimatorPanels: [PanelId] {
+        var result: [PanelId] = [.upper, .lower]
+        let extras = extraAnimators.keys.sorted { $0.slotIndex < $1.slotIndex }
+        result.append(contentsOf: extras)
+        return result
     }
 
     /// 把 ChartAction 派给对应面板的 reducer（统一面板 mutate 入口）。
     @discardableResult
-    private func reduce(_ action: ChartAction, on panel: PanelId) -> ChartReduceEffect {
+    func reduce(_ action: ChartAction, on panel: PanelId) -> ChartReduceEffect {
         switch panel {
         case .upper: return upperPanel.reduce(action)
         case .lower: return lowerPanel.reduce(action)
+        default:
+            var s = panelState(for: panel)
+            let effect = s.reduce(action)
+            extraPanelStates[panel] = s
+            return effect
         }
     }
 
@@ -1346,31 +1562,37 @@ extension TrainingEngine {
         _ = reduce(.offsetApplied(deltaPixels: delta), on: panel)
     }
 
-    // MARK: RFC #4 — 两图 pan 时间对齐联动（D5/D6/D8）
+    // MARK: RFC #4 — 多图 pan 时间对齐联动（D5/D6/D8）
 
-    /// 另一面板。
-    private func follower(of panel: PanelId) -> PanelId { panel == .upper ? .lower : .upper }
+    /// 可见从面板集合（单屏为空，双屏为另一面板，多宫格为其余可见格）。
+    private func followers(of panel: PanelId) -> [PanelId] {
+        paneMode.visiblePanels.filter { $0 != panel }
+    }
 
-    /// leader 帧后：把 follower 右缘对齐到 leader 右缘的同一 global tick（单向，经现有 .offsetApplied）。
-    /// 只由三个具名 gesture 函数（beginPan/applyPanOffset/floorOrFull）调；不挂通用 applyOffsetDelta（防与
-    /// lockstep reset 双驱，D5/R7）。drawing 态 follower 照常被驱动（D10，1a-iv 改写）。无 bounds/空 candle → no-op。
+    /// leader 帧后：把所有可见 follower 右缘对齐到 leader 右缘的同一 global tick（单向，经现有 .offsetApplied）。
+    /// 只由具名 gesture 函数调用；无 bounds/空 candle 的单格自动跳过。
     private func propagateLinkage(fromLeader leader: PanelId) {
-        let f = follower(of: leader)
-        let lBounds = renderBounds(leader), fBounds = renderBounds(f)
+        let fPanels = followers(of: leader)
+        guard !fPanels.isEmpty else { return }
+        let lBounds = renderBounds(leader)
         let lCandles = allCandles[period(of: leader)] ?? []
-        let fCandles = allCandles[period(of: f)] ?? []
         let atomic = TrainingSetPeriodSemantics.resolveAtomicCandles(in: allCandles)?.candles ?? []
-        guard lBounds.width > 0, fBounds.width > 0, !lCandles.isEmpty, !fCandles.isEmpty else { return }
+        guard lBounds.width > 0, !lCandles.isEmpty else { return }
         guard let targetCoverageEnd = PanLinkage.rightEdgeCoverageEnd(
             offset: panelState(leader).offset, candles: lCandles, atomic: atomic,
             rawVisible: panelState(leader).visibleCount, bounds: lBounds, tick: tick.globalTickIndex
         ) else { return }
-        let fTarget = PanLinkage.followerOffset(
-            targetCoverageEnd: targetCoverageEnd, candles: fCandles, atomic: atomic,
-            rawVisible: panelState(f).visibleCount, bounds: fBounds, tick: tick.globalTickIndex
-        )
-        let fCur = panelState(f).offset
-        if fTarget != fCur { applyOffsetDelta(fTarget - fCur, panel: f) }   // D6（drawing 态照常驱动，D10 1a-iv 改写）
+        for f in fPanels {
+            let fBounds = renderBounds(f)
+            let fCandles = allCandles[period(of: f)] ?? []
+            guard fBounds.width > 0, !fCandles.isEmpty else { continue }
+            let fTarget = PanLinkage.followerOffset(
+                targetCoverageEnd: targetCoverageEnd, candles: fCandles, atomic: atomic,
+                rawVisible: panelState(f).visibleCount, bounds: fBounds, tick: tick.globalTickIndex
+            )
+            let fCur = panelState(f).offset
+            if fTarget != fCur { applyOffsetDelta(fTarget - fCur, panel: f) }
+        }
     }
 
     /// WP-A4：联动屏目标 K 线越出可视安全区时，通过 `.panStarted` + `applyOffsetDelta`
@@ -1401,22 +1623,46 @@ extension TrainingEngine {
     // MARK: R1b-wire offset clamp（D9：drag full / decel·bounce floor-or-full / reducer 无界 D2）
 
     private func activeBoundsFor(_ panel: PanelId) -> ActiveDecel? {
-        panel == .upper ? activeBounds.upper : activeBounds.lower
+        switch panel {
+        case .upper: return activeBounds.upper
+        case .lower: return activeBounds.lower
+        default: return extraActiveBounds[panel]
+        }
     }
-    private func setActiveBounds(_ v: ActiveDecel?, panel: PanelId) {
-        if panel == .upper { activeBounds.upper = v } else { activeBounds.lower = v }
+    func setActiveBounds(_ v: ActiveDecel?, panel: PanelId) {
+        switch panel {
+        case .upper: activeBounds.upper = v
+        case .lower: activeBounds.lower = v
+        default: extraActiveBounds[panel] = v
+        }
     }
     private func dragRawFor(_ panel: PanelId) -> CGFloat? {
-        panel == .upper ? dragRaw.upper : dragRaw.lower
+        switch panel {
+        case .upper: return dragRaw.upper
+        case .lower: return dragRaw.lower
+        default: return extraDragRaw[panel]
+        }
     }
-    private func setDragRaw(_ v: CGFloat?, panel: PanelId) {
-        if panel == .upper { dragRaw.upper = v } else { dragRaw.lower = v }
+    func setDragRaw(_ v: CGFloat?, panel: PanelId) {
+        switch panel {
+        case .upper: dragRaw.upper = v
+        case .lower: dragRaw.lower = v
+        default: extraDragRaw[panel] = v
+        }
     }
     private func overscrollEdgeFor(_ panel: PanelId) -> HorizontalBoundaryEdge? {
-        panel == .upper ? activeHorizontalOverscrollEdge.upper : activeHorizontalOverscrollEdge.lower
+        switch panel {
+        case .upper: return activeHorizontalOverscrollEdge.upper
+        case .lower: return activeHorizontalOverscrollEdge.lower
+        default: return extraHorizontalOverscrollEdge[panel]
+        }
     }
-    private func setOverscrollEdge(_ edge: HorizontalBoundaryEdge?, panel: PanelId) {
-        if panel == .upper { activeHorizontalOverscrollEdge.upper = edge } else { activeHorizontalOverscrollEdge.lower = edge }
+    func setOverscrollEdge(_ edge: HorizontalBoundaryEdge?, panel: PanelId) {
+        switch panel {
+        case .upper: activeHorizontalOverscrollEdge.upper = edge
+        case .lower: activeHorizontalOverscrollEdge.lower = edge
+        default: extraHorizontalOverscrollEdge[panel] = edge
+        }
     }
 
     /// 减速/bounce 每帧 delta（onUpdate）：按 bounceEdges 对称放行 `.min` / `.max` 越界，否则全区间硬钳。
@@ -1437,10 +1683,9 @@ extension TrainingEngine {
     /// 把 overscroll 归界内。`isDecelerating`-guard：动画已 settle/cancel（activeBounds 残留旧几何）时不 clamp，防 stale 误钳。
     @discardableResult
     private func interruptDeceleration(panel: PanelId) -> Bool {
-        let a = animator(for: panel)
-        let wasRunning = a.isDecelerating
-        a.stop()
-        guard wasRunning, let act = activeBoundsFor(panel) else { return false }
+        guard isAnimatorDecelerating(for: panel) else { return false }
+        animator(for: panel).stop()
+        guard let act = activeBoundsFor(panel) else { return false }
         let cur = panelState(panel).offset
         let clamped = min(max(cur, act.bounds.minOffset), act.bounds.maxOffset)
         guard clamped != cur else { return false }
@@ -1448,56 +1693,49 @@ extension TrainingEngine {
         return true
     }
 
-    /// 停两面板减速（D7：硬切 autoTracking / 画线激活前调）。
-    private func stopAllDeceleration() {
+    /// 停所有已实例化面板减速（D7：硬切 autoTracking / 画线激活前调）。
+    func stopAllDeceleration() {
         animators.upper.stop()
         animators.lower.stop()
+        for anim in extraAnimators.values {
+            anim.stop()
+        }
     }
 
-    /// 新交互起手时把**两个面板**的减速一并定住（停 + 归一中途 overscroll）。
-    /// **为什么必须是两个而不是「自己那一个」（codex plan-R3-medium，实测确认）**：
-    ///   · 减速每帧 `floorOrFullClampedOffsetDelta` 末尾会 `propagateLinkage` —— 正在减速的面板每帧都在改**另一个**面板的 offset；
-    ///   · 两个 animator 可以同时在跑（`endPan` 只给被拖的面板 start，但用户可以先甩上、再甩下）。
-    /// 于是「甩上面板 → 立刻捏合/拖动/点按下面板」时，只停下面板等于没停：上面板的 animator 继续经联动改它。
-    /// 对**没在跑**的面板，`interruptDeceleration` 是纯 no-op（`wasRunning == false` → 不 clamp、不 reduce），
-    /// 所以「多停一个」不引入任何额外状态改动。
-    /// **停完必须补一次联动（codex plan-R6-medium）**：`interruptDeceleration` 在 bounce/overscroll 中途停时会
-    /// 把 leader 的 offset 夹回界内，但它**不 propagate** —— 于是 follower 还停在夹回**之前**那个右缘对应的 tick 上，
-    /// 两面板时间轴错位（正常减速帧每帧都会 propagate，唯独这个「最后一次修正」不会）。
-    /// **leader 必须显式指定（codex plan-R8-high）**：两个 animator 可以同时在跑、于是可能两个面板都夹过。
-    /// 若「谁夹过就从谁 propagate」，遍历顺序就成了隐式 leader（lower 后处理 → lower 赢），会在用户
-    /// 明明在**上**面板起手时把上面板的 offset 改掉 —— 图当场跳一下，或者锚落错 candle。
-    /// 正确顺序：**先把两个都停+夹完，再从「本次交互的发起面板」propagate 一次**。
-    /// `initiatedBy` = 谁被拖 / 被捏 / 被点。都没夹过则不 propagate（整个函数 no-op）。
+    /// 停指定已实例化面板的减速（不会惰性创建尚未交互的格子动画器）。
+    func stopDecelerationIfInstantiated(for panel: PanelId) {
+        switch panel {
+        case .upper: animators.upper.stop()
+        case .lower: animators.lower.stop()
+        default: extraAnimators[panel]?.stop()
+        }
+    }
+
     @discardableResult
     func settleDeceleration(initiatedBy panel: PanelId) -> Bool {
-        let upperClamped = interruptDeceleration(panel: .upper)
-        let lowerClamped = interruptDeceleration(panel: .lower)
-        let clamped = upperClamped || lowerClamped
+        var clamped = false
+        for slot in allInstantiatedAnimatorPanels {
+            if interruptDeceleration(panel: slot) {
+                clamped = true
+            }
+        }
         if clamped { propagateLinkage(fromLeader: panel) }
         return clamped
     }
 
-    /// D8：硬切 autoTracking 后经 reducer 把 offset 归零（spec L1153「offset 只经 reducer」）。
-    /// 必须在 reduce(.tradeTriggered/.periodComboSwitched) **之后**调——此时 mode 已 autoTracking，
-    /// offsetApplied 不被 drawing 吞、被 autoTracking 分支累加。autoTracking + makeViewport mode-agnostic
-    /// 下，offset!=0 会令视口偏移，故须归零以「锁定最新」（D8）。
-    private func resetOffsetAfterAutoTracking(_ panel: PanelId) {
+    func resetOffsetAfterAutoTracking(_ panel: PanelId) {
         let off = panelState(panel).offset
         if off != 0 { _ = reduce(.offsetApplied(deltaPixels: -off), on: panel) }
     }
 
-    // MARK: 单指 pan 手势派发（C7 arbiter onPan 回调下游）
-
-    /// onPan `.began`：autoTracking → freeScrolling（spec 状态转换表 L231）。
-    /// 新一次抓取必须**先停**本面板进行中的减速（标准惯性滚动语义：手指落下即截住惯性）——否则 re-grab 期间
-    /// 残余减速 onUpdate 与手指 `applyPanOffset` 同时喂 `offsetApplied` 致跳动（final-review F1，与 D7 硬切同精神）。
     public func beginPan(panel: PanelId) {
         settleDeceleration(initiatedBy: panel)                // R1b-wire D10：停 + 归一中途 overscroll（H3），再 seed/.panStarted
         setOverscrollEdge(nil, panel: panel)
         setDragRaw(panelState(panel).offset, panel: panel)   // R1b-drag D1：raw 基线=归一后 offset∈[0,maxOffset]（E1）
         _ = reduce(.panStarted, on: panel)
-        _ = reduce(.panStarted, on: follower(of: panel))     // RFC #4 D7：follower 转 freeScrolling（drawing 态 .none 自然不动）
+        for f in followers(of: panel) {
+            _ = reduce(.panStarted, on: f)                   // RFC #4 D7：follower 转 freeScrolling（drawing 态 .none 自然不动）
+        }
         propagateLinkage(fromLeader: panel)                  // RFC #4：起手对齐一次（含 interrupt-clamp 后新右缘，H1）
     }
 
@@ -1695,13 +1933,18 @@ extension TrainingEngine {
     }
 
     private func pinchBaseFor(_ panel: PanelId) -> (base: Int, scaleAtBegan: CGFloat)? {
-        panel == .upper ? pinchBase.upper : pinchBase.lower
+        switch panel {
+        case .upper: return pinchBase.upper
+        case .lower: return pinchBase.lower
+        default: return extraPinchBase[panel]
+        }
     }
 
-    private func setPinchBase(_ v: (base: Int, scaleAtBegan: CGFloat)?, panel: PanelId) {
+    func setPinchBase(_ v: (base: Int, scaleAtBegan: CGFloat)?, panel: PanelId) {
         switch panel {
         case .upper: pinchBase.upper = v
         case .lower: pinchBase.lower = v
+        default: extraPinchBase[panel] = v
         }
     }
 
@@ -1729,7 +1972,7 @@ extension TrainingEngine {
     /// 切周期后按新周期已揭示根数动态收紧或恢复 `visibleCount`：
     /// - 新周期根数较少时钳紧到 `effectiveMaxVisibleCount(revealedCount:)`，消除大面积左侧空白；
     /// - 切回根数充足的周期时按 `preferredVisibleCount` 恢复用户的期望视野密度。
-    private func reconcileVisibleCountForCurrentPeriod(_ panel: PanelId) {
+    func reconcileVisibleCountForCurrentPeriod(_ panel: PanelId) {
         let ps = panelState(panel)
         guard let revealed = revealedCandleCount(for: ps.period) else { return }
         let maxAllowed = PinchZoomModel.effectiveMaxVisibleCount(revealedCount: revealed)
@@ -1747,22 +1990,24 @@ extension TrainingEngine {
         switch panel {
         case .upper: lastRenderedBounds.upper = bounds
         case .lower: lastRenderedBounds.lower = bounds
+        default: extraRenderedBounds[panel] = bounds
         }
         // R1b-wire（codex branch-diff M1 + R2-M1）：bounds 变（resize/旋转）→ 按**新**几何归一 stale offset。
         // 冻结 activeBounds（中途 bounce）**或** settled/drag-ended 的 offset 在新几何下可能 >新 maxOffset，
         // B4 会渲成持久 overscroll 间隙直到下次手势。归一**不 gate on isDecelerating**（R2-M1：offset 可在无 animator 时 stale）；
         // 若有 active run 额外 stop+清 activeBounds。bounds 未变（常态每帧）→ no-op，不扰正常 bounce。承袭父 §B5「几何变更 → stop+归一 edge」。
         guard previous != bounds else { return }
-        if animator(for: panel).isDecelerating {
+        if isAnimatorDecelerating(for: panel) {
             animator(for: panel).stop()
             setActiveBounds(nil, panel: panel)
         }
         normalizeOffsetForCurrentBounds(panel: panel)
         // R1b-drag E5：resize 中途 active drag → 重同步 dragRaw 到归一后 offset（防下一帧 delta 基于 stale raw 跳变）。
         if dragRawFor(panel) != nil { setDragRaw(panelState(panel).offset, panel: panel) }
-        // D1: When toggling .single -> .dual during drawing mode, auto-arm newly mounted hidden panel once its bounds become non-zero.
+        // D1: When toggling into multi-panel mode or resizing during drawing mode, auto-arm newly mounted visible panel once its bounds become non-zero.
         if drawingSession.drawingModeActive,
-           paneMode == .dual,
+           paneMode.isMultiPanel,
+           paneMode.visiblePanels.contains(panel),
            bounds.width > 0, bounds.height > 0,
            !isDrawingActive(on: panel),
            let tool = drawingSession.activeDrawingTool {
@@ -1771,15 +2016,7 @@ extension TrainingEngine {
     }
 
     /// 按**当前** bounds 把 offset 夹回合法区间（resize/旋转后的 stale offset 归一）。
-    /// 抽出来是因为它有**两个**触发点：① `recordRenderBounds`（bounds 真的变了）；
-    /// ② 画线会话结束（`endDrawingSessionIfActive` / `cancelDrawingAllPanels`）。
-    ///
-    /// **②的历史与现状（codex whole-branch R4-medium → 1a-iv）**：1a-iv 之前 reducer 在 `.drawing` 态**吞掉**
-    /// `.offsetApplied`，画线期间的 resize/旋转归一被静默吞掉 → offset 停在越界值直到退出画线才补跑。
-    /// 1a-iv 视口解冻后 `.drawing` 已接受 `.offsetApplied`，`recordRenderBounds` 那一路当场就归一了，
-    /// 会话结束时的这次补跑退化为**幂等的防御**（clamped == cur → 不 reduce、不 bump）。保留它：
-    /// 它同时兜住「会话结束时 bounds 恰好已变但尚未 record」的窗口，成本为零。
-    private func normalizeOffsetForCurrentBounds(panel: PanelId) {
+    func normalizeOffsetForCurrentBounds(panel: PanelId) {
         let fresh = RenderStateBuilder.offsetBounds(engine: self, panel: panel, bounds: renderBounds(panel))
         let cur = panelState(panel).offset
         let clamped = min(max(cur, fresh.minOffset), fresh.maxOffset)
@@ -2420,7 +2657,7 @@ extension TrainingEngine {
 
     /// 面板级取消的**原始实现**（不看会话，直接退 reducer 的 .drawing）。
     /// 仅供会话收口路径使用：调用者必须自己保证会话真相已经处理好。
-    private func cancelDrawingUnchecked(panel: PanelId) {
+    func cancelDrawingUnchecked(panel: PanelId) {
         guard case .drawing(let snap) = panelState(panel).interactionMode else { return }
         _ = reduce(.drawingCancelled(baseRevision: snap.frozen.baseRevision), on: panel)
     }
@@ -2434,26 +2671,20 @@ extension TrainingEngine {
         return false
     }
 
-    /// 取消画线：**整场收干净**（全局会话 + 两个面板），任何情况下都不会静默 no-op。
-    /// 画线会话是全局的，故「取消所有面板的画线」在语义上就等于「结束这场画线会话」。
+    /// 取消画线：**整场收干净**（全局会话 + 全部槽位），任何情况下都不会静默 no-op。
     public func cancelDrawingAllPanels() {
-        // whole-branch codex R1-high：Task 1 起 `.drawing` 的 `panEnded` 会真起惯性（改造前 `.drawing`
-        // 吞 panEnded、这条路不存在）。必须在 deactivate 之前先停两面板 animator，否则退出画线后
-        // 残留减速帧继续 `.offsetApplied`——面板已是 autoTracking，照单全收，经 propagateLinkage 连带
-        // 另一面板一起漂。清 activeBounds 是为了不留 stale ActiveDecel（mirror recordRenderBounds 先例）。
         stopAllDeceleration()
-        setActiveBounds(nil, panel: .upper)
-        setActiveBounds(nil, panel: .lower)
+        let slots = allSlotIdsWithStates
+        for slot in slots {
+            setActiveBounds(nil, panel: slot)
+        }
         let wasActive = drawingSession.drawingModeActive
         drawingSession.deactivate()                 // 幂等：先落会话真相
-        // D74 / D103：清栈绑「drawingModeActive 真的翻转」，不是「进了这个函数」。
-        // 本函数是**第三条真实拆除路径**（public，既有测试用它退出画线模式）——
-        // 只在 begin/end 清栈会让它退出后残留一个陈旧栈（spec §2.1 codex R4-F2）。
         if wasActive != drawingSession.drawingModeActive { clearDrawingUndoStack() }
-        cancelDrawingUnchecked(panel: .upper)       // 再收面板（走 unchecked，不会被 fail-closed 守卫挡住）
-        cancelDrawingUnchecked(panel: .lower)
-        normalizeOffsetForCurrentBounds(panel: .upper)   // R4-medium（1a-iv 后退化为幂等防御，见 normalizeOffsetForCurrentBounds 文档）：补跑一次归一。
-        normalizeOffsetForCurrentBounds(panel: .lower)
+        for slot in slots {
+            cancelDrawingUnchecked(panel: slot)
+            normalizeOffsetForCurrentBounds(panel: slot)
+        }
     }
 
     /// D42 浮动钮唯一入口：全局开/关画线会话（**不属于任何面板**，与 activePanel 无关）。
@@ -2506,20 +2737,18 @@ extension TrainingEngine {
     /// （1a-iii）→ 那时买卖钮不存在，本路径自然不可达；本期以「下单即隐式退出画线」收敛。
     public func endDrawingSessionIfActive() {
         guard drawingSession.drawingModeActive else { return }
-        // whole-branch codex R1-high：同 cancelDrawingAllPanels——Task 1 起 `.drawing` 的 `panEnded`
-        // 会真起惯性，退出会话前必须先停两面板 animator，否则残留减速帧在退出后继续经 propagateLinkage
-        // 漂移两个面板。清 activeBounds 防 stale ActiveDecel（mirror recordRenderBounds 先例）。
         stopAllDeceleration()
-        setActiveBounds(nil, panel: .upper)
-        setActiveBounds(nil, panel: .lower)
+        let slots = allSlotIdsWithStates
+        for slot in slots {
+            setActiveBounds(nil, panel: slot)
+        }
         let wasActive = drawingSession.drawingModeActive
         drawingSession.deactivate()
         if wasActive != drawingSession.drawingModeActive { clearDrawingUndoStack() }   // D103
-        cancelDrawingUnchecked(panel: .upper)
-        cancelDrawingUnchecked(panel: .lower)
-        // R4-medium（1a-iv 后退化为幂等防御，见 normalizeOffsetForCurrentBounds 文档）：补跑一次归一。
-        normalizeOffsetForCurrentBounds(panel: .upper)
-        normalizeOffsetForCurrentBounds(panel: .lower)
+        for slot in slots {
+            cancelDrawingUnchecked(panel: slot)
+            normalizeOffsetForCurrentBounds(panel: slot)
+        }
     }
 
     // MARK: 撤销栈（1b-ii 撤销 PR）—— D74 存引擎 / D75 入栈点 / D101 入栈条件

@@ -145,6 +145,9 @@ public struct ChartContainerView: UIViewRepresentable {
         private weak var registeredSwipeView: KLineView?
         private var offscreenPreviewView: KLineView?
         var topBarStyle: MainLegendTopBarStyle {
+            if let engine, engine.paneMode.isMultiGrid {
+                return .legendOnly
+            }
             guard onTogglePane != nil else { return .legacyTrailingPeriod }
             if let engine, engine.paneMode != .dual {
                 return .legendOnly
@@ -176,7 +179,7 @@ public struct ChartContainerView: UIViewRepresentable {
             view: KLineView,
             engine: TrainingEngine
         ) -> ViewportFreshnessKey {
-            let panelState = (panel == .upper) ? engine.upperPanel : engine.lowerPanel
+            let panelState = engine.panelState(for: panel)
             let candleCount = engine.allCandles[panelState.period]?.count ?? 0
             return ViewportFreshnessKey(
                 viewID: ObjectIdentifier(view),
@@ -401,7 +404,9 @@ public struct ChartContainerView: UIViewRepresentable {
         private func registerObservationDependencies(engine: TrainingEngine) {
             // ⚠️ P1b-1a-ii 回归修复：SwiftUI 用 withObservationTracking 包裹 updateUIView，
             // 必须在 bounds 守卫之前无条件读取所有依赖字段，防止首帧 bounds == 0 时漏订阅导致冻结。
-            _ = (panel == .upper) ? engine.upperPanel.revision : engine.lowerPanel.revision
+            _ = engine.upperPanel.revision
+            _ = engine.lowerPanel.revision
+            _ = engine.panelState(for: panel).revision
             _ = engine.tick.globalTickIndex
             _ = engine.chartIndicatorConfig
             _ = engine.indicatorCycleState
@@ -736,7 +741,12 @@ public struct ChartContainerView: UIViewRepresentable {
                 previewView.paneDisplayMode = engine.paneMode
                 previewView.isPanelActive = (engine.activePanel == self.panel)
                 let maxSubCharts = self.currentMaxVisibleSubCharts(for: view.bounds, view: view, engine: engine)
-                let targetPanelState = (self.panel == .upper) ? preview.upper : preview.lower
+                let targetPanelState: PanelViewState
+                switch self.panel {
+                case .upper: targetPanelState = preview.upper
+                case .lower: targetPanelState = preview.lower
+                default: targetPanelState = engine.panelState(for: self.panel)
+                }
                 previewView.renderState = RenderStateBuilder.make(
                     engine: engine,
                     panel: self.panel,
@@ -844,16 +854,7 @@ public struct ChartContainerView: UIViewRepresentable {
         }
 
         private func isPointShielded(_ point: CGPoint, in session: DrawingSession) -> Bool {
-            let panelIndex = (panel == .upper) ? 0 : 1
-            switch session.shield[panelIndex] ?? .unshielded {
-            case .unshielded: break
-            case .pending: return true
-            case .rect(let shield): if shield.contains(point) { return true }
-            }
-            if let inputShield = session.textInputShields[panelIndex], inputShield.contains(point) {
-                return true
-            }
-            return false
+            session.isPointShielded(point, on: panel)
         }
 
         private func notifyDrawingTouchIfUnshielded(_ point: CGPoint) {
@@ -887,15 +888,7 @@ public struct ChartContainerView: UIViewRepresentable {
             // 1a-iii 切片2 Task2（codex 计划-R14-F1/R17-F2）：三态互斥，无需再判布尔量。
             // `.pending` = 面板已挂载但几何未收敛 → 拒收一切（代价：刚展开面板的极短瞬间少响应一次点击；
             // 收益：**永远不会**因盾未就位而落出幽灵线并 autosave，不可逆）。`.rect` 是面板局部坐标，与 point 同一空间。
-            switch session.shield[panel == .upper ? 0 : 1] ?? .unshielded {
-            case .unshielded:      break
-            case .pending:         return
-            case .rect(let shield): if shield.contains(point) { return }
-            }
-            if let inputShield = session.textInputShields[panel == .upper ? 0 : 1],
-               inputShield.contains(point) {
-                return
-            }
+            if session.isPointShielded(point, on: panel) { return }
             if forwardLowerPanelTopTapIfNeeded(at: point, view: view, viewport: viewport) { return }
             if session.isTextEditingActive {
                 _ = DrawingEditRouter.commitOrCancelTextEdit(engine: engine)
@@ -927,7 +920,7 @@ public struct ChartContainerView: UIViewRepresentable {
                     rebuildRenderState(bounds: view.bounds)
                     return
                 }
-                let ps = (panel == .upper) ? engine.upperPanel : engine.lowerPanel
+                let ps = engine.panelState(for: panel)
                 guard let anchor = inputController.tapToAnchor(at: effectivePoint, panel: ps, mapper: mapper) else { return }
                 if tool == .text {
                     let style = session.textDefaultStyle
