@@ -562,7 +562,12 @@ def _check_position_invariants(shares: int, average_cost: float, total_invested:
         or not math.isfinite(total_invested)
         or average_cost <= 0.0
         or total_invested <= 0.0
-        or abs(total_invested - average_cost * shares) > _quote_tol(total_invested)
+    ):
+        raise SyncError(422, "validation_error", "holding position invariant violated")
+    expected_invested = average_cost * shares
+    if (
+        not math.isfinite(expected_invested)
+        or abs(expected_invested - total_invested) > 1e-9 * max(1.0, abs(total_invested))
     ):
         raise SyncError(422, "validation_error", "holding position invariant violated")
 
@@ -672,10 +677,9 @@ def verify_record_and_fold(
             cash = new_cash
             swift_invested = swift_next_invested
             swift_avg = swift_invested / shares
-            if not math.isfinite(swift_avg):
-                raise SyncError(422, "validation_error", "non-finite swift average cost on buy")
             swift_cash = swift_new_cash
             _check_position_invariants(shares, average_cost, total_invested)
+            _check_position_invariants(shares, swift_avg, swift_invested)
         else:
             if op.shares > shares or (op.shares != shares and op.shares % 100 != 0):
                 raise SyncError(422, "validation_error", "sell exceeds shares or violates lot size")
@@ -712,6 +716,7 @@ def verify_record_and_fold(
                 total_invested = average_cost * remaining
                 swift_invested = swift_avg * remaining
             _check_position_invariants(shares, average_cost, total_invested)
+            _check_position_invariants(shares, swift_avg, swift_invested)
 
     if shares != 0 or not math.isfinite(cash) or cash < 0.0 or not math.isfinite(swift_cash):
         raise SyncError(422, "validation_error", "record must close position cleanly with non-negative cash")
@@ -744,6 +749,9 @@ def _verify_swift_review_endpoint(
     record: RecordPayload,
 ) -> None:
     """Enforce TrainingSessionCoordinator+Review.swift endpoint invariants against Swift replay."""
+    swift_initial_cash_balance = swift_initial + float(record.profit)
+    if not math.isfinite(swift_initial_cash_balance) or swift_initial_cash_balance < 0.0:
+        raise SyncError(422, "validation_error", "Swift initialCashBalance must be finite and non-negative")
     swift_final_profit = swift_cash - swift_initial
     swift_final_return_rate = 0.0 if swift_initial == 0.0 else swift_final_profit / swift_initial
     if not math.isfinite(swift_final_profit) or not math.isfinite(swift_final_return_rate):

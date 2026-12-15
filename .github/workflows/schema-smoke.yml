@@ -481,6 +481,7 @@ jobs:
           psql -v ON_ERROR_STOP=1 -d kt_mig_0010_rehearsal -c "ALTER TABLE public.users DROP CONSTRAINT ck_tmp_not_valid;"
           psql -v ON_ERROR_STOP=1 -d kt_mig_0010_rehearsal -c "INSERT INTO public.users (user_id, display_name) VALUES ('usr_11111111111111111111111111111111', 'dup'), ('usr_22222222222222222222222222222222', 'dup');"
           psql -d kt_mig_0010_rehearsal -c "CREATE UNIQUE INDEX CONCURRENTLY idx_tmp_invalid ON public.users (display_name);" >/dev/null 2>&1 || true
+          test "$(psql -X -At -d kt_mig_0010_rehearsal -c "SELECT count(*) FROM pg_catalog.pg_index i JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND c.relname = 'idx_tmp_invalid' AND NOT i.indisvalid;")" = "1"
           ERR_10_IDX=$(mktemp)
           if psql -v ON_ERROR_STOP=1 -d kt_mig_0010_rehearsal -f backend/sql/migrations/0010_sync_settled_stream/forward.sql 2>"$ERR_10_IDX"; then
               rm -f "$ERR_10_IDX"; echo "FAIL: 0010 forward must abort on INVALID public.users index"; exit 1

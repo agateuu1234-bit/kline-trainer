@@ -1421,6 +1421,64 @@ def test_review_ledger_fully_invested_boundary_retry_order_and_numeric_overflow_
         )
     assert exc_swift_ret.value.status_code == 422
 
+    # Zero-trade record with unclamped totalCapital + profit < 0 passes loose tolerances yet fails TrainingEngine.make -> 422
+    with pytest.raises(SyncError) as exc_neg_init_cash:
+        verify_record_and_fold(
+            1e-7,
+            RecordPayload.model_validate(
+                dict(base_rec, totalCapital=1e-7, buyCount=0, sellCount=0, profit=-2e-7, returnRate=0.0)
+            ),
+            [],
+            max_ops_per_record=100,
+        )
+    assert exc_neg_init_cash.value.status_code == 422
+
+    # Subnormal persisted totalCost=5e-324 on 100-share buy underflows swift_avg to 0.0 -> PositionManager invariant 422
+    buy_underflow = TradeOpPushItem.model_validate(
+        {
+            "op_id": "55555555-5555-4555-8555-555555555555",
+            "op_index": 0,
+            "payloadVersion": 1,
+            "payload": dict(
+                t_buy_tpl,
+                direction="buy",
+                globalTick=1,
+                price=1e-10,
+                shares=100,
+                commission=0.0,
+                stampDuty=0.0,
+                totalCost=5e-324,
+                createdAt=1730000001000,
+            ),
+        }
+    )
+    sell_underflow = TradeOpPushItem.model_validate(
+        {
+            "op_id": "66666666-6666-4666-8666-666666666666",
+            "op_index": 1,
+            "payloadVersion": 1,
+            "payload": dict(
+                t_sell_tpl,
+                direction="sell",
+                globalTick=2,
+                price=1e-10,
+                shares=100,
+                commission=0.0,
+                stampDuty=0.0,
+                totalCost=1e-8,
+                createdAt=1730000002000,
+            ),
+        }
+    )
+    with pytest.raises(SyncError) as exc_underflow:
+        verify_record_and_fold(
+            100.0,
+            RecordPayload.model_validate(dict(base_rec, totalCapital=100.0, profit=0.0, returnRate=0.0)),
+            [buy_underflow, sell_underflow],
+            max_ops_per_record=100,
+        )
+    assert exc_underflow.value.status_code == 422
+
     # Numeric overflow (10**400 -> OverflowError in float()) -> 422 validation_error
     with pytest.raises(SyncError) as exc_ov:
         parse_push_request(
