@@ -131,16 +131,16 @@ Unresolved blockers: none
 ## L2 Pre-PR Review Ledger
 
 ```text
-Review: Pre-PR / 12f8c357..06eb9aa3 (Round 1 -> Round 3)
+Review: Pre-PR / 12f8c357..e570e7da (Round 1 -> Round 4)
 Tier: L2
-Reviewer requested: R1 attempt 1: omp_review / opencode-go / glm-5.3 / high; R1 fallback, R2 & R3: omp_review / kimi-code / k3.1-pro / high (read-only: read,grep,glob)
-Runtime observed: R1 kimi-code / k3.1-pro (exit=0, stopReason=stop, tools=['glob','grep','read'], commit afb6f772); R2 kimi-code / k3.1-pro (exit=0, stopReason=stop, tools=['glob','grep','read'], commit 349633b2); R3 kimi-code / k3.1-pro (exit=0, stopReason=stop, tools=['grep','read'], commit 06eb9aa3)
-Reason: Cross-module UIKit/SwiftUI crosshair state, 9-period time alignment, zero-future-leakage invariant, skin/sanitization parity, complexity refactoring, and branch-wide Pre-PR readiness
-Outcome: CHANGES_REQUIRED (R1) -> PASS (R2) -> PASS (R3)
-Rounds: 3 / 3 / 6
+Reviewer requested: R1 attempt 1: omp_review / opencode-go / glm-5.3 / high; R1 fallback, R2, R3 & R4: omp_review / kimi-code / k3.1-pro / high (read-only: read,grep,glob)
+Runtime observed: R1 kimi-code / k3.1-pro (exit=0, stopReason=stop, tools=['glob','grep','read'], commit afb6f772); R2 kimi-code / k3.1-pro (exit=0, stopReason=stop, tools=['glob','grep','read'], commit 349633b2); R3 kimi-code / k3.1-pro (exit=0, stopReason=stop, tools=['grep','read'], commit 06eb9aa3); R4 kimi-code / k3.1-pro (exit=0, stopReason=stop, stderr=0B, tools=['glob','grep','read'], commit e570e7da)
+Reason: Cross-module UIKit/SwiftUI crosshair state, 9-period time alignment, zero-future-leakage invariant, skin/sanitization parity, complexity refactoring, portrait↔landscape rotation & right-overhang sync fix, and branch-wide Pre-PR readiness
+Outcome: CHANGES_REQUIRED (R1) -> PASS (R2) -> PASS (R3) -> PASS (R4)
+Rounds: 4 / 4 / 6
 Failed invocations: 1 (R1 attempt 1: opencode-go / glm-5.3 HTTP 402 quota limit used up)
-Fallback / escalation: R1 fallback from opencode_go to kimi_code (kimi_k31_pro_high) per review-routing L2 candidate order; R2 & R3 reused kimi_k31_pro_high for corrective re-reviews
-Budget extensions: none
+Fallback / escalation: R1 fallback from opencode_go to kimi_code (kimi_k31_pro_high) per review-routing L2 candidate order; R2, R3 & R4 reused kimi_k31_pro_high for corrective/post-fix re-reviews
+Budget extensions: Round 4 authorized (4/4/6) — user reported intermittent missing small-pane synced crosshair on iPhone portrait -> landscape -> portrait rotation; fixed in e570e7da with +9 regression tests & full verification, followed by targeted Round 4 re-review by kimi_k31_pro_high
 Unresolved blockers: none
 ```
 
@@ -151,3 +151,6 @@ Unresolved blockers: none
   - Confirmed Round 1 Major closure, stale republish prevention, regression test effectiveness, and zero blocking findings across re-verified builds/tests/gates.
 - **Round 3 (`PASS` — `kimi-code / k3.1-pro / high` @ `06eb9aa3`):**
   - Verified behavior-preserving complexity/duplication refactoring (`RenderStateBuilder+DrawingAssembly.swift`, `ChartContainerView+CrosshairSync.swift`, `CrosshairAutoScrollPlanner.swift`, `CrosshairLayout.swift`, and the 3 test files): preserved `@MainActor` isolation, access control, `<= currentIdx` zero-future-leakage invariant, unconditional `paneMode` teardown, and full test/gate/Simulator passes (`blocking=0`, 0 new complexity/duplication advisories).
+- **Round 4 (`PASS` — `kimi-code / k3.1-pro / high` @ `e570e7da`):**
+  - Verified rotation & right-overhang synced-crosshair bugfix (`CrosshairAutoScrollPlanner.isPixelVisible`, `CrosshairLayout.clampedInteractivePoint`, `CrosshairSyncBridge.publish(_:force:)`, `ChartContainerView` + `ChartContainerView+CrosshairSync` bounds-change sticky clamping / async synced-target re-reveal / late-registration active state replay, and `TrainingView` `clearAllCrosshairs()` on single-pane period switches) plus all 9 new regression tests (`WP-A4-host-1`..`5` and `WP-A4-12`..`15`), Catalyst 2988/365 (`260` UIKit), host `2729/332`, `quality-check` `blocking=0`, and iPhone/iPad Simulator builds.
+  - Non-blocking **Minor** recorded: `WP-A4-12` (`CrosshairSyncIntegrationTests.swift:369-426`) falls back cleanly in windowless Catalyst when `KLineView` subviews aren't materialized, and chart-bearing rotation branches only assert non-nil state; non-blocking because `WP-A4-14` independently tests resize reveal, primary clamping, `CrosshairLayout.resolveSynced`, and manual-pan stability, while physical-device rotation remains in the PR manual checklist.
