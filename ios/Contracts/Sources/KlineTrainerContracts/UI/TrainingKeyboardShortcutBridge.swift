@@ -4,12 +4,22 @@
 import SwiftUI
 import UIKit
 
+@MainActor
+private func makeEmptyShortcutInputView() -> UIView {
+    let view = UIView(frame: .zero)
+    view.isUserInteractionEnabled = false
+    view.backgroundColor = .clear
+    return view
+}
+
 /// 训练页外接键盘响应宿主视图：非交互透明承载层，仅在不处于输入/弹窗抑制态时允许成为 First Responder。
 @MainActor
 final class ResponderHostView: UIView {
     var isSuppressed: Bool = false
+    private let emptyInputView = makeEmptyShortcutInputView()
 
     override var canBecomeFirstResponder: Bool { !isSuppressed }
+    override var inputView: UIView? { emptyInputView }
 }
 
 /// 将 `UIKeyCommand` 转发给 `TrainingKeyboardShortcutPolicy` 的 UIKit 宿主控制器。
@@ -20,6 +30,7 @@ final class TrainingKeyboardShortcutHostController: UIViewController {
     var isSuppressed: Bool
 
     private lazy var cachedKeyCommands: [UIKeyCommand] = buildKeyCommands()
+    private let emptyInputView = makeEmptyShortcutInputView()
 
     init(
         context: TrainingKeyboardShortcutContext,
@@ -29,6 +40,8 @@ final class TrainingKeyboardShortcutHostController: UIViewController {
         self.onAction = onAction
         self.isSuppressed = context.hasBlockingModalOrAlert || context.isTextInputActive
         super.init(nibName: nil, bundle: nil)
+        inputAssistantItem.leadingBarButtonGroups = []
+        inputAssistantItem.trailingBarButtonGroups = []
     }
 
     @available(*, unavailable)
@@ -42,10 +55,13 @@ final class TrainingKeyboardShortcutHostController: UIViewController {
         hostView.isOpaque = false
         hostView.isUserInteractionEnabled = false
         hostView.isSuppressed = isSuppressed
+        hostView.inputAssistantItem.leadingBarButtonGroups = []
+        hostView.inputAssistantItem.trailingBarButtonGroups = []
         self.view = hostView
     }
 
     override var canBecomeFirstResponder: Bool { !isSuppressed }
+    override var inputView: UIView? { emptyInputView }
 
     override var keyCommands: [UIKeyCommand]? {
         isSuppressed ? nil : cachedKeyCommands

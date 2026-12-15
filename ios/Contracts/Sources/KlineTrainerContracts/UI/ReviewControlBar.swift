@@ -282,6 +282,7 @@ public struct ReviewControlBar: View {
                     .background(panelAccent.opacity(0.12), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(panelAccent.opacity(0.45), lineWidth: 1))
                 }
+                .buttonStyle(.plain)
                 .accessibilityLabel("步进周期 \(activePeriodLabel)")
             }
         }

@@ -775,6 +775,15 @@ public struct TrainingView: View {
                 .ignoresSafeArea(.container, edges: .horizontal)
                 .allowsHitTesting(false)
 
+            Color.clear
+                .onGeometryChange(for: CGSize.self) { proxy in
+                    proxy.size
+                } action: { newSize in
+                    viewportSize = newSize
+                }
+                .ignoresSafeArea(.keyboard, edges: .bottom)
+                .allowsHitTesting(false)
+
             VStack(spacing: 0) {
                 topBar
                 chartPanels
@@ -793,11 +802,6 @@ public struct TrainingView: View {
                 onAction: handleKeyboardShortcutAction
             )
         )
-        .onGeometryChange(for: CGSize.self) { proxy in
-            proxy.size
-        } action: { newSize in
-            viewportSize = newSize
-        }
         .sheet(isPresented: $showsIndicatorSheet) {
             TrainingIndicatorQuickSheet(settings: lifecycle.coordinator.settings, engine: engine)
         }
