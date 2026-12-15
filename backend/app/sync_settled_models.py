@@ -37,10 +37,18 @@ VALID_ENTITY_TYPES = ("epoch", "record", "trade_operation")
 class SyncError(Exception):
     """Domain error with explicit HTTP status code and machine-readable code."""
 
-    def __init__(self, status_code: int, code: str, message: str = "") -> None:
+    def __init__(
+        self,
+        status_code: int,
+        code: str,
+        message: str = "",
+        *,
+        extra: Optional[dict[str, Any]] = None,
+    ) -> None:
         self.status_code = status_code
         self.code = code
         self.message = message or code
+        self.extra = extra
         super().__init__(self.message)
 
 

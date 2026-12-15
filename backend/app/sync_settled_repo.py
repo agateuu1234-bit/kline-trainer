@@ -69,6 +69,9 @@ class SyncUserCounters:
     sync_live_trade_ops: int = 0
     sync_deleted_trade_ops: int = 0
     settled_seq_watermark: int = 0
+    sync_live_review_archives: int = 0
+    sync_total_review_archives: int = 0
+    state_seq_watermark: int = 0
 
 
 def _check_quotas(
@@ -82,6 +85,8 @@ def _check_quotas(
     delta_deleted_records: int = 0,
     delta_live_trade_ops: int = 0,
     delta_deleted_trade_ops: int = 0,
+    delta_live_review_archives: int = 0,
+    delta_total_review_archives: int = 0,
 ) -> SyncUserCounters:
     projected = SyncUserCounters(
         sync_payload_bytes=counters.sync_payload_bytes + delta_bytes,
@@ -92,6 +97,9 @@ def _check_quotas(
         sync_live_trade_ops=counters.sync_live_trade_ops + delta_live_trade_ops,
         sync_deleted_trade_ops=counters.sync_deleted_trade_ops + delta_deleted_trade_ops,
         settled_seq_watermark=counters.settled_seq_watermark,
+        sync_live_review_archives=counters.sync_live_review_archives + delta_live_review_archives,
+        sync_total_review_archives=counters.sync_total_review_archives + delta_total_review_archives,
+        state_seq_watermark=counters.state_seq_watermark,
     )
     if (
         projected.sync_payload_bytes < 0
@@ -101,6 +109,10 @@ def _check_quotas(
         or projected.sync_deleted_records < 0
         or projected.sync_live_trade_ops < 0
         or projected.sync_deleted_trade_ops < 0
+        or projected.settled_seq_watermark < 0
+        or projected.sync_live_review_archives < 0
+        or projected.sync_total_review_archives < projected.sync_live_review_archives
+        or projected.state_seq_watermark < 0
     ):
         raise SyncError(500, "internal_error", "negative sync counter projection")
 
@@ -122,6 +134,16 @@ def _check_quotas(
         delta_live_trade_ops > 0 or delta_deleted_trade_ops > 0
     ) and (projected.sync_live_trade_ops + projected.sync_deleted_trade_ops) > 10 * settings.sync_max_live_trade_ops:
         raise SyncError(409, "sync_quota_exceeded", "sync physical trade op quota exceeded")
+    if (
+        delta_live_review_archives > 0
+        and projected.sync_live_review_archives > settings.sync_max_live_review_archives
+    ):
+        raise SyncError(409, "sync_quota_exceeded", "sync live review archive quota exceeded")
+    if (
+        delta_total_review_archives > 0
+        and projected.sync_total_review_archives > settings.sync_max_total_review_archives
+    ):
+        raise SyncError(409, "sync_quota_exceeded", "sync physical review archive quota exceeded")
     return projected
 
 
@@ -437,12 +459,48 @@ class _MemDeletedIdentityRow:
 
 
 @dataclass
+class _MemSettingsRow:
+    version: int
+    state_seq: int
+    payload: dict[str, Any]
+    payload_bytes: int
+    updated_at: datetime
+
+
+@dataclass
+class _MemReviewArchiveRow:
+    archive_id: str
+    version: int
+    state_seq: int
+    payload: Optional[dict[str, Any]]
+    payload_bytes: int
+    created_at: datetime
+    updated_at: datetime
+    deleted_at: Optional[datetime]
+
+
+@dataclass
+class _MemPendingStateRow:
+    slot: str
+    version: int
+    state_seq: int
+    payload: Optional[dict[str, Any]]
+    training_set_filename: Optional[str]
+    training_set_schema_version: Optional[int]
+    payload_bytes: int
+    updated_at: datetime
+
+
+@dataclass
 class _MemUserSyncState:
     counters: SyncUserCounters = field(default_factory=SyncUserCounters)
     epochs: dict[str, _MemEpochRow] = field(default_factory=dict)
     records: dict[str, _MemRecordRow] = field(default_factory=dict)
     trade_ops: dict[str, _MemTradeOpRow] = field(default_factory=dict)
     deleted: dict[tuple[str, str], _MemDeletedIdentityRow] = field(default_factory=dict)
+    settings_row: Optional[_MemSettingsRow] = None
+    review_archives: dict[str, _MemReviewArchiveRow] = field(default_factory=dict)
+    pending_states: dict[str, _MemPendingStateRow] = field(default_factory=dict)
 
 
 class InMemorySyncSettledRepository(SyncSettledRepository):
@@ -452,20 +510,42 @@ class InMemorySyncSettledRepository(SyncSettledRepository):
         self._auth_repo = auth_repo
         self._lock = auth_repo._lock
         self._seq_counter = 0
+        self._b_seq_counter = 0
         self._states: dict[str, _MemUserSyncState] = {}
         if hasattr(auth_repo, "attach_sync_repo"):
             auth_repo.attach_sync_repo(self)
 
     def purge_user_unlocked(self, user_id: str) -> None:
-        """Purge all A-path state for user_id while caller holds auth_repo._lock."""
+        """Purge all A+B state for user_id while caller holds auth_repo._lock."""
         self._states.pop(user_id, None)
+
+    def get_or_create_user_state_unlocked(self, user_id: str) -> _MemUserSyncState:
+        return self._states.setdefault(user_id, _MemUserSyncState())
+
+    def peek_user_state_unlocked(self, user_id: str) -> Optional[_MemUserSyncState]:
+        return self._states.get(user_id)
+
+    def allocate_b_seq_unlocked(self) -> int:
+        self._b_seq_counter += 1
+        return self._b_seq_counter
+
+    def peek_b_seq_counter_unlocked(self) -> int:
+        return self._b_seq_counter
 
     def has_any_rows_for_user(self, user_id: str) -> bool:
         with self._lock:
             st = self._states.get(user_id)
             if st is None:
                 return False
-            return bool(st.epochs or st.records or st.trade_ops or st.deleted)
+            return bool(
+                st.epochs
+                or st.records
+                or st.trade_ops
+                or st.deleted
+                or st.settings_row is not None
+                or st.review_archives
+                or st.pending_states
+            )
 
     def get_user_counters(self, user_id: str) -> SyncUserCounters:
         with self._lock:
@@ -489,7 +569,9 @@ class InMemorySyncSettledRepository(SyncSettledRepository):
             orig_state = self._states.get(user_id)
             work = copy.deepcopy(orig_state) if orig_state is not None else _MemUserSyncState()
             work_seq = self._seq_counter
+            work_b_seq = self._b_seq_counter
             applied_any = False
+            b_applied_any = False
             results: list[SettledPushResultItem] = []
 
             def next_seq() -> int:
@@ -497,6 +579,12 @@ class InMemorySyncSettledRepository(SyncSettledRepository):
                 work_seq += 1
                 applied_any = True
                 return work_seq
+
+            def next_b_seq() -> int:
+                nonlocal work_b_seq, b_applied_any
+                work_b_seq += 1
+                b_applied_any = True
+                return work_b_seq
 
             for idx, op in enumerate(req.ops):
                 if isinstance(op, EpochCreateOp):
@@ -506,9 +594,9 @@ class InMemorySyncSettledRepository(SyncSettledRepository):
                 elif isinstance(op, EpochRolloverOp):
                     res = self._mem_epoch_rollover(work, op, idx, now, next_seq, settings)
                 elif isinstance(op, EpochResetEmptyOp):
-                    res = self._mem_epoch_reset_empty(work, op, idx, now, next_seq, settings)
+                    res = self._mem_epoch_reset_empty(work, op, idx, now, next_seq, next_b_seq, settings)
                 elif isinstance(op, EpochDeleteOp):
-                    res = self._mem_epoch_delete(work, op, idx, now, next_seq, settings)
+                    res = self._mem_epoch_delete(work, op, idx, now, next_seq, next_b_seq, settings)
                 elif isinstance(op, RecordCreateOp):
                     res = self._mem_record_create(work, op, idx, now, next_seq, settings)
                 else:  # pragma: no cover
@@ -518,6 +606,9 @@ class InMemorySyncSettledRepository(SyncSettledRepository):
             if applied_any:
                 work.counters.settled_seq_watermark = max(work.counters.settled_seq_watermark, work_seq)
                 self._seq_counter = work_seq
+            if b_applied_any:
+                work.counters.state_seq_watermark = max(work.counters.state_seq_watermark, work_b_seq)
+                self._b_seq_counter = work_b_seq
             self._states[user_id] = work
             return SettledPushResponse(
                 results=results,
@@ -753,6 +844,7 @@ class InMemorySyncSettledRepository(SyncSettledRepository):
         idx: int,
         now: datetime,
         next_seq: Any,
+        next_b_seq: Any,
         settings: AppSettings,
     ) -> SettledPushResultItem:
         if ("epoch", op.epoch_id) in work.deleted:
@@ -786,8 +878,29 @@ class InMemorySyncSettledRepository(SyncSettledRepository):
         new_payload["note"] = op.note
         _, new_bytes = canonical_json_bytes_text(new_payload)
 
-        work.counters = _check_quotas(work.counters, settings, delta_bytes=new_bytes - row.payload_bytes)
+        pt_row = work.pending_states.get("pending_training")
+        matched_pt = (
+            pt_row is not None
+            and pt_row.payload is not None
+            and pt_row.payload.get("epochClientId") == op.epoch_id
+        )
+        old_pending_bytes = pt_row.payload_bytes if matched_pt and pt_row is not None else 0
+
+        work.counters = _check_quotas(
+            work.counters,
+            settings,
+            delta_bytes=(new_bytes - row.payload_bytes) - old_pending_bytes,
+        )
         seq = next_seq()
+        if matched_pt and pt_row is not None:
+            b_seq = next_b_seq()
+            pt_row.version += 1
+            pt_row.state_seq = b_seq
+            pt_row.payload = None
+            pt_row.training_set_filename = None
+            pt_row.training_set_schema_version = None
+            pt_row.payload_bytes = 0
+            pt_row.updated_at = now
         row.revision = new_revision
         row.epoch_version += 1
         row.current_capital = float(op.initial_capital)
@@ -812,6 +925,7 @@ class InMemorySyncSettledRepository(SyncSettledRepository):
         idx: int,
         now: datetime,
         next_seq: Any,
+        next_b_seq: Any,
         settings: AppSettings,
     ) -> SettledPushResultItem:
         del_row = work.deleted.get(("epoch", op.epoch_id))
@@ -838,15 +952,33 @@ class InMemorySyncSettledRepository(SyncSettledRepository):
         del_rec_bytes = sum(work.records[rid].payload_bytes for rid in child_rec_ids)
         del_op_bytes = sum(work.trade_ops[oid].payload_bytes for oid in child_op_ids)
 
+        matching_arch_ids = [aid for aid in child_rec_ids if aid in work.review_archives]
+        del_arch_bytes = sum(work.review_archives[aid].payload_bytes for aid in matching_arch_ids)
+        del_live_arch = sum(1 for aid in matching_arch_ids if work.review_archives[aid].deleted_at is None)
+        del_total_arch = len(matching_arch_ids)
+
+        matched_pending_slots: list[str] = []
+        for slot_name in ("pending_training", "pending_replay"):
+            prow = work.pending_states.get(slot_name)
+            if prow is None or prow.payload is None:
+                continue
+            if slot_name == "pending_training" and prow.payload.get("epochClientId") == op.epoch_id:
+                matched_pending_slots.append(slot_name)
+            elif slot_name == "pending_replay" and prow.payload.get("recordClientId") in child_rec_set:
+                matched_pending_slots.append(slot_name)
+        del_pending_bytes = sum(work.pending_states[s].payload_bytes for s in matched_pending_slots)
+
         work.counters = _check_quotas(
             work.counters,
             settings,
-            delta_bytes=-(row.payload_bytes + del_rec_bytes + del_op_bytes),
+            delta_bytes=-(row.payload_bytes + del_rec_bytes + del_op_bytes + del_arch_bytes + del_pending_bytes),
             delta_live_epochs=-1,
             delta_live_records=-len(child_rec_ids),
             delta_deleted_records=len(child_rec_ids),
             delta_live_trade_ops=-len(child_op_ids),
             delta_deleted_trade_ops=len(child_op_ids),
+            delta_live_review_archives=-del_live_arch,
+            delta_total_review_archives=-del_total_arch,
         )
         seq = next_seq()
         for oid in child_op_ids:
@@ -867,6 +999,18 @@ class InMemorySyncSettledRepository(SyncSettledRepository):
                 deleted_seq=seq,
                 deleted_at=now,
             )
+        for aid in matching_arch_ids:
+            del work.review_archives[aid]
+        for slot_name in matched_pending_slots:
+            prow = work.pending_states[slot_name]
+            b_seq = next_b_seq()
+            prow.version += 1
+            prow.state_seq = b_seq
+            prow.payload = None
+            prow.training_set_filename = None
+            prow.training_set_schema_version = None
+            prow.payload_bytes = 0
+            prow.updated_at = now
         work.deleted[("epoch", op.epoch_id)] = _MemDeletedIdentityRow(
             entity_type="epoch",
             entity_id=op.epoch_id,
@@ -1225,7 +1369,10 @@ class AsyncpgSyncSettledRepository(SyncSettledRepository):
                                sync_deleted_records,
                                sync_live_trade_ops,
                                sync_deleted_trade_ops,
-                               settled_seq_watermark
+                               settled_seq_watermark,
+                               sync_live_review_archives,
+                               sync_total_review_archives,
+                               state_seq_watermark
                           FROM public.users
                          WHERE user_id = $1
                          FOR UPDATE
@@ -1244,6 +1391,9 @@ class AsyncpgSyncSettledRepository(SyncSettledRepository):
                         sync_live_trade_ops=int(user_row["sync_live_trade_ops"]),
                         sync_deleted_trade_ops=int(user_row["sync_deleted_trade_ops"]),
                         settled_seq_watermark=int(user_row["settled_seq_watermark"]),
+                        sync_live_review_archives=int(user_row["sync_live_review_archives"]),
+                        sync_total_review_archives=int(user_row["sync_total_review_archives"]),
+                        state_seq_watermark=int(user_row["state_seq_watermark"]),
                     )
                     results: list[SettledPushResultItem] = []
                     applied_any = False
@@ -1281,7 +1431,10 @@ class AsyncpgSyncSettledRepository(SyncSettledRepository):
                                    sync_deleted_records = $6,
                                    sync_live_trade_ops = $7,
                                    sync_deleted_trade_ops = $8,
-                                   settled_seq_watermark = $9
+                                   settled_seq_watermark = $9,
+                                   sync_live_review_archives = $10,
+                                   sync_total_review_archives = $11,
+                                   state_seq_watermark = $12
                              WHERE user_id = $1
                             """,
                             user_id,
@@ -1293,6 +1446,9 @@ class AsyncpgSyncSettledRepository(SyncSettledRepository):
                             counters.sync_live_trade_ops,
                             counters.sync_deleted_trade_ops,
                             counters.settled_seq_watermark,
+                            counters.sync_live_review_archives,
+                            counters.sync_total_review_archives,
+                            counters.state_seq_watermark,
                         )
                     return SettledPushResponse(
                         results=results,
@@ -1702,8 +1858,24 @@ class AsyncpgSyncSettledRepository(SyncSettledRepository):
         cur_payload["note"] = op.note
         canon_text, new_bytes = canonical_json_bytes_text(cur_payload)
 
+        pt_row = await conn.fetchrow(
+            """
+            SELECT payload_bytes
+              FROM public.sync_pending_states
+             WHERE user_id = $1
+               AND slot = 'pending_training'
+               AND payload IS NOT NULL
+               AND payload->>'epochClientId' = $2
+            """,
+            user_id,
+            op.epoch_id,
+        )
+        old_pending_bytes = int(pt_row["payload_bytes"]) if pt_row is not None else 0
+
         next_counters = _check_quotas(
-            counters, settings, delta_bytes=new_bytes - int(row["payload_bytes"])
+            counters,
+            settings,
+            delta_bytes=(new_bytes - int(row["payload_bytes"])) - old_pending_bytes,
         )
         seq = await self._next_seq(conn)
         await conn.execute(
@@ -1729,6 +1901,24 @@ class AsyncpgSyncSettledRepository(SyncSettledRepository):
             canon_text,
             new_bytes,
         )
+        if pt_row is not None:
+            b_seq = int(await conn.fetchval("SELECT nextval('public.sync_state_seq')"))
+            await conn.execute(
+                """
+                UPDATE public.sync_pending_states
+                   SET version = version + 1,
+                       state_seq = $2,
+                       payload = NULL,
+                       training_set_filename = NULL,
+                       training_set_schema_version = NULL,
+                       payload_bytes = 0,
+                       updated_at = NOW()
+                 WHERE user_id = $1 AND slot = 'pending_training'
+                """,
+                user_id,
+                b_seq,
+            )
+            next_counters.state_seq_watermark = max(next_counters.state_seq_watermark, b_seq)
         return (
             SettledPushResultItem(
                 op_index=idx,
@@ -1811,11 +2001,46 @@ class AsyncpgSyncSettledRepository(SyncSettledRepository):
             user_id,
             op.epoch_id,
         )
+        rec_id_strs = [_uuid_str(r["record_id"]) for r in deleted_recs]
+        matched_archives = (
+            await conn.fetch(
+                """
+                SELECT archive_id, payload_bytes, (deleted_at IS NULL) AS was_live
+                  FROM public.sync_review_archives
+                 WHERE user_id = $1 AND archive_id = ANY($2::uuid[])
+                """,
+                user_id,
+                rec_id_strs,
+            )
+            if rec_id_strs
+            else []
+        )
+        matched_pending = await conn.fetch(
+            """
+            SELECT slot, payload_bytes
+              FROM public.sync_pending_states
+             WHERE user_id = $1
+               AND payload IS NOT NULL
+               AND (
+                   (slot = 'pending_training' AND payload->>'epochClientId' = $2)
+                   OR
+                   (slot = 'pending_replay' AND payload->>'recordClientId' = ANY($3::text[]))
+               )
+             ORDER BY slot ASC
+            """,
+            user_id,
+            op.epoch_id,
+            rec_id_strs,
+        )
         del_bytes = (
             int(row["payload_bytes"])
             + sum(int(r["payload_bytes"]) for r in deleted_ops)
             + sum(int(r["payload_bytes"]) for r in deleted_recs)
+            + sum(int(r["payload_bytes"]) for r in matched_archives)
+            + sum(int(r["payload_bytes"]) for r in matched_pending)
         )
+        del_live_arch = sum(1 for r in matched_archives if bool(r["was_live"]))
+        del_total_arch = len(matched_archives)
         next_counters = _check_quotas(
             counters,
             settings,
@@ -1825,6 +2050,8 @@ class AsyncpgSyncSettledRepository(SyncSettledRepository):
             delta_deleted_records=len(deleted_recs),
             delta_live_trade_ops=-len(deleted_ops),
             delta_deleted_trade_ops=len(deleted_ops),
+            delta_live_review_archives=-del_live_arch,
+            delta_total_review_archives=-del_total_arch,
         )
         seq = await self._next_seq(conn)
         if deleted_ops:
@@ -1847,6 +2074,34 @@ class AsyncpgSyncSettledRepository(SyncSettledRepository):
                 """,
                 [(user_id, _uuid_str(r["record_id"]), op.epoch_id, seq) for r in deleted_recs],
             )
+        if rec_id_strs:
+            await conn.execute(
+                """
+                DELETE FROM public.sync_review_archives
+                 WHERE user_id = $1 AND archive_id = ANY($2::uuid[])
+                """,
+                user_id,
+                rec_id_strs,
+            )
+        for p_row in matched_pending:
+            b_seq = int(await conn.fetchval("SELECT nextval('public.sync_state_seq')"))
+            await conn.execute(
+                """
+                UPDATE public.sync_pending_states
+                   SET version = version + 1,
+                       state_seq = $3,
+                       payload = NULL,
+                       training_set_filename = NULL,
+                       training_set_schema_version = NULL,
+                       payload_bytes = 0,
+                       updated_at = NOW()
+                 WHERE user_id = $1 AND slot = $2
+                """,
+                user_id,
+                p_row["slot"],
+                b_seq,
+            )
+            next_counters.state_seq_watermark = max(next_counters.state_seq_watermark, b_seq)
         await conn.execute(
             """
             INSERT INTO public.sync_deleted_identities (

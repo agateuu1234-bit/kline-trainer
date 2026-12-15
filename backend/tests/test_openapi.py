@@ -26,9 +26,9 @@ def test_openapi_yaml_is_valid_openapi3():
 
 
 def test_openapi_1_5_endpoints_and_security_present():
-    """OpenAPI 1.8 必须完整登记 17 条路径（含 /sync/settled/{push,pull}）与 Bearer JWT。"""
+    """OpenAPI 1.9 必须完整登记 21 条路径（含 A 路 /sync/settled/* 与 B 路 /sync/state*）与 Bearer JWT。"""
     spec = _load_spec()
-    assert spec["info"]["version"] == "1.8"
+    assert spec["info"]["version"] == "1.9"
     schemes = spec["components"]["securitySchemes"]
     assert schemes["bearerAuth"]["type"] == "http"
     assert schemes["bearerAuth"]["scheme"] == "bearer"
@@ -45,6 +45,10 @@ def test_openapi_1_5_endpoints_and_security_present():
         "/auth/apple/link",
         "/sync/settled/push",
         "/sync/settled/pull",
+        "/sync/state",
+        "/sync/state/settings",
+        "/sync/state/review-archives/{archive_id}",
+        "/sync/state/pending/{slot}",
         "/training-sets/meta",
         "/training-set/{id}/download",
         "/training-set/{id}/confirm",
@@ -371,3 +375,58 @@ def test_sync_settled_endpoints_and_strict_schemas_in_openapi_1_8():
         "zero_opening_capital",
         "capital_chain_conflict",
     }
+
+
+def test_sync_state_endpoints_and_strict_schemas_in_openapi_1_9():
+    """OpenAPI 1.9 strictly defines B-path routes, Swift-fidelity DTOs, and disjoint 409 error schemas."""
+    spec = _load_spec()
+    schemas = spec["components"]["schemas"]
+
+    pull_op = spec["paths"]["/sync/state"]["get"]
+    settings_op = spec["paths"]["/sync/state/settings"]["put"]
+    archive_op = spec["paths"]["/sync/state/review-archives/{archive_id}"]["put"]
+    pending_op = spec["paths"]["/sync/state/pending/{slot}"]["put"]
+
+    for op in (pull_op, settings_op, archive_op, pending_op):
+        assert op["security"] == [{"bearerAuth": []}]
+
+    assert {"200", "401", "409", "422", "429", "500", "503"} <= set(pull_op["responses"].keys())
+    for put_op in (settings_op, archive_op, pending_op):
+        assert {"200", "401", "409", "413", "422", "429", "500", "503"} <= set(put_op["responses"].keys())
+
+    # Pending put request is strictly discriminated (pendingTraining vs pendingReplay + clear)
+    for req_name in (
+        "SettingsPutRequest",
+        "SettingsPutResponse",
+        "ReviewArchivePutRequest",
+        "ReviewArchivePutResponse",
+        "PendingTrainingPutRequest",
+        "PendingReplayPutRequest",
+        "PendingStatePutResponse",
+        "PullStateResponse",
+        "SyncSettingsPayload",
+        "SyncSettingsItem",
+        "SyncReviewArchivePayload",
+        "SyncReviewArchiveItem",
+        "SyncPendingTrainingPayload",
+        "SyncPendingReplayPayload",
+        "SyncPendingStateItem",
+        "SyncStateSnapshotExpiredResponse",
+        "SyncStateSettingsConflictResponse",
+        "SyncStateArchiveConflictResponse",
+        "SyncStatePendingConflictResponse",
+        "SyncQuotaExceededErrorResponse",
+    ):
+        assert req_name in schemas, f"missing OpenAPI schema {req_name}"
+
+    # Verify all 3 PUT endpoints use unambiguous 409 oneOf error responses
+    arch_409 = archive_op["responses"]["409"]["content"]["application/json"]["schema"]
+    assert "oneOf" in arch_409
+    settings_409 = settings_op["responses"]["409"]["content"]["application/json"]["schema"]
+    assert "oneOf" in settings_409
+    pending_409 = pending_op["responses"]["409"]["content"]["application/json"]["schema"]
+    assert "oneOf" in pending_409
+    assert (
+        pull_op["responses"]["409"]["content"]["application/json"]["schema"]["$ref"]
+        == "#/components/schemas/SyncStateSnapshotExpiredResponse"
+    )

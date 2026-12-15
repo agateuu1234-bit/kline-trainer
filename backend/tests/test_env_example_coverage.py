@@ -91,6 +91,11 @@ ENV_FILE_KEYS = {
     "SYNC_MAX_LIVE_EPOCHS",
     "SYNC_MAX_LIVE_RECORDS",
     "SYNC_MAX_LIVE_TRADE_OPS",
+    # WP-B4 跨设备同步 B 路
+    "SYNC_STATE_MAX_ROW_BYTES",
+    "SYNC_MAX_LIVE_REVIEW_ARCHIVES",
+    "SYNC_MAX_TOTAL_REVIEW_ARCHIVES",
+    "SYNC_CURSOR_HMAC_SECRET",
     # 存储与 S3 / MinIO local-s3
     "STORAGE_BACKEND",
     "TRAINING_SET_CACHE_POLICY",
@@ -471,3 +476,41 @@ def test_env_file_keys_are_all_defined_in_env_example():
         f".env.example 缺少这些消费者读取的名字: {sorted(missing)}"
         f"（已定义: {sorted(defined)}）"
     )
+
+
+def test_wp_b4_sync_state_config_bounds_and_cursor_hmac_fallback():
+    """WP-B4 配置范围校验与游标 HMAC 密钥派生稳定性。"""
+    import dataclasses
+    import pytest
+    from app.config import ConfigError, load_settings_from_env
+
+    base_env = {"AUTH_MODE": "legacy_compat", "LEGACY_COMPAT_ACKNOWLEDGED": "true"}
+    default_s = load_settings_from_env(base_env)
+    assert default_s.sync_state_max_row_bytes == 524_288
+    assert default_s.sync_max_live_review_archives == 20_000
+    assert default_s.sync_max_total_review_archives == 50_000
+    assert default_s.effective_sync_cursor_hmac_key() == load_settings_from_env(base_env).effective_sync_cursor_hmac_key()
+
+    custom_s = load_settings_from_env({**base_env, "SYNC_CURSOR_HMAC_SECRET": "b4-cursor-secret-override-123456"})
+    assert custom_s.effective_sync_cursor_hmac_key() != default_s.effective_sync_cursor_hmac_key()
+    assert "b4-cursor-secret-override-123456" not in repr(custom_s)
+
+    for bad_env in (
+        {"SYNC_STATE_MAX_ROW_BYTES": "65535"},
+        {"SYNC_STATE_MAX_ROW_BYTES": "1048577"},
+        {"SYNC_MAX_LIVE_REVIEW_ARCHIVES": "0"},
+        {"SYNC_MAX_LIVE_REVIEW_ARCHIVES": "1000001"},
+        {"SYNC_MAX_TOTAL_REVIEW_ARCHIVES": "0"},
+        {"SYNC_MAX_TOTAL_REVIEW_ARCHIVES": "5000001"},
+        {"SYNC_CURSOR_HMAC_SECRET": "short"},
+    ):
+        with pytest.raises(ConfigError):
+            load_settings_from_env({**base_env, **bad_env})
+
+    for bad_field in (
+        {"sync_state_max_row_bytes": True},
+        {"sync_max_live_review_archives": 0},
+        {"sync_max_total_review_archives": 5_000_001},
+    ):
+        with pytest.raises(ConfigError):
+            dataclasses.replace(default_s, **bad_field)

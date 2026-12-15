@@ -30,7 +30,7 @@ def test_schema_is_valid_postgres_syntax():
 
 
 def test_ten_tables_created():
-    """Expect CREATE TABLE for 14 application tables including WP-B3 settled sync stream."""
+    """Expect CREATE TABLE for 17 application tables including WP-B3 settled and WP-B4 state sync streams."""
     stmts = _parse_schema()
     table_names = {
         s.stmt.relation.relname
@@ -52,6 +52,9 @@ def test_ten_tables_created():
         "sync_training_records",
         "sync_trade_operations",
         "sync_deleted_identities",
+        "sync_user_settings",
+        "sync_review_archives",
+        "sync_pending_states",
     }, f"unexpected table set: {table_names}"
 
 
@@ -649,7 +652,7 @@ def test_user_training_sets_indexes():
 
 
 def test_users_table_columns_constraints_and_indexes():
-    """public.users 须具备 15 列、8 条命名 CHECK 约束与部分小写唯一邮箱索引。"""
+    """public.users 须具备 18 列、10 条命名 CHECK 约束与部分小写唯一邮箱索引。"""
     import pglast.stream
 
     tbl = _get_create_stmt("users")
@@ -670,6 +673,9 @@ def test_users_table_columns_constraints_and_indexes():
         "sync_live_trade_ops",
         "sync_deleted_trade_ops",
         "settled_seq_watermark",
+        "sync_live_review_archives",
+        "sync_total_review_archives",
+        "state_seq_watermark",
     }
     checks = {
         c.conname: pglast.stream.RawStream()(c.raw_expr)
@@ -685,6 +691,8 @@ def test_users_table_columns_constraints_and_indexes():
         "ck_users_status",
         "ck_users_sync_settled_nonneg",
         "ck_users_sync_epochs_total_ge_live",
+        "ck_users_sync_state_nonneg",
+        "ck_users_sync_archives_total_ge_live",
     }
     assert "^usr_[0-9a-f]{32}$" in checks["ck_users_user_id"]
     assert "email IS NULL" in checks["ck_users_email_normalized"]
@@ -870,12 +878,12 @@ def test_p6b_snapshot_covers_ten_tables():
 
 
 def test_sync_settled_stream_tables_sequence_and_users_columns():
-    """WP-B3：schema.sql 须精确定义 14 张应用表、1 个 sync_settled_seq 序列与 users 8 个 A 路列。"""
+    """WP-B3：schema.sql 须精确定义 A 路 4 张同步表、sync_settled_seq 序列与 users 8 个 A 路列。"""
     from pglast.ast import CreateSeqStmt
 
     stmts = _parse_schema()
     create_tables = [s.stmt.relation.relname for s in stmts if isinstance(s.stmt, CreateStmt)]
-    assert len(create_tables) == 14, f"schema.sql 应用表须恰好 14 张: {create_tables!r}"
+    assert len(create_tables) == 17, f"schema.sql 应用表须恰好 17 张: {create_tables!r}"
     for tbl in (
         "sync_training_epochs",
         "sync_training_records",
@@ -910,14 +918,101 @@ def test_sync_settled_stream_tables_sequence_and_users_columns():
         "ck_users_sync_epochs_total_ge_live",
     } <= users_checks
 
-    for forbidden in (
+
+def test_sync_state_stream_tables_sequence_and_users_columns():
+    """WP-B4：schema.sql 须精确定义 B 路 3 张表、sync_state_seq 序列与 users 3 个 B 路列。"""
+    from pglast.ast import CreateSeqStmt
+
+    stmts = _parse_schema()
+    create_tables = [s.stmt.relation.relname for s in stmts if isinstance(s.stmt, CreateStmt)]
+    assert len(create_tables) == 17, f"schema.sql 应用表须恰好 17 张: {create_tables!r}"
+    for tbl in (
         "sync_user_settings",
         "sync_review_archives",
         "sync_pending_states",
-        "sync_state_seq",
+    ):
+        assert tbl in create_tables, f"schema.sql 缺少 {tbl}"
+
+    seqs = [s.stmt.sequence.relname for s in stmts if isinstance(s.stmt, CreateSeqStmt)]
+    assert "sync_state_seq" in seqs, f"schema.sql 缺少 sync_state_seq: {seqs!r}"
+
+    users_tbl = _get_create_stmt("users")
+    users_cols = {e.colname for e in users_tbl.tableElts if hasattr(e, "colname")}
+    for col in (
+        "sync_live_review_archives",
+        "sync_total_review_archives",
         "state_seq_watermark",
     ):
-        assert forbidden not in create_tables and forbidden not in users_cols
+        assert col in users_cols, f"users 缺少 {col}"
+    users_checks = {
+        c.conname
+        for c in users_tbl.tableElts
+        if isinstance(c, Constraint) and c.contype == pglast.enums.ConstrType.CONSTR_CHECK and c.conname
+    }
+    assert {
+        "ck_users_sync_state_nonneg",
+        "ck_users_sync_archives_total_ge_live",
+    } <= users_checks
+
+    def _all_checks(tbl: CreateStmt) -> set[str]:
+        table_level = {
+            c.conname
+            for c in tbl.tableElts
+            if isinstance(c, Constraint) and c.contype == pglast.enums.ConstrType.CONSTR_CHECK and c.conname
+        }
+        col_level = {
+            c.conname
+            for elt in tbl.tableElts
+            if hasattr(elt, "colname")
+            for c in (elt.constraints or ())
+            if isinstance(c, Constraint) and c.contype == pglast.enums.ConstrType.CONSTR_CHECK and c.conname
+        }
+        return table_level | col_level
+
+    settings_tbl = _get_create_stmt("sync_user_settings")
+    settings_cols = {e.colname for e in settings_tbl.tableElts if hasattr(e, "colname")}
+    assert settings_cols == {"user_id", "version", "state_seq", "payload", "payload_bytes", "updated_at"}
+    assert {
+        "ck_sync_user_settings_version",
+        "ck_sync_user_settings_state_seq",
+        "ck_sync_user_settings_payload_obj",
+        "ck_sync_user_settings_payload_bytes",
+    } <= _all_checks(settings_tbl)
+
+    archives_tbl = _get_create_stmt("sync_review_archives")
+    archives_cols = {e.colname for e in archives_tbl.tableElts if hasattr(e, "colname")}
+    assert archives_cols == {
+        "user_id", "archive_id", "version", "state_seq", "payload", "payload_bytes",
+        "created_at", "updated_at", "deleted_at",
+    }
+    assert {
+        "ck_sync_review_archives_version",
+        "ck_sync_review_archives_state_seq",
+        "ck_sync_review_archives_payload_bytes",
+        "ck_sync_review_archives_tombstone_state",
+    } <= _all_checks(archives_tbl)
+
+    pending_tbl = _get_create_stmt("sync_pending_states")
+    pending_cols = {e.colname for e in pending_tbl.tableElts if hasattr(e, "colname")}
+    assert pending_cols == {
+        "user_id", "slot", "version", "state_seq", "payload",
+        "training_set_filename", "training_set_schema_version", "payload_bytes", "updated_at",
+    }
+    assert {
+        "ck_sync_pending_states_slot",
+        "ck_sync_pending_states_version",
+        "ck_sync_pending_states_state_seq",
+        "ck_sync_pending_states_payload_bytes",
+        "ck_sync_pending_states_triple",
+    } <= _all_checks(pending_tbl)
+
+    indexes = {s.stmt.idxname for s in stmts if isinstance(s.stmt, IndexStmt)}
+    assert {
+        "idx_sync_user_settings_seq",
+        "idx_sync_review_archives_user_seq",
+        "idx_sync_review_archives_live",
+        "idx_sync_pending_states_user_seq",
+    } <= indexes
 
 
 def test_p6b_snapshot_covers_fourteen_tables():
@@ -936,3 +1031,22 @@ def test_p6b_snapshot_covers_fourteen_tables():
         "'sync_deleted_identities'",
     ):
         assert tbl in text, f"P6b 快照缺少 {tbl}"
+
+
+def test_p6b_snapshot_covers_seventeen_tables():
+    """P6b 硬门快照在 0011 合入后必须覆盖全部 17 张应用表及 332 校验项。"""
+    gate = (
+        Path(__file__).parent.parent.parent
+        / "docs"
+        / "runbooks"
+        / "2026-08-24-qmt-nas-p6b-schema-shape-check.sql"
+    )
+    text = gate.read_text(encoding="utf-8")
+    for tbl in (
+        "'sync_user_settings'",
+        "'sync_review_archives'",
+        "'sync_pending_states'",
+    ):
+        assert tbl in text, f"P6b 快照缺少 {tbl}"
+    assert "P6b GATE PASS: 165 列 + 119 约束（含主键/外键）+ 48 索引" in text
+    assert "IF n_pass <> 332 THEN" in text

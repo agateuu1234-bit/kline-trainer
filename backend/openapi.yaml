@@ -1,11 +1,12 @@
 openapi: 3.0.3
 info:
   title: Kline Trainer API
-  version: "1.8"
+  version: "1.9"
   description: >
-    Kline Trainer 后端 REST API（OpenAPI v1.8 纯后端账号核心、Sign in with Apple、多租户云就绪与跨设备同步 A 路已结算增量流契约）。
-    详见 docs/superpowers/specs/2026-12-14-wp-b2-apple-auth-and-outbox-design.md 与
-    docs/superpowers/specs/2026-12-15-wp-b3-sync-settled-stream-design.md。
+    Kline Trainer 后端 REST API（OpenAPI v1.9 纯后端账号核心、Sign in with Apple、多租户云就绪、跨设备同步 A 路已结算增量流与 B 路可变状态流契约）。
+    详见 docs/superpowers/specs/2026-12-14-wp-b2-apple-auth-and-outbox-design.md、
+    docs/superpowers/specs/2026-12-15-wp-b3-sync-settled-stream-design.md 与
+    docs/superpowers/specs/2026-12-15-wp-b4-sync-state-stream-design.md。
 
     账号认证流程支持 `/auth/{register,login,refresh,logout,me,account}` 与 `/auth/apple/{challenge,link}` & `/auth/apple`
     （HS256 Bearer Access Token、RS256 Apple JWKS 验签、Refresh Token 家族轮换与复用吊销、加密持久化 Apple 吊销 Outbox）。
@@ -1318,6 +1319,596 @@ paths:
               schema:
                 $ref: '#/components/schemas/SyncErrorResponse'
 
+  /sync/state:
+    get:
+      summary: 拉取跨设备同步 B 路可变状态（settings / pending_states / review_archives）
+      description: >
+        在 REPEATABLE READ 快照下按固定阶段顺序 (`settings` -> `pending_states` -> `review_archives`) 拉取增量状态，
+        支持 A/B 跨流一致切面校验 (`at_settled_seq`, `max_state_seq`) 与 HMAC-SHA256 绑定用户的分页游标 (`cursor`)。
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: query
+          name: since_state_seq
+          required: false
+          schema:
+            type: integer
+            format: int64
+            minimum: 0
+            default: 0
+        - in: query
+          name: limit
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 500
+            default: 100
+        - in: query
+          name: namespaces
+          required: false
+          schema:
+            type: string
+        - in: query
+          name: at_settled_seq
+          required: false
+          schema:
+            type: integer
+            format: int64
+            minimum: 0
+        - in: query
+          name: max_state_seq
+          required: false
+          schema:
+            type: integer
+            format: int64
+            minimum: 0
+        - in: query
+          name: cursor
+          required: false
+          schema:
+            type: string
+            minLength: 1
+      responses:
+        '200':
+          description: B 路增量状态拉取成功
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+            Pragma:
+              schema:
+                type: string
+                enum: [no-cache]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PullStateResponse'
+        '401':
+          description: 未授权或非受管账号模式
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+            Pragma:
+              schema:
+                type: string
+                enum: [no-cache]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SyncErrorResponse'
+        '409':
+          description: A/B 跨流一致切面或分页快照已过期
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+            Pragma:
+              schema:
+                type: string
+                enum: [no-cache]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SyncStateSnapshotExpiredResponse'
+        '422':
+          description: 查询参数或分页游标格式/签名非法（先于 409 执行）
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+            Pragma:
+              schema:
+                type: string
+                enum: [no-cache]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SyncErrorResponse'
+        '429':
+          description: 请求过于频繁
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+            Pragma:
+              schema:
+                type: string
+                enum: [no-cache]
+            Retry-After:
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SyncErrorResponse'
+        '500':
+          description: 服务端未预期内部错误
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+            Pragma:
+              schema:
+                type: string
+                enum: [no-cache]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SyncErrorResponse'
+        '503':
+          description: 数据库暂时不可用
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+            Pragma:
+              schema:
+                type: string
+                enum: [no-cache]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SyncErrorResponse'
+
+  /sync/state/settings:
+    put:
+      summary: 更新当前用户的全局设置快照（B 路乐观锁）
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SettingsPutRequest'
+      responses:
+        '200':
+          description: 更新成功
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+            Pragma:
+              schema:
+                type: string
+                enum: [no-cache]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SettingsPutResponse'
+        '401':
+          description: 未授权
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+            Pragma:
+              schema:
+                type: string
+                enum: [no-cache]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SyncErrorResponse'
+        '409':
+          description: 乐观锁版本冲突（附服务端最新快照）或超出配额
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+            Pragma:
+              schema:
+                type: string
+                enum: [no-cache]
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/SyncStateSettingsConflictResponse'
+                  - $ref: '#/components/schemas/SyncQuotaExceededErrorResponse'
+        '413':
+          description: 单行字节或请求体超过上限
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+            Pragma:
+              schema:
+                type: string
+                enum: [no-cache]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SyncErrorResponse'
+        '422':
+          description: 严格 JSON 或设置字段校验失败
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+            Pragma:
+              schema:
+                type: string
+                enum: [no-cache]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SyncErrorResponse'
+        '429':
+          description: 请求过于频繁
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+            Pragma:
+              schema:
+                type: string
+                enum: [no-cache]
+            Retry-After:
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SyncErrorResponse'
+        '500':
+          description: 服务端未预期内部错误
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+            Pragma:
+              schema:
+                type: string
+                enum: [no-cache]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SyncErrorResponse'
+        '503':
+          description: 数据库暂时不可用
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+            Pragma:
+              schema:
+                type: string
+                enum: [no-cache]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SyncErrorResponse'
+
+  /sync/state/review-archives/{archive_id}:
+    put:
+      summary: 更新或清档指定复盘画线存档（B 路乐观锁）
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: path
+          name: archive_id
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReviewArchivePutRequest'
+      responses:
+        '200':
+          description: 写入、重激活或墓碑化成功
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+            Pragma:
+              schema:
+                type: string
+                enum: [no-cache]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReviewArchivePutResponse'
+        '401':
+          description: 未授权
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+            Pragma:
+              schema:
+                type: string
+                enum: [no-cache]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SyncErrorResponse'
+        '409':
+          description: 前置已结算记录校验失败、乐观锁冲突或超出配额
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+            Pragma:
+              schema:
+                type: string
+                enum: [no-cache]
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/SyncStateArchiveConflictResponse'
+                  - $ref: '#/components/schemas/SyncQuotaExceededErrorResponse'
+        '413':
+          description: 单行字节或请求体超过上限
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+            Pragma:
+              schema:
+                type: string
+                enum: [no-cache]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SyncErrorResponse'
+        '422':
+          description: UUID 或 LossyDrawingArray / ReviewArchive 校验失败
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+            Pragma:
+              schema:
+                type: string
+                enum: [no-cache]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SyncErrorResponse'
+        '429':
+          description: 请求过于频繁
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+            Pragma:
+              schema:
+                type: string
+                enum: [no-cache]
+            Retry-After:
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SyncErrorResponse'
+        '500':
+          description: 服务端未预期内部错误
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+            Pragma:
+              schema:
+                type: string
+                enum: [no-cache]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SyncErrorResponse'
+        '503':
+          description: 数据库暂时不可用
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+            Pragma:
+              schema:
+                type: string
+                enum: [no-cache]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SyncErrorResponse'
+
+  /sync/state/pending/{slot}:
+    put:
+      summary: 更新或清档进行中对局状态槽位（pending_training / pending_replay）
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: path
+          name: slot
+          required: true
+          schema:
+            type: string
+            enum: [pending_training, pending_replay]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - $ref: '#/components/schemas/PendingTrainingPutRequest'
+                - $ref: '#/components/schemas/PendingReplayPutRequest'
+      responses:
+        '200':
+          description: 写入或清档成功
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+            Pragma:
+              schema:
+                type: string
+                enum: [no-cache]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PendingStatePutResponse'
+        '401':
+          description: 未授权
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+            Pragma:
+              schema:
+                type: string
+                enum: [no-cache]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SyncErrorResponse'
+        '409':
+          description: 前置已结算 epoch/record 校验失败、乐观锁冲突或超出配额
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+            Pragma:
+              schema:
+                type: string
+                enum: [no-cache]
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/SyncStatePendingConflictResponse'
+                  - $ref: '#/components/schemas/SyncQuotaExceededErrorResponse'
+        '413':
+          description: 单行字节或请求体超过上限
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+            Pragma:
+              schema:
+                type: string
+                enum: [no-cache]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SyncErrorResponse'
+        '422':
+          description: 槽位名或进行中状态载体校验失败
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+            Pragma:
+              schema:
+                type: string
+                enum: [no-cache]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SyncErrorResponse'
+        '429':
+          description: 请求过于频繁
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+            Pragma:
+              schema:
+                type: string
+                enum: [no-cache]
+            Retry-After:
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SyncErrorResponse'
+        '500':
+          description: 服务端未预期内部错误
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+            Pragma:
+              schema:
+                type: string
+                enum: [no-cache]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SyncErrorResponse'
+        '503':
+          description: 数据库暂时不可用
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+            Pragma:
+              schema:
+                type: string
+                enum: [no-cache]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SyncErrorResponse'
+
 components:
   securitySchemes:
     bearerAuth:
@@ -2335,3 +2926,745 @@ components:
             - stale_epoch_revision
             - zero_opening_capital
             - capital_chain_conflict
+
+    SyncSettingsPayload:
+      type: object
+      additionalProperties: false
+      required:
+        - commissionRate
+        - minCommissionEnabled
+        - displayMode
+        - initialCapital
+        - candleGlyphStyle
+        - subChartBarStyle
+        - chartSkin
+        - copySanitizationMode
+        - drawingGlobalDefaultsRaw
+        - chartIndicatorConfigRaw
+        - periodPaneConfigRaw
+      properties:
+        commissionRate:
+          type: number
+          minimum: 0
+        minCommissionEnabled:
+          type: boolean
+        displayMode:
+          type: string
+          enum: [system, light, dark]
+        initialCapital:
+          type: number
+          minimum: 10000
+          maximum: 100000000
+        candleGlyphStyle:
+          type: string
+          enum:
+            - allSolid
+            - hollowUpSolidDown
+            - allHollow
+            - bodyOnlyNoWick
+            - ohlcBar
+            - heikinAshi
+            - tightWaterfallBlocks
+            - roundedCapsule
+            - dumbbell
+            - ellipseBubble
+            - soft3DCylinder
+            - stepRibbonBlocks
+            - extremeEnvelope
+            - openCloseRibbon
+            - closeLineExtremeDots
+            - ecgPathLine
+            - statisticalErrorBar
+            - horizontalDash
+            - directionalChevron
+        subChartBarStyle:
+          type: string
+          enum:
+            - classicBars
+            - tightGaplessBars
+            - gaplessStepArea
+            - continuousMountain
+            - symmetricZeroWave
+            - compactHeatmapStrip
+            - lollipopPins
+        chartSkin:
+          type: string
+          enum: [normal, biReport, grafana, inkPaper]
+        copySanitizationMode:
+          type: string
+          enum: [colorsOnly, neutralTerms]
+        drawingGlobalDefaultsRaw:
+          type: string
+        chartIndicatorConfigRaw:
+          type: string
+        periodPaneConfigRaw:
+          type: string
+        unknownFieldsRaw:
+          type: string
+          nullable: true
+
+    SyncUnknownTopLevelEntry:
+      type: object
+      additionalProperties: false
+      required: [key, rawValue]
+      properties:
+        key:
+          type: string
+        rawValue:
+          type: string
+
+    SyncReviewArchiveWorking:
+      type: object
+      additionalProperties: false
+      required: [stepTick, lossyRaw, hiddenIds]
+      properties:
+        stepTick:
+          type: integer
+          format: int64
+          minimum: 0
+        lossyRaw:
+          type: string
+        hiddenIds:
+          type: array
+          items:
+            type: string
+        unknownTopLevel:
+          type: array
+          items:
+            $ref: '#/components/schemas/SyncUnknownTopLevelEntry'
+
+    SyncReviewArchiveSaved:
+      type: object
+      additionalProperties: false
+      required: [lossyRaw, hiddenIds]
+      properties:
+        lossyRaw:
+          type: string
+        hiddenIds:
+          type: array
+          items:
+            type: string
+        unknownTopLevel:
+          type: array
+          items:
+            $ref: '#/components/schemas/SyncUnknownTopLevelEntry'
+
+    SyncReviewArchivePayload:
+      type: object
+      additionalProperties: false
+      properties:
+        working:
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/SyncReviewArchiveWorking'
+        saved:
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/SyncReviewArchiveSaved'
+        reviewStateRaw:
+          type: string
+          nullable: true
+
+    SyncDrawdownState:
+      type: object
+      additionalProperties: false
+      required: [peakCapital, maxDrawdown]
+      properties:
+        peakCapital:
+          type: number
+          minimum: 0
+        maxDrawdown:
+          type: number
+          minimum: 0
+
+    SyncDrawingDefaultStyle:
+      type: object
+      additionalProperties: false
+      required: [lineSubType, lineStyle, thickness, colorToken, labelMode]
+      properties:
+        lineSubType:
+          type: string
+          enum: [straight, ray, segment]
+        lineStyle:
+          type: string
+          enum: [solid, dash1, dash2, dash3, dash4]
+        thickness:
+          type: integer
+          minimum: 1
+          maximum: 5
+        colorToken:
+          type: string
+          enum: [red, orange, yellow, green, cyan, blue, purple, black, white]
+        labelMode:
+          type: string
+          enum: [hidden, show, left, right]
+
+    SyncPendingTrainingPayload:
+      type: object
+      additionalProperties: false
+      required:
+        - trainingSetFilename
+        - trainingSetSchemaVersion
+        - globalTickIndex
+        - upperPeriod
+        - lowerPeriod
+        - positionData
+        - cashBalance
+        - feeSnapshot
+        - tradeOperations
+        - lossyRaw
+        - startedAt
+        - accumulatedCapital
+        - drawdown
+        - sessionKey
+      properties:
+        trainingSetFilename:
+          type: string
+          minLength: 5
+          maxLength: 255
+        trainingSetSchemaVersion:
+          type: integer
+          minimum: 1
+        globalTickIndex:
+          type: integer
+          format: int64
+          minimum: 0
+        upperPeriod:
+          type: string
+          enum: [monthly, weekly, daily, 60m, 30m, 15m, 5m, 3m, 1m]
+        lowerPeriod:
+          type: string
+          enum: [monthly, weekly, daily, 60m, 30m, 15m, 5m, 3m, 1m]
+        positionData:
+          type: string
+          format: byte
+          minLength: 1
+        cashBalance:
+          type: number
+          minimum: 0
+        feeSnapshot:
+          $ref: '#/components/schemas/FeeSnapshotPayload'
+        tradeOperations:
+          type: array
+          items:
+            $ref: '#/components/schemas/TradeOpPayload'
+        lossyRaw:
+          type: string
+        startedAt:
+          type: integer
+          format: int64
+          minimum: 0
+        accumulatedCapital:
+          type: number
+          exclusiveMinimum: true
+          minimum: 0
+        drawdown:
+          $ref: '#/components/schemas/SyncDrawdownState'
+        drawingDefaultStyle:
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/SyncDrawingDefaultStyle'
+        periodPaneStateRaw:
+          type: string
+          nullable: true
+        unknownFieldsRaw:
+          type: string
+          nullable: true
+        sessionKey:
+          type: string
+          minLength: 1
+        epochClientId:
+          type: string
+          format: uuid
+          nullable: true
+        epochRevision:
+          type: integer
+          minimum: 1
+          nullable: true
+
+    SyncPendingReplayPayload:
+      type: object
+      additionalProperties: false
+      required:
+        - trainingSetFilename
+        - trainingSetSchemaVersion
+        - globalTickIndex
+        - upperPeriod
+        - lowerPeriod
+        - positionData
+        - cashBalance
+        - feeSnapshot
+        - tradeOperations
+        - lossyRaw
+        - startedAt
+        - accumulatedCapital
+        - drawdown
+        - recordClientId
+      properties:
+        trainingSetFilename:
+          type: string
+          minLength: 5
+          maxLength: 255
+        trainingSetSchemaVersion:
+          type: integer
+          minimum: 1
+        globalTickIndex:
+          type: integer
+          format: int64
+          minimum: 0
+        upperPeriod:
+          type: string
+          enum: [monthly, weekly, daily, 60m, 30m, 15m, 5m, 3m, 1m]
+        lowerPeriod:
+          type: string
+          enum: [monthly, weekly, daily, 60m, 30m, 15m, 5m, 3m, 1m]
+        positionData:
+          type: string
+          format: byte
+          minLength: 1
+        cashBalance:
+          type: number
+          minimum: 0
+        feeSnapshot:
+          $ref: '#/components/schemas/FeeSnapshotPayload'
+        tradeOperations:
+          type: array
+          items:
+            $ref: '#/components/schemas/TradeOpPayload'
+        lossyRaw:
+          type: string
+        startedAt:
+          type: integer
+          format: int64
+          minimum: 0
+        accumulatedCapital:
+          type: number
+          exclusiveMinimum: true
+          minimum: 0
+        drawdown:
+          $ref: '#/components/schemas/SyncDrawdownState'
+        drawingDefaultStyle:
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/SyncDrawingDefaultStyle'
+        periodPaneStateRaw:
+          type: string
+          nullable: true
+        unknownFieldsRaw:
+          type: string
+          nullable: true
+        recordClientId:
+          type: string
+          format: uuid
+
+    SettingsPutRequest:
+      type: object
+      additionalProperties: false
+      required: [expectedVersion, payload]
+      properties:
+        expectedVersion:
+          type: integer
+          format: int64
+          minimum: 0
+        payload:
+          $ref: '#/components/schemas/SyncSettingsPayload'
+
+    ReviewArchivePutRequest:
+      type: object
+      additionalProperties: false
+      required: [expectedVersion, payload]
+      properties:
+        expectedVersion:
+          type: integer
+          format: int64
+          minimum: 0
+        payload:
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/SyncReviewArchivePayload'
+
+    PendingTrainingPutRequest:
+      type: object
+      additionalProperties: false
+      required: [expectedVersion, payload]
+      properties:
+        expectedVersion:
+          type: integer
+          format: int64
+          minimum: 0
+        payload:
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/SyncPendingTrainingPayload'
+
+    PendingReplayPutRequest:
+      type: object
+      additionalProperties: false
+      required: [expectedVersion, payload]
+      properties:
+        expectedVersion:
+          type: integer
+          format: int64
+          minimum: 0
+        payload:
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/SyncPendingReplayPayload'
+
+    SyncSettingsItem:
+      type: object
+      additionalProperties: false
+      required: [version, stateSeq, updatedAt, payload]
+      properties:
+        version:
+          type: integer
+          format: int64
+          minimum: 1
+        stateSeq:
+          type: integer
+          format: int64
+          minimum: 1
+        updatedAt:
+          type: string
+          format: date-time
+        payload:
+          $ref: '#/components/schemas/SyncSettingsPayload'
+
+    SyncReviewArchiveItem:
+      type: object
+      additionalProperties: false
+      required: [archiveId, version, stateSeq, deletedAt, updatedAt, payload]
+      properties:
+        archiveId:
+          type: string
+          format: uuid
+        version:
+          type: integer
+          format: int64
+          minimum: 1
+        stateSeq:
+          type: integer
+          format: int64
+          minimum: 1
+        deletedAt:
+          type: string
+          format: date-time
+          nullable: true
+        updatedAt:
+          type: string
+          format: date-time
+        payload:
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/SyncReviewArchivePayload'
+
+    SyncPendingStateItem:
+      type: object
+      additionalProperties: false
+      required:
+        - slot
+        - version
+        - stateSeq
+        - trainingSetFilename
+        - trainingSetSchemaVersion
+        - updatedAt
+        - payload
+      properties:
+        slot:
+          type: string
+          enum: [pending_training, pending_replay]
+        version:
+          type: integer
+          format: int64
+          minimum: 1
+        stateSeq:
+          type: integer
+          format: int64
+          minimum: 1
+        trainingSetFilename:
+          type: string
+          nullable: true
+        trainingSetSchemaVersion:
+          type: integer
+          nullable: true
+        updatedAt:
+          type: string
+          format: date-time
+        payload:
+          nullable: true
+          oneOf:
+            - $ref: '#/components/schemas/SyncPendingTrainingPayload'
+            - $ref: '#/components/schemas/SyncPendingReplayPayload'
+
+    SettingsPutResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - version
+        - stateSeq
+        - updatedAt
+        - changed
+        - settledSeqWatermark
+        - stateSeqWatermark
+        - payload
+      properties:
+        version:
+          type: integer
+          format: int64
+          minimum: 1
+        stateSeq:
+          type: integer
+          format: int64
+          minimum: 1
+        updatedAt:
+          type: string
+          format: date-time
+        changed:
+          type: boolean
+        settledSeqWatermark:
+          type: integer
+          format: int64
+          minimum: 0
+        stateSeqWatermark:
+          type: integer
+          format: int64
+          minimum: 0
+        payload:
+          $ref: '#/components/schemas/SyncSettingsPayload'
+
+    ReviewArchivePutResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - archiveId
+        - version
+        - stateSeq
+        - deletedAt
+        - updatedAt
+        - changed
+        - settledSeqWatermark
+        - stateSeqWatermark
+        - payload
+      properties:
+        archiveId:
+          type: string
+          format: uuid
+        version:
+          type: integer
+          format: int64
+          minimum: 0
+        stateSeq:
+          type: integer
+          format: int64
+          minimum: 1
+          nullable: true
+        deletedAt:
+          type: string
+          format: date-time
+          nullable: true
+        updatedAt:
+          type: string
+          format: date-time
+          nullable: true
+        changed:
+          type: boolean
+        settledSeqWatermark:
+          type: integer
+          format: int64
+          minimum: 0
+        stateSeqWatermark:
+          type: integer
+          format: int64
+          minimum: 0
+        payload:
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/SyncReviewArchivePayload'
+
+    PendingStatePutResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - slot
+        - version
+        - stateSeq
+        - trainingSetFilename
+        - trainingSetSchemaVersion
+        - updatedAt
+        - changed
+        - settledSeqWatermark
+        - stateSeqWatermark
+        - payload
+      properties:
+        slot:
+          type: string
+          enum: [pending_training, pending_replay]
+        version:
+          type: integer
+          format: int64
+          minimum: 0
+        stateSeq:
+          type: integer
+          format: int64
+          minimum: 1
+          nullable: true
+        trainingSetFilename:
+          type: string
+          nullable: true
+        trainingSetSchemaVersion:
+          type: integer
+          nullable: true
+        updatedAt:
+          type: string
+          format: date-time
+          nullable: true
+        changed:
+          type: boolean
+        settledSeqWatermark:
+          type: integer
+          format: int64
+          minimum: 0
+        stateSeqWatermark:
+          type: integer
+          format: int64
+          minimum: 0
+        payload:
+          nullable: true
+          oneOf:
+            - $ref: '#/components/schemas/SyncPendingTrainingPayload'
+            - $ref: '#/components/schemas/SyncPendingReplayPayload'
+
+    PullStateResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - settings
+        - pendingStates
+        - reviewArchives
+        - hasMore
+        - nextCursor
+        - latestStateSeq
+        - settledSeqWatermark
+        - snapshotMaxStateSeq
+        - commitStateSeq
+      properties:
+        settings:
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/SyncSettingsItem'
+        pendingStates:
+          type: array
+          items:
+            $ref: '#/components/schemas/SyncPendingStateItem'
+        reviewArchives:
+          type: array
+          items:
+            $ref: '#/components/schemas/SyncReviewArchiveItem'
+        hasMore:
+          type: boolean
+        nextCursor:
+          type: string
+          nullable: true
+        latestStateSeq:
+          type: integer
+          format: int64
+          minimum: 0
+        settledSeqWatermark:
+          type: integer
+          format: int64
+          minimum: 0
+        snapshotMaxStateSeq:
+          type: integer
+          format: int64
+          minimum: 0
+        commitStateSeq:
+          type: integer
+          format: int64
+          minimum: 0
+          nullable: true
+
+    SyncQuotaExceededErrorResponse:
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          type: string
+          enum: [sync_quota_exceeded]
+
+    SyncStateSnapshotExpiredResponse:
+      type: object
+      additionalProperties: false
+      required: [error, settledSeqWatermark, stateSeqWatermark]
+      properties:
+        error:
+          type: string
+          enum: [snapshot_expired]
+        settledSeqWatermark:
+          type: integer
+          format: int64
+          minimum: 0
+        stateSeqWatermark:
+          type: integer
+          format: int64
+          minimum: 0
+
+    SyncStateSettingsConflictResponse:
+      type: object
+      additionalProperties: false
+      required: [error, currentVersion, current]
+      properties:
+        error:
+          type: string
+          enum: [version_conflict]
+        currentVersion:
+          type: integer
+          format: int64
+          minimum: 0
+        current:
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/SyncSettingsItem'
+
+    SyncStateArchiveConflictResponse:
+      type: object
+      additionalProperties: false
+      required: [error, currentVersion, current]
+      properties:
+        error:
+          type: string
+          enum:
+            - version_conflict
+            - settled_record_deleted
+            - settled_record_not_found
+        currentVersion:
+          type: integer
+          format: int64
+          minimum: 0
+        current:
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/SyncReviewArchiveItem'
+
+    SyncStatePendingConflictResponse:
+      type: object
+      additionalProperties: false
+      required: [error, currentVersion, current]
+      properties:
+        error:
+          type: string
+          enum:
+            - version_conflict
+            - settled_record_deleted
+            - settled_record_not_found
+            - epoch_not_found
+            - epoch_not_active
+            - stale_epoch_revision
+        currentVersion:
+          type: integer
+          format: int64
+          minimum: 0
+        current:
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/SyncPendingStateItem'

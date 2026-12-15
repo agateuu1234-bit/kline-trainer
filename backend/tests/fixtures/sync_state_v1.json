@@ -1,0 +1,105 @@
+{
+  "contractVersion": "1.24",
+  "payloadVersion": 1,
+  "validSettingsPayload": {
+    "commissionRate": 0.00025,
+    "minCommissionEnabled": true,
+    "displayMode": "dark",
+    "initialCapital": 100000.0,
+    "candleGlyphStyle": "allSolid",
+    "subChartBarStyle": "classicBars",
+    "chartSkin": "normal",
+    "copySanitizationMode": "colorsOnly",
+    "drawingGlobalDefaultsRaw": "{\"continuousDrawingEnabled\":false,\"geometricStyles\":{\"trend\":{\"colorToken\":\"orange\",\"labelMode\":\"hidden\",\"lineStyle\":\"solid\",\"lineSubType\":\"straight\",\"thickness\":1}},\"loupeMagnification\":2.0,\"snapEnabled\":true,\"snapTargets\":{\"close\":true,\"high\":true,\"low\":true,\"open\":true},\"textStyle\":{\"fontSize\":14,\"textColorToken\":\"orange\",\"textForm\":\"borderTransparent\"},\"version\":1}",
+    "chartIndicatorConfigRaw": "{\"main\":{\"bbi\":{\"isEnabled\":false,\"lineStyle\":{\"colorIndex\":0,\"dashStyle\":\"solid\",\"lineWidth\":\"standard\"},\"p1\":3,\"p2\":6,\"p3\":12,\"p4\":24},\"boll\":{\"isEnabled\":true,\"lowerStyle\":{\"colorIndex\":2,\"dashStyle\":\"dashed\",\"lineWidth\":\"standard\"},\"midStyle\":{\"colorIndex\":1,\"dashStyle\":\"solid\",\"lineWidth\":\"standard\"},\"multiplier\":2.0,\"period\":20,\"upperStyle\":{\"colorIndex\":4,\"dashStyle\":\"dashed\",\"lineWidth\":\"standard\"}},\"dc\":{\"isEnabled\":false,\"period\":20},\"emaLines\":[{\"colorIndex\":0,\"dashStyle\":\"solid\",\"isEnabled\":false,\"lineWidth\":\"standard\",\"period\":12,\"slotIndex\":0}],\"env\":{\"isEnabled\":false,\"percent\":6.0,\"period\":14},\"hmaLines\":[],\"kc\":{\"isEnabled\":false,\"multiplier\":1.5,\"period\":20},\"maLines\":[{\"colorIndex\":4,\"dashStyle\":\"solid\",\"isEnabled\":true,\"lineWidth\":\"standard\",\"period\":66,\"slotIndex\":4}],\"mainOrder\":[\"ma\",\"ema\",\"wma\",\"tema\",\"hma\",\"boll\",\"bbi\",\"sar\",\"superTrend\",\"kc\",\"dc\",\"env\",\"vwap\"],\"nakedMode\":false,\"sar\":{\"isEnabled\":false,\"maxStep\":0.2,\"step\":0.02},\"superTrend\":{\"isEnabled\":false,\"multiplier\":3.0,\"period\":10},\"temaLines\":[],\"vwap\":{\"isEnabled\":false},\"wmaLines\":[]},\"subChart1\":\"vol\",\"subChart2\":\"macd\",\"subChartParams\":{\"macd\":{\"deaStyle\":{\"colorIndex\":0,\"dashStyle\":\"solid\",\"lineWidth\":\"standard\"},\"difStyle\":{\"colorIndex\":6,\"dashStyle\":\"solid\",\"lineWidth\":\"standard\"},\"fast\":12,\"signal\":9,\"slow\":26},\"vol\":{\"maLines\":[{\"colorIndex\":0,\"dashStyle\":\"solid\",\"isEnabled\":true,\"lineWidth\":\"standard\",\"period\":5,\"slotIndex\":0}]}},\"subChartSlots\":[{\"items\":[\"vol\"]},{\"items\":[\"macd\"]},{\"items\":[]},{\"items\":[]}]}",
+    "periodPaneConfigRaw": "{\"defaultDualPair\":{\"lower\":\"60m\",\"upper\":\"daily\"},\"defaultPaneMode\":\"dual\",\"defaultSinglePeriod\":\"daily\",\"enabledOrder\":[\"monthly\",\"weekly\",\"daily\",\"60m\",\"30m\",\"15m\",\"5m\"],\"schemaVersion\":1}",
+    "unknownFieldsRaw": "{\"futureAppearanceFlag\":true}"
+  },
+  "validReviewArchivePayload": {
+    "working": {
+      "stepTick": 12,
+      "lossyRaw": "[{\"anchors\":[{\"candleIndex\":5,\"period\":\"daily\",\"price\":10.5}],\"colorToken\":\"orange\",\"id\":\"11111111-1111-4111-8111-111111111111\",\"isExtended\":false,\"panelPosition\":0,\"toolType\":\"horizontal\"},{\"anchors\":[],\"customPayload\":1e20,\"toolType\":\"futureExperimentalTool\"}]",
+      "hiddenIds": ["legacy-idx-0"],
+      "unknownTopLevel": [
+        {"key": "\\u0066utureKey", "rawValue": "{\"nested\":true}"}
+      ]
+    },
+    "saved": {
+      "lossyRaw": "[{\"anchors\":[{\"candleIndex\":3,\"period\":\"\",\"price\":9.8},{\"candleIndex\":8,\"period\":\"daily\",\"price\":10.9}],\"id\":\"g1\",\"isExtended\":true,\"lineStyle\":\"dash1\",\"lineSubType\":\"ray\",\"panelPosition\":0,\"thickness\":2,\"toolType\":\"trend\"}]",
+      "hiddenIds": [],
+      "unknownTopLevel": []
+    },
+    "reviewStateRaw": "{\"playbackSpeed\":1.0,\"showTrades\":true}"
+  },
+  "validPendingTrainingPayload": {
+    "trainingSetFilename": "000001.SZ_1756656000.ZIP",
+    "trainingSetSchemaVersion": 3,
+    "globalTickIndex": 42,
+    "upperPeriod": "daily",
+    "lowerPeriod": "60m",
+    "positionData": "e30=",
+    "cashBalance": 89950.0,
+    "feeSnapshot": {
+      "commissionRate": 0.00025,
+      "minCommissionEnabled": true
+    },
+    "tradeOperations": [
+      {
+        "globalTick": 10,
+        "period": "daily",
+        "direction": "buy",
+        "price": 10.0,
+        "shares": 1000,
+        "positionTier": "1/5",
+        "commission": 5.0,
+        "stampDuty": 0.0,
+        "totalCost": 10005.0,
+        "createdAt": 1730000001000
+      }
+    ],
+    "lossyRaw": "[{\"anchors\":[{\"candleIndex\":10,\"period\":\"daily\",\"price\":10.0}],\"id\":\"draw-1\",\"isExtended\":false,\"panelPosition\":0,\"toolType\":\"horizontal\"}]",
+    "startedAt": 1730000000000,
+    "accumulatedCapital": 100000.0,
+    "drawdown": {
+      "peakCapital": 101000.0,
+      "maxDrawdown": 0.025
+    },
+    "drawingDefaultStyle": {
+      "lineSubType": "straight",
+      "lineStyle": "solid",
+      "thickness": 2,
+      "colorToken": "orange",
+      "labelMode": "hidden"
+    },
+    "periodPaneStateRaw": "{\"activePanel\":\"upper\",\"paneMode\":{\"kind\":\"dual\"},\"periodOrder\":[\"weekly\",\"daily\",\"60m\"],\"singlePaneReturnSide\":\"upper\"}",
+    "unknownFieldsRaw": "{\"hintBannerDismissed\":false}",
+    "sessionKey": "sess-000001-sz-1",
+    "epochClientId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    "epochRevision": 1
+  },
+  "validPendingReplayPayload": {
+    "trainingSetFilename": "000001.SZ_1756656000.ZIP",
+    "trainingSetSchemaVersion": 3,
+    "globalTickIndex": 18,
+    "upperPeriod": "daily",
+    "lowerPeriod": "60m",
+    "positionData": "e30=",
+    "cashBalance": 100000.0,
+    "feeSnapshot": {
+      "commissionRate": 0.00025,
+      "minCommissionEnabled": true
+    },
+    "tradeOperations": [],
+    "lossyRaw": "[]",
+    "startedAt": 1730000010000,
+    "accumulatedCapital": 99000.0,
+    "drawdown": {
+      "peakCapital": 100000.0,
+      "maxDrawdown": 0.01
+    },
+    "drawingDefaultStyle": null,
+    "periodPaneStateRaw": "{\"activePanel\":\"lower\",\"paneMode\":{\"kind\":\"single\",\"panel\":\"lower\"},\"periodOrder\":[\"daily\",\"60m\"],\"singlePaneReturnSide\":\"lower\"}",
+    "unknownFieldsRaw": null,
+    "recordClientId": "11111111-1111-4111-8111-111111111111"
+  }
+}
