@@ -355,6 +355,7 @@ struct MultiGridRenderAndSyncUIKitTests {
 
         // SinglePanePeriodBar disables return-to-dual when onReturnToDual == nil (explicit 1x1),
         // while keeping return-to-dual active when allowsReturnToDual == true (inherited / Split View)
+        var didReturnToDual = false
         let explicitSingleBar = SinglePanePeriodBar(
             periods: [.m5, .m15, .daily],
             currentPeriod: .daily,
@@ -364,33 +365,117 @@ struct MultiGridRenderAndSyncUIKitTests {
         .frame(width: 768)
         let explicitBarRenderer = ImageRenderer(content: explicitSingleBar)
         explicitBarRenderer.scale = 1
-        #expect(explicitBarRenderer.uiImage != nil)
+        let explicitBarPng = explicitBarRenderer.uiImage?.pngData()
+        #expect(explicitBarPng != nil)
+
+        let returnableSingleBar = SinglePanePeriodBar(
+            periods: [.m5, .m15, .daily],
+            currentPeriod: .daily,
+            onSelectPeriod: { _ in },
+            onReturnToDual: { didReturnToDual = true }
+        )
+        .frame(width: 768)
+        let returnableBarRenderer = ImageRenderer(content: returnableSingleBar)
+        returnableBarRenderer.scale = 1
+        let returnableBarPng = returnableBarRenderer.uiImage?.pngData()
+        #expect(returnableBarPng != nil)
+        #expect(explicitBarPng != returnableBarPng)
 
         let explicitSingleEngine = Self.makeMultiPeriodEngine(paneMode: .single(.upper), activePanel: .upper, config: mixedConfig)
-        var didReturnToDual = false
-        let guardedPanels = ChartPanelsContainer(
+        let defaultSingleEngine = Self.makeMultiPeriodEngine(paneMode: .single(.upper), activePanel: .upper, config: mixedConfig)
+        func makeChartPanels(
+            engine targetEngine: TrainingEngine,
+            allowsReturnToDual: Bool,
+            onReturnToDualAction: (() -> Void)?
+        ) -> ChartPanelsContainer<Color, Color> {
+            ChartPanelsContainer(
+                engine: targetEngine,
+                stylePanelVisible: false,
+                scheme: .light,
+                stylePanelPosition: .bottom,
+                style: DrawingDefaultStyle(),
+                styleEnabled: true,
+                toolType: .horizontal,
+                onStyleChange: { _ in },
+                onSelectTool: { _ in },
+                onTogglePosition: {},
+                allowsReturnToDual: allowsReturnToDual,
+                onReturnToDual: onReturnToDualAction,
+                deviceFamily: .padOrDesktop,
+                upperPanel: { Color.clear },
+                lowerPanel: { Color.clear }
+            )
+        }
+
+        let guardedContainer = makeChartPanels(
             engine: explicitSingleEngine,
-            stylePanelVisible: false,
-            scheme: .light,
-            stylePanelPosition: .bottom,
-            style: DrawingDefaultStyle(),
-            styleEnabled: true,
-            toolType: .horizontal,
-            onStyleChange: { _ in },
-            onSelectTool: { _ in },
-            onTogglePosition: {},
             allowsReturnToDual: false,
-            onReturnToDual: { didReturnToDual = true },
-            deviceFamily: .padOrDesktop,
-            upperPanel: { Color.clear.frame(height: 200) },
-            lowerPanel: { Color.clear.frame(height: 200) }
+            onReturnToDualAction: { didReturnToDual = true }
         )
-        .frame(width: 768, height: 600)
-        let guardedRenderer = ImageRenderer(content: guardedPanels)
-        guardedRenderer.scale = 1
-        #expect(guardedRenderer.uiImage != nil)
+        let returnableContainer = makeChartPanels(
+            engine: explicitSingleEngine,
+            allowsReturnToDual: true,
+            onReturnToDualAction: { didReturnToDual = true }
+        )
+        let defaultReturnableContainer = makeChartPanels(
+            engine: defaultSingleEngine,
+            allowsReturnToDual: true,
+            onReturnToDualAction: nil
+        )
+
+        let guardedBarRenderer = ImageRenderer(content: guardedContainer.singlePanePeriodBar.frame(width: 768))
+        guardedBarRenderer.scale = 1
+        let guardedBarPng = guardedBarRenderer.uiImage?.pngData()
+        let returnableContainerBarRenderer = ImageRenderer(content: returnableContainer.singlePanePeriodBar.frame(width: 768))
+        returnableContainerBarRenderer.scale = 1
+        let returnableContainerBarPng = returnableContainerBarRenderer.uiImage?.pngData()
+        #expect(guardedBarPng != nil)
+        #expect(returnableContainerBarPng != nil)
+        #expect(guardedBarPng != returnableContainerBarPng)
+
+        let guardedSmokeRenderer = ImageRenderer(content: guardedContainer.frame(width: 768, height: 600))
+        guardedSmokeRenderer.scale = 1
+        #expect(guardedSmokeRenderer.uiImage != nil)
+
+        #expect(guardedContainer.resolvedReturnToDualAction(for: .upper) == nil)
         #expect(!didReturnToDual)
         #expect(explicitSingleEngine.paneMode == .single(.upper))
+
+        let returnAction = returnableContainer.resolvedReturnToDualAction(for: .upper)
+        #expect(returnAction != nil)
+        returnAction?()
+        #expect(didReturnToDual)
+
+        let defaultReturnAction = defaultReturnableContainer.resolvedReturnToDualAction(for: .upper)
+        #expect(defaultReturnAction != nil)
+        defaultReturnAction?()
+        #expect(defaultSingleEngine.paneMode == .dual)
+
+        // Positive & negative controls for PadGridSyncDecision.isExplicitSingleCell and toggle-back round-trips
+        #expect(PadGridSyncDecision.isExplicitSingleCell(
+            deviceFamily: .padOrDesktop,
+            containerSize: CGSize(width: 768, height: 1024),
+            config: mixedConfig
+        ))
+        #expect(!PadGridSyncDecision.isExplicitSingleCell(
+            deviceFamily: .padOrDesktop,
+            containerSize: CGSize(width: 1024, height: 768),
+            config: mixedConfig
+        ))
+        #expect(mixedEngine.togglePaneMode(for: .upper) == .switched(.single(.upper)))
+        #expect(mixedEngine.togglePaneMode(for: .upper) == .switched(.dual))
+        #expect(mixedEngine.paneMode == .dual)
+
+        let grid3x3Config = MultiGridLayoutConfig(portraitTemplate: .grid3x3, landscapeTemplate: .grid3x3)
+        #expect(!PadGridSyncDecision.isExplicitSingleCell(
+            deviceFamily: .padOrDesktop,
+            containerSize: CGSize(width: 375, height: 900),
+            config: grid3x3Config
+        ))
+        let splitViewEngine = Self.makeMultiPeriodEngine(paneMode: .dual, activePanel: .upper, config: grid3x3Config)
+        #expect(splitViewEngine.togglePaneMode(for: .upper) == .switched(.single(.upper)))
+        #expect(splitViewEngine.togglePaneMode(for: .upper) == .switched(.dual))
+        #expect(splitViewEngine.paneMode == .dual)
     }
 
     // MARK: - Block 4: CrosshairSyncBridge through real ChartContainerView.Coordinator instances

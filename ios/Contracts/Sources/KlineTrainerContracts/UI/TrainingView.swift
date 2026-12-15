@@ -2185,8 +2185,19 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
             }
     }
 
+    func resolvedReturnToDualAction(for visiblePanel: PanelId) -> (() -> Void)? {
+        guard allowsReturnToDual else { return nil }
+        return {
+            if let onReturnToDual {
+                onReturnToDual()
+            } else {
+                _ = engine.togglePaneMode(for: visiblePanel)
+            }
+        }
+    }
+
     @ViewBuilder
-    private var singlePanePeriodBar: some View {
+    var singlePanePeriodBar: some View {
         if case .single(let visiblePanel) = engine.paneMode {
             SinglePanePeriodBar(
                 periods: engine.availableSessionPeriodOrder,
@@ -2198,13 +2209,7 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
                         engine.selectSinglePanePeriod(period)
                     }
                 },
-                onReturnToDual: allowsReturnToDual ? {
-                    if let onReturnToDual {
-                        onReturnToDual()
-                    } else {
-                        _ = engine.togglePaneMode(for: visiblePanel)
-                    }
-                } : nil,
+                onReturnToDual: resolvedReturnToDualAction(for: visiblePanel),
                 barHeight: singlePanePeriodBarHeight,
                 horizontalLeadingInset: horizontalLeadingInset,
                 horizontalTrailingInset: horizontalTrailingInset
