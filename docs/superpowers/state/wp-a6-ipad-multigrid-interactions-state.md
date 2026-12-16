@@ -8,7 +8,7 @@
 - **Workflow Level**: `W3 — Full` (`workflow-routing` V1.1.1)
 - **Review Tier**: `L2 — Deep` (`review-routing` V1.8.2; 3 soft / 6 hard default rounds per gate; cumulative author family: `google`)
 - **Current Stage**: `pre_pr_passed_ready_for_pr`
-- **Reviewed Code Commit (`HEAD` at Pre-PR Review)**: `64c964ad93808af8f6d5a05703859da11ee01bb5` (portrait 3-row middle-row centering `90ccf57b..64c964ad` atop L2-passed `097ef76b`)
+- **Reviewed Code Commit (`HEAD` at Pre-PR Review)**: `a2795049a14e42a8c3f112a51848a4658019ed29` (static lint & complexity cleanup `64c964ad..a2795049` atop L2-passed `64c964ad`)
 - **Authoritative Spec**: `docs/superpowers/specs/2026-12-16-wp-a6-ipad-multigrid-interactions-design.md` (v2 — `PASS` R2)
 - **Authoritative Plan**: `docs/superpowers/plans/2026-12-16-wp-a6-ipad-multigrid-interactions.md` (v3 — `PASS` R3)
 
@@ -61,7 +61,7 @@
 - [x] Slice 5: 9-pane (`3×3`) render isolation & cross-cell drawing shield hardening (`ChartContainerView`, `DrawingSession`, `TrainingView`)
 - [x] Comprehensive Unit + UIKit tests & Catalyst baseline sync (`3069` swift-testing / `281` UIKit / `128` XCTest)
 - [x] Full verification gates (`swift test`, `catalyst-gate.test.sh`, `catalyst-gate.sh`, `quality-check.sh`, iOS/iPadOS Simulator `xcodebuild`)
-- [x] L2 Pre-PR Review (`PASS` R2 at `d5403d43`, and follow-up UX polish L2 `PASS` R2 at `097ef76b`) & PR #298 delivery with non-programmer Chinese real-device acceptance checklist
+- [x] L2 Pre-PR Review (`PASS` R2 at `d5403d43`, follow-up UX polish L2 `PASS` R2 at `097ef76b`, 3-row center dock L2 `PASS` R1 at `64c964ad`, static/complexity cleanup L2 `PASS` R1 at `a2795049`) & PR #298 delivery with non-programmer Chinese real-device acceptance checklist
 - [x] Real-device iPad mini UX polish: left-aligned fused period badge & whole-top-bar tap-to-zoom without `1·` slot numbering, compact indicator legends, distance-paced multi-grid swipe + `.grid2x1` 2-row conveyor, and portrait multi-grid row-dodging drawing style panel
 
 ## 4. Independent Review Ledgers (L2 — Deep)
@@ -191,7 +191,21 @@
   - Budget extensions: `none`
   - Unresolved blockers: `none`
 
-## 5. Final Verification Evidence (`64c964ad`)
+### 4.6 Pre-PR Review (Static Lint & Complexity Cleanup `64c964ad..a2795049`)
+- Status: **`PASS`** (Round 1 closed cleanly at reviewed code commit `a2795049a14e42a8c3f112a51848a4658019ed29`)
+- Round 1:
+  - Review: Static lint & complexity cleanup (`feat/wp-a6-ipad-multigrid-interactions`, `72747ff3..a2795049`)
+  - Tier: `L2 — Deep`
+  - Reviewer requested: `omp / opencode-go / glm-5.3 / high` -> fallback `omp / kimi-code / k3.1-pro / high`
+  - Runtime observed: `providers=['kimi-code']`, `models=['k3.1-pro']`, `115` read-only tool calls, exit `0`, 2m49s, `stopReason='stop'`
+  - Outcome: **`PASS`** (`VERDICT: PASS` — 0 Critical/Major/Minor findings; zero semantic drift, zero concurrency/observation hazards, all source guards intact)
+  - Rounds: `1 / 3 / 6`
+  - Failed invocations: `1` (`opencode-go/glm-5.3` HTTP 402 limit used up)
+  - Fallback / escalation: Pool fallback `opencode-go` -> `kimi-code`
+  - Budget extensions: `none`
+  - Unresolved blockers: `none`
+
+## 5. Final Verification Evidence (`a2795049`)
 - **Host `swift test --package-path ios/Contracts --disable-sandbox`**:
   - `KlineTrainerContractsTests` + `KlineTrainerPersistenceTests`: `2789` swift-testing (`341` suites) + all Persistence XCTests passed — `0` failures
   - `0` compiler warnings in `ios/Contracts/Sources/`
@@ -200,8 +214,8 @@
   - `.github/scripts/uikit-expected-tests.py` = `281/281` synced across `catalyst-uikit-baseline.txt`, `catalyst-total-baseline.txt` (`3069`), `fixtures/pass-main-current.log`, `fixtures/all-passed.tests.json`, `catalyst-gate.test.sh`, and `docs/superpowers/acceptance/2026-09-01-finalize-alert-truthful-exit.md`
   - `bash .github/scripts/catalyst-gate.sh /tmp/catalyst-build.log` -> `GATE PASS` (`3069` tests in `377` suites)
   - `bash .github/scripts/catalyst-gate.test.sh` -> `结果：58 通过，0 失败`
-- **Incremental Swift Lint** (`scripts/quality-check.sh --incremental --swift --base origin/main --enforce-mode lint`):
-  - `blocking=0 advisory=132 pre_existing=221 fp_filtered=0`
+- **Incremental Swift Lint** (`scripts/quality-check.sh --incremental --swift --shell --base origin/main --enforce-mode lint`):
+  - `blocking=0 advisory=53 pre_existing=239 fp_filtered=0` (down from `advisory=132`: `Sources/` `90 -> 11`, `Tests/` `42`)
 - **iOS / iPadOS Simulator Builds** (`IPHONEOS_DEPLOYMENT_TARGET = 17.6`):
   - Package `KlineTrainerContracts` (`generic/platform=iOS Simulator`): `** BUILD SUCCEEDED **`, `0` `Sources/` warnings
   - App `ios/KlineTrainer/KlineTrainer.xcodeproj` (`KlineTrainer`, `generic/platform=iOS Simulator`): `** BUILD SUCCEEDED **`, `0` `Sources/` warnings
