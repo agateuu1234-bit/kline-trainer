@@ -74,7 +74,7 @@ extension DrawingLoupeLayout {
         }
 
         let resolvedOrientation = containerOrientation
-            ?? MultiGridLayoutResolver.orientation(for: safeRect.size)
+            ?? (safeRect.size.width > safeRect.size.height ? .landscape : .portrait)
         let column = slotIndex % template.columns
         let row = slotIndex / template.columns
 

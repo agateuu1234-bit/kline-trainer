@@ -264,6 +264,23 @@ struct DrawingLoupeMultiGridTests {
         ) == nil)
     }
 
+    @Test("Square container bounds resolve to portrait row-based loupe placement rather than landscape columns")
+    func squareContainerResolvesToPortraitRowBasedPlacement() throws {
+        let squareBounds = CGRect(x: 0, y: 0, width: 800, height: 800)
+        let rect = try #require(DrawingLoupeLayout.multiGridLoupeFrame(
+            template: .grid3x3,
+            sourcePanel: .cell6,
+            containerBounds: squareBounds,
+            containerOrientation: nil,
+            handedness: .rightHanded,
+            topSafeInset: 24
+        ))
+        let rowHeight = squareBounds.height / 3.0
+        #expect(abs(rect.width - (squareBounds.width - inset * 2)) < 0.01)
+        #expect(abs(rect.minY - (rowHeight + inset)) < 0.01)
+        #expect(abs(rect.height - (rowHeight - inset * 2)) < 0.01)
+    }
+
     #if canImport(UIKit)
     @MainActor
     @Test("DrawingLoupeHostView.Coordinator resolves both .multiGrid and zoomed .single(.cell4) frames cleanly")
@@ -321,13 +338,19 @@ struct DrawingLoupeMultiGridTests {
             lowerFrame: nil,
             paneMode: .multiGrid(.grid3x3),
             deviceFamily: .padOrDesktop,
-            containerOrientation: .landscape,
             handedness: .leftHanded
         )
         let multiCoordinator = multiHost.makeCoordinator()
         let multiRect = try #require(multiCoordinator.resolvedLoupeFrame(for: stateCell4, in: container))
         let colWidth = landscapeBounds.width / 3.0
         #expect(abs(multiRect.minX - (colWidth * 2 + inset)) < 0.01)
+
+        // Portrait container bounds resolve via portrait row-based rule directly from container.bounds (ignoring handedness)
+        let portraitContainer = DrawingLoupeContainerView(frame: CGRect(x: 0, y: 0, width: 760, height: 820))
+        let portraitRect = try #require(multiCoordinator.resolvedLoupeFrame(for: stateCell4, in: portraitContainer))
+        #expect(abs(portraitRect.width - (760 - inset * 2)) < 0.01)
+        #expect(abs(portraitRect.minY - inset) < 0.01)
+        #expect(abs(portraitRect.height - (820.0 / 3.0 - inset * 2)) < 0.01)
 
         // Temporarily zoomed `.single(.cell4)` resolves using zoomedPanelFrame
         let zoomedFrame = CGRect(x: 0, y: 40, width: landscapeBounds.width, height: landscapeBounds.height - 40)

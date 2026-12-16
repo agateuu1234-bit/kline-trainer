@@ -88,16 +88,19 @@ extension TrainingEngine {
         return .switched(.single(target))
     }
 
-    /// Losslessly restores the multi-grid template and `multiGridWindowStartIndex` captured prior to
-    /// temporary `1×1` zoom, using pre-mutation period deltas to select drawing cleanup vs re-arm.
-    func restoreFromMultiGridTemporaryZoom(
-        _ restore: MultiGridZoomRestoreState,
-        currentVisiblePanel: PanelId
-    ) -> PaneToggleOutcome {
-        let preRestoreZoomedPeriod = period(of: currentVisiblePanel)
-        drawingSession.endNodeDrag()
-        setMultiGridZoomRestoreStateValue(nil)
+    private struct RestorePlan {
+        let clampedStart: Int
+        let visiblePanels: [PanelId]
+        let nextSlotPeriods: [PanelId: Period]
+        let restoredActivePanel: PanelId
+        let zoomedCellPeriodChanged: Bool
+    }
 
+    private func resolvedRestorePlan(
+        for restore: MultiGridZoomRestoreState,
+        currentVisiblePanel: PanelId
+    ) -> RestorePlan {
+        let preRestoreZoomedPeriod = period(of: currentVisiblePanel)
         let available = availableSessionPeriodOrder
         let template = restore.template
         let visiblePanels = template.panelIds
@@ -125,6 +128,58 @@ extension TrainingEngine {
         let zoomedCellPeriodChanged = (preRestoreZoomedPeriod != restore.originPeriod)
             || (nextSlotPeriods[restoredActivePanel] != preRestoreZoomedPeriod)
             || (nextSlotPeriods[currentVisiblePanel] != preRestoreZoomedPeriod)
+
+        return RestorePlan(
+            clampedStart: clampedStart,
+            visiblePanels: visiblePanels,
+            nextSlotPeriods: nextSlotPeriods,
+            restoredActivePanel: restoredActivePanel,
+            zoomedCellPeriodChanged: zoomedCellPeriodChanged
+        )
+    }
+
+    /// Returns whether toggling/restoring pane mode on `panel` invalidates the active drawing draft's
+    /// slot or period and therefore requires user confirmation before proceeding.
+    public func togglePaneRequiresDraftConfirmation(for panel: PanelId) -> Bool {
+        guard DrawingEditRouter.hasUnfinishedDraft(engine: self) else { return false }
+        switch paneMode {
+        case .multiGrid(let template):
+            guard template.cellCount > 1 else { return false }
+            let visible = template.panelIds
+            let target = visible.contains(panel)
+                ? panel
+                : (visible.contains(activePanel) ? activePanel : (visible.first ?? .upper))
+            return drawingSession.pendingAnchorPanel != target
+        case .single(let visiblePanel):
+            guard let restore = multiGridZoomRestoreState else {
+                // Legacy dual <-> single always confirms unfinished drafts.
+                return true
+            }
+            let plan = resolvedRestorePlan(for: restore, currentVisiblePanel: visiblePanel)
+            return plan.zoomedCellPeriodChanged
+                || drawingSession.pendingAnchorPanel != visiblePanel
+                || !plan.visiblePanels.contains(visiblePanel)
+        case .dual:
+            return true
+        }
+    }
+
+    /// Losslessly restores the multi-grid template and `multiGridWindowStartIndex` captured prior to
+    /// temporary `1×1` zoom, using pre-mutation period deltas to select drawing cleanup vs re-arm.
+    func restoreFromMultiGridTemporaryZoom(
+        _ restore: MultiGridZoomRestoreState,
+        currentVisiblePanel: PanelId
+    ) -> PaneToggleOutcome {
+        let plan = resolvedRestorePlan(for: restore, currentVisiblePanel: currentVisiblePanel)
+        let template = restore.template
+        let visiblePanels = plan.visiblePanels
+        let clampedStart = plan.clampedStart
+        let nextSlotPeriods = plan.nextSlotPeriods
+        let restoredActivePanel = plan.restoredActivePanel
+        let zoomedCellPeriodChanged = plan.zoomedCellPeriodChanged
+
+        drawingSession.endNodeDrag()
+        setMultiGridZoomRestoreStateValue(nil)
 
         if drawingSession.isTextEditingActive,
            zoomedCellPeriodChanged || drawingSession.activeTextEdit?.panel != restoredActivePanel {

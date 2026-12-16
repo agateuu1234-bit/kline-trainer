@@ -329,4 +329,81 @@ struct MultiGridZoomEngineTests {
         let engine = try await coord.startNewNormalSession()
         #expect(engine.padSubChartCapacityConfig == customSettings.padSubChartCapacityConfig)
     }
+
+    @Test("Same-cell zoom and unchanged-period restore skip draft alert and preserve pending anchors; different cell/period require confirmation")
+    func togglePaneDraftConfirmationPreservesSameCellAndUnchangedPeriod() {
+        let engine = makeEngine(paneMode: .multiGrid(.grid2x2), activePanel: .cell2)
+        engine.toggleDrawingMode()
+        let pCell2 = engine.period(of: .cell2)
+        engine.drawingSession.addAnchor(
+            DrawingAnchor(period: pCell2, candleIndex: 10, price: 100),
+            panel: .cell2
+        )
+        #expect(DrawingEditRouter.hasUnfinishedDraft(engine: engine) == true)
+
+        // Same-cell zoom preserves draft without confirmation; different cell requires confirmation
+        #expect(engine.togglePaneRequiresDraftConfirmation(for: .cell2) == false)
+        #expect(engine.togglePaneRequiresDraftConfirmation(for: .cell3) == true)
+        #expect(engine.togglePaneMode(for: .cell2) == .switched(.single(.cell2)))
+        #expect(engine.drawingSession.pendingAnchors.count == 1)
+        #expect(engine.drawingSession.pendingAnchorPanel == .cell2)
+
+        // Unchanged-period restore preserves draft without confirmation
+        #expect(engine.togglePaneRequiresDraftConfirmation(for: .cell2) == false)
+        #expect(engine.togglePaneMode(for: .cell2) == .switched(.multiGrid(.grid2x2)))
+        #expect(engine.drawingSession.pendingAnchors.count == 1)
+        #expect(engine.drawingSession.pendingAnchorPanel == .cell2)
+
+        // Re-zoom .cell2, switch period to .daily -> restore changes period -> requires confirmation
+        #expect(engine.togglePaneMode(for: .cell2) == .switched(.single(.cell2)))
+        engine.selectSinglePanePeriod(.daily)
+        engine.drawingSession.addAnchor(
+            DrawingAnchor(period: .daily, candleIndex: 12, price: 101),
+            panel: .cell2
+        )
+        #expect(engine.togglePaneRequiresDraftConfirmation(for: .cell2) == true)
+
+        // Legacy 2-pane .dual <-> .single always requires confirmation
+        let legacyEngine = makeEngine(paneMode: .dual, activePanel: .upper)
+        legacyEngine.toggleDrawingMode()
+        legacyEngine.drawingSession.addAnchor(
+            DrawingAnchor(period: legacyEngine.upperPanel.period, candleIndex: 10, price: 100),
+            panel: .upper
+        )
+        #expect(legacyEngine.togglePaneRequiresDraftConfirmation(for: .upper) == true)
+        #expect(legacyEngine.togglePaneMode(for: .upper) == .switched(.single(.upper)))
+        #expect(legacyEngine.togglePaneRequiresDraftConfirmation(for: .upper) == true)
+    }
+
+    @Test("Temporary 1x1 zoom preserves active red border while explicit 1x1 and legacy single-pane hide it")
+    func temporaryZoomPreservesActiveRedBorderOnly() {
+        #expect(TrainingPanelHighlight.shouldShowRedBorder(
+            showsActivePanelHighlight: true,
+            paneMode: .single(.cell4),
+            panel: .cell4,
+            activePanel: .cell4,
+            isTemporarilyZoomedFromMultiGrid: true
+        ) == true)
+        #expect(TrainingPanelHighlight.shouldShowRedBorder(
+            showsActivePanelHighlight: true,
+            paneMode: .single(.cell4),
+            panel: .cell3,
+            activePanel: .cell4,
+            isTemporarilyZoomedFromMultiGrid: true
+        ) == false)
+        #expect(TrainingPanelHighlight.shouldShowRedBorder(
+            showsActivePanelHighlight: true,
+            paneMode: .multiGrid(.grid1x1),
+            panel: .upper,
+            activePanel: .upper,
+            isTemporarilyZoomedFromMultiGrid: false
+        ) == false)
+        #expect(TrainingPanelHighlight.shouldShowRedBorder(
+            showsActivePanelHighlight: true,
+            paneMode: .single(.upper),
+            panel: .upper,
+            activePanel: .upper,
+            isTemporarilyZoomedFromMultiGrid: false
+        ) == false)
+    }
 }

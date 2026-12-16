@@ -140,4 +140,76 @@ struct PadSubChartCapacityTests {
             ) == 2)
         }
     }
+
+    @Test("RenderStateBuilder fallback respects formFactorOverride and orientationOverride for iPad single/dual")
+    @MainActor
+    func renderStateBuilderSingleDualRespectsFormFactorOverride() {
+        let now: Int64 = 1_700_000_000
+        let count = 120
+        let m1Candles = (0..<count).map { i in
+            KLineCandle(
+                period: .m1,
+                datetime: now + Int64(i) * 60,
+                open: 100, high: 104, low: 96, close: 101, volume: 1000,
+                amount: nil, ma66: nil, bollUpper: nil, bollMid: nil, bollLower: nil,
+                macdDiff: nil, macdDea: nil, macdBar: nil,
+                globalIndex: i, endGlobalIndex: i
+            )
+        }
+        let dailyCandles = (0..<count).map { i in
+            KLineCandle(
+                period: .daily,
+                datetime: now + Int64(i) * 86400,
+                open: 100, high: 104, low: 96, close: 101, volume: 1000,
+                amount: nil, ma66: nil, bollUpper: nil, bollMid: nil, bollLower: nil,
+                macdDiff: nil, macdDea: nil, macdBar: nil,
+                globalIndex: nil, endGlobalIndex: i
+            )
+        }
+        let fees = FeeSnapshot(commissionRate: 0.0001, minCommissionEnabled: true)
+        let engine = TrainingEngine(
+            flow: NormalFlow(fees: fees, maxTick: count - 1),
+            allCandles: [.m1: m1Candles, .daily: dailyCandles],
+            maxTick: count - 1,
+            initialTick: count - 1,
+            initialCapital: 100_000,
+            initialCashBalance: 100_000,
+            initialUpperPeriod: .daily,
+            initialLowerPeriod: .m1,
+            initialSessionPeriodOrder: [.m1, .daily],
+            initialPaneMode: .single(.upper)
+        )
+        var subConfig = ChartIndicatorConfig.default
+        subConfig.setSubChartSlot(0, items: [.vol])
+        subConfig.setSubChartSlot(1, items: [.macd])
+        subConfig.setSubChartSlot(2, items: [.rsi])
+        engine.chartIndicatorConfig = subConfig
+        engine.padSubChartCapacityConfig = PadSubChartCapacityConfig(landscape1Row: .zero)
+
+        let padSingleZero = RenderStateBuilder.make(
+            engine: engine,
+            panel: .upper,
+            bounds: CGRect(x: 0, y: 0, width: 900, height: 600),
+            crosshairInput: CrosshairRenderInput(),
+            options: RenderBuildOptions(
+                formFactorOverride: .largeTabletOrDesktop,
+                orientationOverride: .landscape
+            )
+        )
+        #expect(!padSingleZero.visibleCandles.isEmpty)
+        #expect(padSingleZero.frames.subCharts.isEmpty)
+
+        let phoneSingle = RenderStateBuilder.make(
+            engine: engine,
+            panel: .upper,
+            bounds: CGRect(x: 0, y: 0, width: 900, height: 600),
+            crosshairInput: CrosshairRenderInput(),
+            options: RenderBuildOptions(
+                formFactorOverride: .compactPhone,
+                orientationOverride: .landscape
+            )
+        )
+        #expect(!phoneSingle.visibleCandles.isEmpty)
+        #expect(phoneSingle.frames.subCharts.count == 3)
+    }
 }

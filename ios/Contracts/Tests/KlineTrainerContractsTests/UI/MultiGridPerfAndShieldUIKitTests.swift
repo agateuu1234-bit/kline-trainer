@@ -302,5 +302,43 @@ struct MultiGridPerfAndShieldUIKitTests {
         bar.onReturnToDual?()
         #expect(returned == true)
     }
+
+    @Test("Zoomed cell TradeActionBar & ReviewControlBar display zoomed period before and after zoomed switch")
+    func zoomedBarsDisplayZoomedPeriodBeforeAndAfterSwitch() {
+        let engine = Self.make9PeriodEngine(paneMode: .multiGrid(.grid2x3))
+        let cell4Period = engine.period(of: .cell4)
+        let lowerPeriod = engine.period(of: .lower)
+        #expect(cell4Period != lowerPeriod)
+
+        #expect(engine.togglePaneMode(for: .cell4) == .switched(.single(.cell4)))
+        let initialVisible = engine.paneMode.visiblePanels.map { ($0, engine.period(of: $0)) }
+        #expect(TradeActionBar.resolvedSinglePeriodLabel(
+            visiblePanel: .cell4,
+            upperPeriod: engine.upperPanel.period,
+            lowerPeriod: engine.lowerPanel.period,
+            visiblePanelPeriods: initialVisible
+        ) == cell4Period.shortLabel)
+        #expect(ReviewControlBar.resolvedSinglePeriodLabel(
+            visiblePanel: .cell4,
+            upperPeriod: engine.upperPanel.period,
+            lowerPeriod: engine.lowerPanel.period,
+            visiblePanelPeriods: initialVisible
+        ) == cell4Period.shortLabel)
+
+        engine.selectSinglePanePeriod(.weekly)
+        let switchedVisible = engine.paneMode.visiblePanels.map { ($0, engine.period(of: $0)) }
+        #expect(TradeActionBar.resolvedSinglePeriodLabel(
+            visiblePanel: .cell4,
+            upperPeriod: engine.upperPanel.period,
+            lowerPeriod: engine.lowerPanel.period,
+            visiblePanelPeriods: switchedVisible
+        ) == Period.weekly.shortLabel)
+        #expect(ReviewControlBar.resolvedSinglePeriodLabel(
+            visiblePanel: .cell4,
+            upperPeriod: engine.upperPanel.period,
+            lowerPeriod: engine.lowerPanel.period,
+            visiblePanelPeriods: switchedVisible
+        ) == Period.weekly.shortLabel)
+    }
 }
 #endif

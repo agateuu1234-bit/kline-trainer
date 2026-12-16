@@ -1398,9 +1398,6 @@ public struct TrainingView: View {
                              horizontalLeadingInset: chartHorizontalInsets.leading,
                              horizontalTrailingInset: chartHorizontalInsets.trailing,
                              bottomBarHeight: effectiveBottomBarHeight,
-                             containerOrientation: viewportSize.width > 0 && viewportSize.height > 0
-                                 ? MultiGridLayoutResolver.orientation(for: viewportSize)
-                                 : nil,
                              landscapeHandedness: landscapeHandedness,
                              onHorizontalDualMetricsChanged: { upperWidth, totalWidth in
                                  landscapeDualUpperPanelWidth = upperWidth
@@ -1487,7 +1484,8 @@ public struct TrainingView: View {
                     showsActivePanelHighlight: showsActivePanelHighlight,
                     paneMode: engine.paneMode,
                     panel: id,
-                    activePanel: activePanel
+                    activePanel: activePanel,
+                    isTemporarilyZoomedFromMultiGrid: engine.isTemporarilyZoomedFromMultiGrid
                 ) {
                     let accent = activeChartSkin == .normal
                         ? Color.red
@@ -1670,8 +1668,9 @@ public struct TrainingView: View {
             guard engine.canSwitchPeriodCombo(direction: direction) else { return false }
         case .singlePane(let period):
             guard engine.canSelectSinglePanePeriod(period) else { return false }
-        case .togglePane:
+        case .togglePane(let panel):
             guard !isExplicitPadSingleCell else { return false }
+            guard engine.togglePaneRequiresDraftConfirmation(for: panel) else { return false }
         }
         engine.drawingSession.setDraftSwitchAlertShieldActive(true)
         pendingDraftPeriodSwitch = PendingDraftPeriodSwitch(
@@ -1878,7 +1877,6 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
     var horizontalLeadingInset: CGFloat = 0
     var horizontalTrailingInset: CGFloat = 0
     var bottomBarHeight: CGFloat = BottomBarMetrics.height
-    var containerOrientation: MultiGridOrientation? = nil
     var landscapeHandedness: LandscapeHandedness = .rightHanded
     var onHorizontalDualMetricsChanged: ((CGFloat?, CGFloat?) -> Void)? = nil
     var multiGridPanel: ((MultiGridTemplate) -> AnyView)? = nil
@@ -2096,7 +2094,6 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
                 deviceFamily: deviceFamily,
                 horizontalLeadingInset: horizontalLeadingInset, horizontalTrailingInset: horizontalTrailingInset,
                 singlePanePeriodBarHeight: singlePanePeriodBarHeight,
-                containerOrientation: containerOrientation,
                 handedness: landscapeHandedness,
                 zoomedPanelFrame: zoomedSinglePanelChartFrame
             )

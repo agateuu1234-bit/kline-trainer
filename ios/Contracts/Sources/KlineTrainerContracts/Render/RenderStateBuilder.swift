@@ -25,19 +25,25 @@ struct RenderBuildOptions {
     let panelStateOverride: PanelViewState?
     let previewPanelPeriods: (upper: Period, lower: Period)?
     let previewSlotPeriods: [PanelId: Period]?
+    let formFactorOverride: SubChartCapacityPolicy.ScreenFormFactor?
+    let orientationOverride: SubChartCapacityPolicy.ScreenOrientation?
 
     init(
         topBarStyle: MainLegendTopBarStyle = .legacyTrailingPeriod,
         maxVisibleSubCharts: Int? = nil,
         panelStateOverride: PanelViewState? = nil,
         previewPanelPeriods: (upper: Period, lower: Period)? = nil,
-        previewSlotPeriods: [PanelId: Period]? = nil
+        previewSlotPeriods: [PanelId: Period]? = nil,
+        formFactorOverride: SubChartCapacityPolicy.ScreenFormFactor? = nil,
+        orientationOverride: SubChartCapacityPolicy.ScreenOrientation? = nil
     ) {
         self.topBarStyle = topBarStyle
         self.maxVisibleSubCharts = maxVisibleSubCharts
         self.panelStateOverride = panelStateOverride
         self.previewPanelPeriods = previewPanelPeriods
         self.previewSlotPeriods = previewSlotPeriods
+        self.formFactorOverride = formFactorOverride
+        self.orientationOverride = orientationOverride
     }
 }
 
@@ -123,12 +129,20 @@ public enum RenderStateBuilder {
         let atomic = TrainingSetPeriodSemantics.resolveAtomicCandles(in: engine.allCandles)?.candles
         guard let currentIdx = effectiveCurrentCandleIndex(candles: candles, tick: tick, atomic: atomic) else { return .empty }
         let config = engine.effectiveChartIndicatorConfig
-        let usesPadCapacity = engine.paneMode.isMultiGrid || engine.isTemporarilyZoomedFromMultiGrid
         let inferredFormFactor: SubChartCapacityPolicy.ScreenFormFactor =
-            usesPadCapacity ? .largeTabletOrDesktop : .compactPhone
+            options.formFactorOverride ?? (
+                (engine.paneMode.isMultiGrid || engine.isTemporarilyZoomedFromMultiGrid)
+                    ? .largeTabletOrDesktop
+                    : .compactPhone
+            )
+        let usesPadCapacity = engine.paneMode.isMultiGrid
+            || engine.isTemporarilyZoomedFromMultiGrid
+            || inferredFormFactor == .largeTabletOrDesktop
+        let resolvedOrientation = options.orientationOverride
+            ?? SubChartCapacityPolicy.orientation(boundsSize: bounds.size)
         let capacityLimit = options.maxVisibleSubCharts ?? SubChartCapacityPolicy.maxVisibleSubCharts(
             paneMode: engine.paneMode,
-            orientation: SubChartCapacityPolicy.orientation(boundsSize: bounds.size),
+            orientation: resolvedOrientation,
             formFactor: inferredFormFactor,
             panelHeight: usesPadCapacity ? bounds.height : nil,
             customConfig: usesPadCapacity ? engine.padSubChartCapacityConfig : .default

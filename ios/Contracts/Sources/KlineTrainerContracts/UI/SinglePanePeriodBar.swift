@@ -8,9 +8,11 @@ public enum TrainingPanelHighlight {
         showsActivePanelHighlight: Bool,
         paneMode: PaneDisplayMode,
         panel: PanelId,
-        activePanel: PanelId
+        activePanel: PanelId,
+        isTemporarilyZoomedFromMultiGrid: Bool = false
     ) -> Bool {
-        showsActivePanelHighlight && paneMode.isMultiPanel && panel == activePanel
+        guard showsActivePanelHighlight, panel == activePanel else { return false }
+        return paneMode.isMultiPanel || isTemporarilyZoomedFromMultiGrid
     }
 }
 

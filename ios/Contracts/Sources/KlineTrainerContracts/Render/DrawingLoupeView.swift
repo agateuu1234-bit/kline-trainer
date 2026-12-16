@@ -369,7 +369,6 @@ struct DrawingLoupeHostView: UIViewRepresentable {
     var horizontalLeadingInset: CGFloat = 0
     var horizontalTrailingInset: CGFloat = 0
     var singlePanePeriodBarHeight: CGFloat = 0
-    var containerOrientation: MultiGridOrientation? = nil
     var handedness: LandscapeHandedness = .rightHanded
     var zoomedPanelFrame: CGRect? = nil
 
@@ -384,7 +383,6 @@ struct DrawingLoupeHostView: UIViewRepresentable {
             horizontalTrailingInset: horizontalTrailingInset
         )
         coordinator.singlePanePeriodBarHeight = singlePanePeriodBarHeight
-        coordinator.containerOrientation = containerOrientation
         coordinator.handedness = handedness
         coordinator.zoomedPanelFrame = zoomedPanelFrame
         return coordinator
@@ -403,7 +401,6 @@ struct DrawingLoupeHostView: UIViewRepresentable {
         coordinator.horizontalLeadingInset = horizontalLeadingInset
         coordinator.horizontalTrailingInset = horizontalTrailingInset
         coordinator.singlePanePeriodBarHeight = singlePanePeriodBarHeight
-        coordinator.containerOrientation = containerOrientation
         coordinator.handedness = handedness
         coordinator.zoomedPanelFrame = zoomedPanelFrame
         container.onBoundsChange = { [weak coordinator] in
@@ -429,7 +426,6 @@ struct DrawingLoupeHostView: UIViewRepresentable {
         coordinator.horizontalLeadingInset = horizontalLeadingInset
         coordinator.horizontalTrailingInset = horizontalTrailingInset
         coordinator.singlePanePeriodBarHeight = singlePanePeriodBarHeight
-        coordinator.containerOrientation = containerOrientation
         coordinator.handedness = handedness
         coordinator.zoomedPanelFrame = zoomedPanelFrame
         uiView.onBoundsChange = { [weak coordinator] in
@@ -458,7 +454,6 @@ struct DrawingLoupeHostView: UIViewRepresentable {
         var horizontalLeadingInset: CGFloat
         var horizontalTrailingInset: CGFloat
         var singlePanePeriodBarHeight: CGFloat = 0
-        var containerOrientation: MultiGridOrientation? = nil
         var handedness: LandscapeHandedness = .rightHanded
         var zoomedPanelFrame: CGRect? = nil
         var previousSinglePaneCorner: LoupeCorner?
@@ -550,7 +545,7 @@ struct DrawingLoupeHostView: UIViewRepresentable {
                     template: template,
                     sourcePanel: state.sourcePanel,
                     containerBounds: container.bounds,
-                    containerOrientation: containerOrientation,
+                    containerOrientation: nil,
                     handedness: handedness,
                     fingerPointInPanel: state.focalPointInPanel,
                     previousCorner: previousSinglePaneCorner,
