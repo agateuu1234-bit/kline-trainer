@@ -415,8 +415,15 @@ def test_cloud_and_nas_runbooks_sync_with_code_and_close_m1() -> None:
     ):
         assert token in nas_runbook, f"NAS runbook 缺少关键文本: {token!r}"
     assert "app.scheduler_main --once" not in nas_runbook, "scheduler_main 不支持 --once 参数，必须使用命名容器超时停止"
+    for drain_token in (
+        "docker run -d --name nas-apple-drain --network kline-trainer_default --env-file",
+        "objid=1110727917",
+        "next_retry_at <= NOW()",
+        "State.Running",
+    ):
+        assert drain_token in nas_runbook, f"NAS 0009 排空缺少关键门禁文本: {drain_token!r}"
 
-    # 验证 RP-5 Step 5B-1 单调保留 EVER_EXPOSED=1、同一活动 OP_ID 且不在写保护下跑 P15
+    # 验证 RP-5 Step 5B-1 单调保留 EVER_EXPOSED=1、同一活动 OP_ID 且不在写保护下跑 P15，且 Step 5B-2 完整拷贝 BACKUP_SHA256
     rp5_pos = nas_runbook.find("| **`RP-5`")
     rp1_pos = nas_runbook.find("| **`RP-1`")
     assert 0 <= rp5_pos < rp1_pos
@@ -424,28 +431,43 @@ def test_cloud_and_nas_runbooks_sync_with_code_and_close_m1() -> None:
     assert "同一活动 `OP_ID`" in rp5_row
     assert "永远保持 `EVER_EXPOSED=1`" in rp5_row
     assert "POST_OPEN_BACKUP_FILE" in rp5_row
+    assert "BACKUP_SHA256=$POST_OPEN_BACKUP_SHA256" in rp5_row
     assert "严禁**在写保护的 `RP-5B-1` 下自动运行破坏性 `P15`" in rp5_row
 
 
 def test_rp_classifier_ever_exposed_prevents_regression_to_rp4() -> None:
-    """行为校验：EVER_EXPOSED=1 在 Step 5B-1 归零 CUTOVER_ATTEMPTED 后再次中断仍必回 RP-5 而不会落入 RP-4。"""
-    def classify(*, ever_exposed: bool, cutover_attempted: bool, cutover_opened: bool, ingress_active: bool, api_running: bool, backup_ok: bool, same_target_stage: bool) -> str:
+    """行为校验：EVER_EXPOSED=1 与 RP-5B-2 交接 BACKUP_SHA256 状态机路径。"""
+    def classify(*, ever_exposed: bool, cutover_attempted: bool, cutover_opened: bool, ingress_active: bool, api_running: bool, backup_ok: bool, schema_stage: str, starting_stage: str, target_stage: str) -> str:
         if cutover_opened and not cutover_attempted:
             return "HARD_STOP"
-        if same_target_stage and not ever_exposed and not cutover_attempted and not cutover_opened and not backup_ok:
+        same_target = schema_stage == target_stage
+        same_start = schema_stage == starting_stage
+        if schema_stage != starting_stage and not ever_exposed and not cutover_attempted and not cutover_opened and not backup_ok:
             return "HARD_STOP"
-        if ever_exposed or cutover_opened or cutover_attempted or (ingress_active and same_target_stage):
+        if ever_exposed or cutover_opened or cutover_attempted or (ingress_active and same_target):
             return "RP-5"
-        if same_target_stage and not ingress_active and backup_ok:
+        if same_start and (ingress_active or api_running or not backup_ok):
+            return "RP-1"
+        if same_start and not ingress_active and not api_running and backup_ok:
+            return "RP-2"
+        if same_target and not ingress_active and backup_ok:
             return "RP-4"
-        return "OTHER"
+        if not ingress_active and backup_ok:
+            return "RP-3A"
+        return "RP-3B"
 
     # Step 5B-1 清零本轮 CUTOVER_ATTEMPTED=0 但单调保留 EVER_EXPOSED=1 时中断 -> 必须命中 RP-5，而非 RP-4
-    assert classify(ever_exposed=True, cutover_attempted=False, cutover_opened=False, ingress_active=False, api_running=True, backup_ok=True, same_target_stage=True) == "RP-5"
+    assert classify(ever_exposed=True, cutover_attempted=False, cutover_opened=False, ingress_active=False, api_running=True, backup_ok=True, schema_stage="AT_0011", starting_stage="AT_0007", target_stage="AT_0011") == "RP-5"
     # 重设 CUTOVER_ATTEMPTED=1 后再次中断 -> 同样命中 RP-5
-    assert classify(ever_exposed=True, cutover_attempted=True, cutover_opened=False, ingress_active=False, api_running=True, backup_ok=True, same_target_stage=True) == "RP-5"
+    assert classify(ever_exposed=True, cutover_attempted=True, cutover_opened=False, ingress_active=False, api_running=True, backup_ok=True, schema_stage="AT_0011", starting_stage="AT_0007", target_stage="AT_0011") == "RP-5"
     # 首次切流前未曾暴露的 api 烟测中断 -> 命中 RP-4
-    assert classify(ever_exposed=False, cutover_attempted=False, cutover_opened=False, ingress_active=False, api_running=True, backup_ok=True, same_target_stage=True) == "RP-4"
+    assert classify(ever_exposed=False, cutover_attempted=False, cutover_opened=False, ingress_active=False, api_running=True, backup_ok=True, schema_stage="AT_0011", starting_stage="AT_0007", target_stage="AT_0011") == "RP-4"
+    # RP-5B-2 拷贝 BACKUP_SHA256=$POST_OPEN_BACKUP_SHA256 (backup_ok=True) 后中途中断 -> 到达 RP-3A / RP-4
+    assert classify(ever_exposed=False, cutover_attempted=False, cutover_opened=False, ingress_active=False, api_running=False, backup_ok=True, schema_stage="AT_0010", starting_stage="AT_0011", target_stage="AT_0008") == "RP-3A"
+    assert classify(ever_exposed=False, cutover_attempted=False, cutover_opened=False, ingress_active=False, api_running=False, backup_ok=True, schema_stage="AT_0008", starting_stage="AT_0011", target_stage="AT_0008") == "RP-4"
+    # RP-5B-2 遗漏或错配 BACKUP_SHA256 (backup_ok=False) -> 在 Pre-Check 0 #4 硬阻断
+    assert classify(ever_exposed=False, cutover_attempted=False, cutover_opened=False, ingress_active=False, api_running=False, backup_ok=False, schema_stage="AT_0010", starting_stage="AT_0011", target_stage="AT_0008") == "HARD_STOP"
+    assert classify(ever_exposed=False, cutover_attempted=False, cutover_opened=False, ingress_active=False, api_running=False, backup_ok=False, schema_stage="AT_0008", starting_stage="AT_0011", target_stage="AT_0008") == "HARD_STOP"
 
 
 def test_nas_catalog_probe_sql_parses_cleanly_with_pglast() -> None:

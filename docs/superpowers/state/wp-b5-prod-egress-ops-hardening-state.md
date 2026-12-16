@@ -131,4 +131,10 @@
     6. `[Major]` Full DB dumps needed `umask 077` `0700` dir & `chmod 600` check -> fixed across Cloud & NAS manuals.
     7. `[Minor]` Clarified exact `P6b GATE PASS` sentinel (`165+119+48`) & replaced fictitious `qmt_pilot_db.py gate-1 --reset` with real `qmt_pilot_db.py reset` + `check`.
     8. `[Minor]` Removed tautological/duplicate assertions in `test_prod_ops_hardening.py` & `test_compose_deployment.py` and added `EVER_EXPOSED=1` state-machine + `qmt_pilot_db` CLI checks.
-- Pending.
+- **Round 2 (`0e7fb56e`)**:
+  - Preflight re-evaluation (`2026-12-16`): `agy_opus_55_high` (`antigravity_ultra`) remained unavailable (`0%` weekly quota until `2026-12-16 21:22 CST`); `codex_sol_high` (`openai-codex/gpt-6.2-sol`) was no longer present in local `omp models` (only `gpt-6.2-sol-wm` with `thinking: -` and `gpt-6.1-sol`) -> skipped without silent substitution/downgrade; verified & selected `kimi_k31_pro_max` (`kimi-code/k3.1-pro`, `--thinking max`, `kimi_code` pool, `moonshot` family).
+  - Invocation audit: exit `0`, duration `7m3s`, `stderr` empty, `provider=kimi-code`, `model=k3.1-pro`, `9` thinking blocks, `68` read-only tool calls (`46` `read`, `22` `grep`), zero errors or substitutions; raw JSONL/stderr deleted after recording.
+  - Verdict: `CHANGES_REQUIRED` — **2 Major findings**:
+    1. `[Major]` `docs/runbooks/2026-08-24-qmt-nas-deployment.md:816` (`RP-5B-2`): omitted `BACKUP_SHA256=$POST_OPEN_BACKUP_SHA256` when creating the new rollback `OP_ID`, leaving `BACKUP_OK=false` and tripping `Pre-Check 0` #4 on recovery (`test_prod_ops_hardening.py` only tested `RP-5B-1`).
+    2. `[Major]` `docs/runbooks/2026-08-24-qmt-nas-deployment.md:740` (`0009 -> 0008` drain): lacked an exact `docker run --env-file ... --network kline-trainer_default` command for `nas-apple-drain` and positive live-lock (`1110727917 == 1`) / outbox-progress evidence before accepting stop + `1110727917 == 0`.
+- Pending Round 3 remediation & verification.
