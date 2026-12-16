@@ -432,7 +432,11 @@ extension TrainingSessionCoordinator {
                 initialSessionPeriodOrder: periodInit.state.periodOrder,
                 initialPaneMode: periodInit.state.paneMode,
                 initialActivePanel: periodInit.state.activePanel,
-                initialSinglePaneReturnSide: periodInit.state.singlePaneReturnSide
+                initialSinglePaneReturnSide: periodInit.state.singlePaneReturnSide,
+                initialMultiGridConfig: periodInit.state.multiGridConfig,
+                initialMultiGridWindowStartIndex: periodInit.state.multiGridWindowStartIndex,
+                initialGlobalPeriodOrderBaseline: periodInit.state.globalPeriodOrderBaseline,
+                initialGlobalMultiGridConfigBaseline: periodInit.state.globalMultiGridConfigBaseline
             )
         } catch {
             reader.close()

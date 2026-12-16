@@ -111,3 +111,26 @@ public enum AdaptiveSheetSizing {
         )
     }
 }
+
+/// Adaptive breakpoint policy for iPad multi-grid column availability (Split View / Slide Over safe).
+public enum MultiGridAdaptivePolicy {
+    public static let minimumMultiGridWidth: CGFloat = 560
+    public static let minimumThreeColumnWidth: CGFloat = 720
+    public static let minimumMultiGridHeight: CGFloat = 420
+
+    public static func maxAllowedColumns(
+        deviceFamily: AppDeviceFamily,
+        containerSize: CGSize,
+        isCompactHorizontalSizeClass: Bool
+    ) -> Int? {
+        guard deviceFamily == .padOrDesktop,
+              !isCompactHorizontalSizeClass,
+              containerSize.width.isFinite,
+              containerSize.height.isFinite,
+              containerSize.width >= minimumMultiGridWidth,
+              containerSize.height >= minimumMultiGridHeight else {
+            return nil
+        }
+        return containerSize.width >= minimumThreeColumnWidth ? 3 : 2
+    }
+}

@@ -520,6 +520,9 @@ struct DrawingLoupeHostView: UIViewRepresentable {
                 )
                 previousSinglePaneCorner = resolved.corner
                 return resolved.frame
+            case .multiGrid:
+                previousSinglePaneCorner = nil
+                return nil
             }
         }
     }

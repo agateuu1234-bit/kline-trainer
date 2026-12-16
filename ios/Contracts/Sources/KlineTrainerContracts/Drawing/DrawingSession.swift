@@ -73,7 +73,7 @@ public final class DrawingSession {
     @ObservationIgnored private var viewportMappers: [Int: CoordinateMapper] = [:]
 
     func setViewportMapper(_ m: CoordinateMapper, panel: PanelId) {
-        viewportMappers[panel == .upper ? 0 : 1] = m
+        viewportMappers[panel.slotIndex] = m
     }
 
     /// codex R2-M2 fix：某面板此刻**没有**有效渲染视口时把它的 mapper 失效——不留旧值。
@@ -81,11 +81,11 @@ public final class DrawingSession {
     /// 误判「此刻仍可见」，而失败方向不安全：`canDelete`/`canEditStyle` 可能放行，
     /// `deleteSelected` 因此可能删掉一条其实当下判不了几何的线（不可逆）。
     func clearViewportMapper(panel: PanelId) {
-        viewportMappers[panel == .upper ? 0 : 1] = nil
+        viewportMappers[panel.slotIndex] = nil
     }
 
     func viewportMapper(for panel: PanelId) -> CoordinateMapper? {
-        viewportMappers[panel == .upper ? 0 : 1]
+        viewportMappers[panel.slotIndex]
     }
 
     /// PR-4（PD2）：选中线此刻在它所属面板上**几何可见**吗。
@@ -374,8 +374,10 @@ public final class DrawingSession {
 
     func previewSource(for preferredPanel: PanelId = .upper) -> LoupePreviewSource? {
         if let exact = previewSources[preferredPanel] { return exact }
-        let fallback: PanelId = (preferredPanel == .upper) ? .lower : .upper
-        return previewSources[fallback]
+        for slot in PanelId.allSlots where slot != preferredPanel {
+            if let source = previewSources[slot] { return source }
+        }
+        return nil
     }
 
     func clearPreviewSources() {
@@ -552,45 +554,137 @@ public final class DrawingSession {
         case rect(CGRect)      // 已知覆盖区（**面板局部坐标**）→ 只挡区内，区外正常落线
     }
 
-    /// key 0=upper / 1=lower。缺省（无 key）等价 `.none`（这里指 Optional，非上面枚举的 case）。
-    /// `ChartContainerView.handleDrawingTap` 读它决定是否拒绝落锚（防误画+autosave 幽灵线）。
+    /// key `slotIndex` (`0...8`)。缺省与 `isStylePanelShieldActive` 配合在 `isPointShielded(_:on:)` 内 fail-closed。
     public private(set) var shield: [Int: PanelShield] = [:]
+    @ObservationIgnored public private(set) var isStylePanelShieldActive: Bool = false
 
-    /// `visible == true`：把**两个**面板置 `.pending`（同步、不经 preference）——`ChartPanelsContainer
-    /// .refreshShields()` 在几何尚未到齐（`stylePanelChartFrame`/两个面板 frame 三者任一为 nil）时调用它，
-    /// 是 fail-closed 窗口的唯一表达方式。`visible == false`：全清（面板真正不可见时的语义，`refreshShields()`
-    /// 判定 `stylePanelVisible == false` 时调用）。**whole-branch fix（critical）**：`TrainingView` 的三个
-    /// 生命周期 `onChange`（`drawingModeActive` / `typeRowExpanded` / `stylePanelPosition`）现在也调用
-    /// `setStylePanelVisible(true)`（而非 `clearAllShields()`）——绝不能让面板可见期间出现「无 key」的
-    /// 中间态：absent 在 `ChartContainerView.handleDrawingTap` 里读作 `.unshielded`（放行），若此刻
-    /// `refreshShields()` 恰好因三个 frame 均未变化而不再重新触发（面板高度 + 16pt padding == 容器高时
-    /// 可复现），absent 状态会一直留到面板消失为止。
+    /// 文本编辑栏对称三态屏蔽（0...8）。
+    public private(set) var textInputShieldStates: [Int: PanelShield] = [:]
+    @ObservationIgnored public private(set) var isTextInputShieldActive: Bool = false
+    @ObservationIgnored public private(set) var textInputShields: [Int: CGRect] = [:]
+
     func setStylePanelVisible(_ visible: Bool) {
-        if visible { shield[0] = .pending; shield[1] = .pending } else { shield.removeAll() }
+        if visible {
+            setStylePanelPending(panels: [.upper, .lower])
+        } else {
+            clearAllShields()
+        }
+    }
+
+    func setStylePanelPending(panels: [PanelId]) {
+        isStylePanelShieldActive = true
+        let visibleKeys = Set(panels.map(\.slotIndex))
+        shield = shield.filter { visibleKeys.contains($0.key) }
+        for panel in panels {
+            shield[panel.slotIndex] = .pending
+        }
+    }
+
+    func applyResolvedStyleShields(_ shields: [PanelId: PanelShield]) {
+        isStylePanelShieldActive = true
+        shield.removeAll()
+        for (panel, panelShield) in shields {
+            shield[panel.slotIndex] = panelShield
+        }
     }
 
     /// 几何收敛后由 `refreshShields()` 写入某面板的最终状态（`.rect` 或 `.unshielded`）。
-    func setShield(_ s: PanelShield, panel: PanelId) { shield[panel == .upper ? 0 : 1] = s }
+    func setShield(_ s: PanelShield, panel: PanelId) {
+        shield[panel.slotIndex] = s
+    }
 
-    /// 一次清掉**所有**面板的屏蔽。**唯一**调用点是「面板真正卸载」的语义——`deactivate()`（退画线）与
-    /// `TrainingView` 的 `.onDisappear`（view 消失/导航退出）。面板仍可见期间的生命周期事件（进/出画线、
-    /// 收起/展开类型行、切上下半区）改调 `setStylePanelVisible(true)`（见上）而**不是**本方法——
-    /// 清空会产生「面板可见却无 key」的裸奔窗口，只有面板真的不在了才允许清空。
-    func clearAllShields() { shield.removeAll() }
+    func clearAllShields() {
+        isStylePanelShieldActive = false
+        shield.removeAll()
+    }
 
-    @ObservationIgnored public private(set) var textInputShields: [Int: CGRect] = [:]
+    func setTextInputShieldPending(panels: [PanelId]) {
+        isTextInputShieldActive = true
+        textInputShieldStates.removeAll()
+        textInputShields.removeAll()
+        for panel in panels {
+            textInputShieldStates[panel.slotIndex] = .pending
+        }
+    }
+
+    func applyResolvedTextInputShields(_ shields: [PanelId: PanelShield]) {
+        isTextInputShieldActive = true
+        textInputShieldStates.removeAll()
+        textInputShields.removeAll()
+        for (panel, panelShield) in shields {
+            textInputShieldStates[panel.slotIndex] = panelShield
+            if case .rect(let rect) = panelShield, !rect.isNull, !rect.isEmpty {
+                textInputShields[panel.slotIndex] = rect
+            }
+        }
+    }
 
     func setTextInputShield(_ rect: CGRect?, panel: PanelId) {
-        let key = panel == .upper ? 0 : 1
+        let key = panel.slotIndex
         if let rect, !rect.isNull, !rect.isEmpty {
+            textInputShieldStates[key] = .rect(rect)
             textInputShields[key] = rect
         } else {
+            textInputShieldStates[key] = .unshielded
             textInputShields.removeValue(forKey: key)
         }
     }
 
     func clearTextInputShields() {
+        isTextInputShieldActive = false
+        textInputShieldStates.removeAll()
         textInputShields.removeAll()
+    }
+
+    /// 统一命中屏蔽读口径（tap 与 drag 复核共用；1...9 格一致 fail-closed）。
+    func isPointShielded(_ point: CGPoint, on panel: PanelId) -> Bool {
+        let key = panel.slotIndex
+        switch shield[key] {
+        case .pending:
+            return true
+        case .rect(let rect):
+            if rect.contains(point) { return true }
+        case .unshielded:
+            break
+        case nil:
+            if isStylePanelShieldActive { return true }
+        }
+        switch textInputShieldStates[key] {
+        case .pending:
+            return true
+        case .rect(let rect):
+            if rect.contains(point) { return true }
+        case .unshielded:
+            break
+        case nil:
+            if isTextInputShieldActive { return true }
+            if let legacyRect = textInputShields[key], legacyRect.contains(point) {
+                return true
+            }
+        }
+        return false
+    }
+
+    /// 多宫格缩格或单双屏切换时清除已隐藏格子的状态，防止残留屏蔽区/幽灵选区。
+    func reconcileVisiblePanels(_ visiblePanels: [PanelId]) {
+        let visibleSet = Set(visiblePanels)
+        let visibleKeys = Set(visiblePanels.map(\.slotIndex))
+        viewportMappers = viewportMappers.filter { visibleKeys.contains($0.key) }
+        shield = shield.filter { visibleKeys.contains($0.key) }
+        textInputShieldStates = textInputShieldStates.filter { visibleKeys.contains($0.key) }
+        textInputShields = textInputShields.filter { visibleKeys.contains($0.key) }
+        for slot in Array(previewSources.keys) where !visibleSet.contains(slot) {
+            previewSources.removeValue(forKey: slot)
+        }
+        if let anchorPanel = pendingAnchorPanel, !visibleSet.contains(anchorPanel) {
+            discardPendingAnchors()
+        }
+        if let edit = activeTextEdit, !visibleSet.contains(edit.panel) {
+            clearTextEdit()
+        }
+        if let selected = selectedPanel, !visibleSet.contains(selected) {
+            clearSelection()
+        }
     }
 
     public init(
@@ -630,6 +724,7 @@ public final class DrawingSession {
         discardPendingAnchors()
         clearPreviewSources()
         clearAllShields()   // 1a-iii Task2 模型不变量：退画线无残留盾（防死区拒收后续正常 tap）
+        clearTextInputShields()
     }
 
     /// D31：**只丢 pending 锚** —— activeDrawingTool 与 drawingModeActive 必须存活。

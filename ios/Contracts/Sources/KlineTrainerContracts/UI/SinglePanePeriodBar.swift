@@ -10,7 +10,7 @@ public enum TrainingPanelHighlight {
         panel: PanelId,
         activePanel: PanelId
     ) -> Bool {
-        showsActivePanelHighlight && paneMode == .dual && panel == activePanel
+        showsActivePanelHighlight && paneMode.isMultiPanel && panel == activePanel
     }
 }
 
@@ -27,7 +27,7 @@ struct SinglePanePeriodBar: View {
     let periods: [Period]
     let currentPeriod: Period
     let onSelectPeriod: (Period) -> Void
-    let onReturnToDual: () -> Void
+    let onReturnToDual: (() -> Void)?
     var barHeight: CGFloat = SinglePanePeriodBarMetrics.height
     var horizontalLeadingInset: CGFloat = 0
     var horizontalTrailingInset: CGFloat = 0
@@ -38,13 +38,17 @@ struct SinglePanePeriodBar: View {
 
     var body: some View {
         ZStack {
-            Color.clear
-                .contentShape(Rectangle())
-                .onTapGesture(perform: onReturnToDual)
+            if let onReturnToDual {
+                Color.clear
+                    .contentShape(Rectangle())
+                    .onTapGesture(perform: onReturnToDual)
+            } else {
+                Color.clear
+            }
 
             HStack(spacing: 6) {
                 ScrollViewReader { proxy in
-                    ScrollView(.horizontal, showsIndicators: false) {
+                    let scroll = ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 4) {
                             ForEach(periods, id: \.self) { period in
                                 periodButton(period)
@@ -56,26 +60,34 @@ struct SinglePanePeriodBar: View {
                         .contentShape(Rectangle())
                         .onTapGesture {}
                     }
-                    .contentShape(Rectangle())
-                    .onTapGesture(perform: onReturnToDual)
                     .onAppear { proxy.scrollTo(currentPeriod, anchor: .center) }
                     .onChange(of: currentPeriod) { _, next in
                         withAnimation(.easeInOut(duration: 0.15)) {
                             proxy.scrollTo(next, anchor: .center)
                         }
                     }
+
+                    if let onReturnToDual {
+                        scroll
+                            .contentShape(Rectangle())
+                            .onTapGesture(perform: onReturnToDual)
+                    } else {
+                        scroll
+                    }
                 }
-                Button(action: onReturnToDual) {
-                    Image(systemName: "arrow.down.right.and.arrow.up.left")
-                        .font(.system(size: isCompactBar ? 14 : 13, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 36, height: barHeight)
-                        .contentShape(Rectangle())
+                if let onReturnToDual {
+                    Button(action: onReturnToDual) {
+                        Image(systemName: "arrow.down.right.and.arrow.up.left")
+                            .font(.system(size: isCompactBar ? 14 : 13, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 36, height: barHeight)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.trailing, 4)
+                    .accessibilityLabel("返回双屏")
+                    .accessibilityIdentifier("singlePaneReturnToDualButton")
                 }
-                .buttonStyle(.plain)
-                .padding(.trailing, 4)
-                .accessibilityLabel("返回双屏")
-                .accessibilityIdentifier("singlePaneReturnToDualButton")
             }
         }
         .padding(.leading, horizontalLeadingInset)

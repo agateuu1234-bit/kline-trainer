@@ -132,16 +132,7 @@ enum DrawingEditRouter {
     /// ——⇒ 同一个点。坐标空间一律是**本面板视图的局部坐标**，与 `PanelShield.rect`
     /// （`DrawingSession.swift:223` 注释「面板局部坐标」）和 `handleDrawingTap` 拿到的 `point` 同一空间。
     static func passesPanelShields(session: DrawingSession, panel: PanelId, point: CGPoint) -> Bool {
-        let key = panel == .upper ? 0 : 1
-        switch session.shield[key] ?? .unshielded {
-        case .unshielded:       break
-        case .pending:          return false
-        case .rect(let shield): if shield.contains(point) { return false }
-        }
-        if let inputShield = session.textInputShields[key], inputShield.contains(point) {
-            return false
-        }
-        return true
+        !session.isPointShielded(point, on: panel)
     }
 
     static func nodeDragPreconditions(engine: TrainingEngine, panel: PanelId, point: CGPoint) -> Bool {
@@ -575,7 +566,7 @@ enum DrawingEditRouter {
                 toolType: .text,
                 anchors: [anchor],
                 isExtended: false,
-                panelPosition: edit.panel == .upper ? 0 : 1,
+                panelPosition: edit.panel.slotIndex,
                 revealTick: 0,
                 period: anchor.period,
                 colorToken: style.textColorToken,
@@ -631,7 +622,7 @@ enum DrawingEditRouter {
         // ① 出口 a（多锚 period 不一致）/ 出口 b（`withStyle` 语义闸拒，如水平线的 `.segment`）。
         //    判据与顺序**一字承接**改动前 `ChartContainerView` 的那道门 —— 本片只是给它补一句
         //    `clearSelection()` 并搬了位置，**不新增、不放宽、不重排任何落库门**（spec §5.1 约束 3）。
-        guard let committed = session.commitPending(panelPosition: panel == .upper ? 0 : 1) else {
+        guard let committed = session.commitPending(panelPosition: panel.slotIndex) else {
             session.clearSelection()                       // 变异 M13 守这一句
             return
         }

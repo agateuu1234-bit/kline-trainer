@@ -67,8 +67,10 @@ import SwiftUI
 public struct TrainingPeriodQuickSheet: View {
     private let engine: TrainingEngine
     private let globalConfig: PeriodPaneConfig
+    private let globalMultiGridConfig: MultiGridLayoutConfig
     private let chartSkin: AppChartSkin
     private let onFlushAutosave: () -> Void
+    private let onMultiGridConfigChanged: ((MultiGridLayoutConfig) -> Void)?
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
@@ -86,13 +88,17 @@ public struct TrainingPeriodQuickSheet: View {
     public init(
         engine: TrainingEngine,
         globalConfig: PeriodPaneConfig,
+        globalMultiGridConfig: MultiGridLayoutConfig = .default,
         chartSkin: AppChartSkin = .default,
-        onFlushAutosave: @escaping () -> Void
+        onFlushAutosave: @escaping () -> Void,
+        onMultiGridConfigChanged: ((MultiGridLayoutConfig) -> Void)? = nil
     ) {
         self.engine = engine
         self.globalConfig = globalConfig
+        self.globalMultiGridConfig = globalMultiGridConfig
         self.chartSkin = chartSkin
         self.onFlushAutosave = onFlushAutosave
+        self.onMultiGridConfigChanged = onMultiGridConfigChanged
     }
 
     private var removeButtonColor: Color {
@@ -116,6 +122,18 @@ public struct TrainingPeriodQuickSheet: View {
                 if !unavailablePeriods.isEmpty {
                     unavailableSection
                 }
+                PadMultiGridSettingsSection(
+                    config: Binding(
+                        get: { engine.sessionMultiGridConfig },
+                        set: { next in
+                            engine.sessionMultiGridConfig = next
+                            onMultiGridConfigChanged?(next)
+                            onFlushAutosave()
+                        }
+                    ),
+                    enabledOrder: engine.availableSessionPeriodOrder,
+                    fallbackPaneMode: globalConfig.defaultPaneMode
+                )
                 PeriodSwipeLabSection()
             }
             .navigationTitle(sanitizer.periodSheetTitle)
@@ -269,7 +287,11 @@ public struct TrainingPeriodQuickSheet: View {
     }
 
     private func resetToGlobal() {
+        engine.sessionMultiGridConfig = globalMultiGridConfig
         engine.resetSessionPeriodOrderToGlobal(globalConfig)
+        engine.sessionGlobalPeriodOrderBaseline = globalConfig.normalized().enabledOrder
+        engine.sessionGlobalMultiGridConfigBaseline = globalMultiGridConfig
+        onMultiGridConfigChanged?(globalMultiGridConfig)
         onFlushAutosave()
         presentToast("已恢复全局周期设置")
     }

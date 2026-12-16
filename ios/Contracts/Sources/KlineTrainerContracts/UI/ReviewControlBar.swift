@@ -53,6 +53,7 @@ public struct ReviewControlBar: View {
     let lowerPeriod: Period
     @Binding var activePanel: PanelId
     private let paneMode: PaneDisplayMode
+    private let visiblePanelPeriods: [(panel: PanelId, period: Period)]
     private let isCompactLandscape: Bool
     private let isSpaciousWidth: Bool
     private let landscapeHandedness: LandscapeHandedness
@@ -66,6 +67,7 @@ public struct ReviewControlBar: View {
 
     public init(showsJumpToEnd: Bool, price: Double, upperPeriod: Period, lowerPeriod: Period,
                 activePanel: Binding<PanelId>, paneMode: PaneDisplayMode = .dual,
+                visiblePanelPeriods: [(panel: PanelId, period: Period)] = [],
                 chartSkin: AppChartSkin = .default,
                 copySanitizationMode: CopySanitizationMode = .default,
                 isCompactLandscape: Bool = false,
@@ -86,6 +88,7 @@ public struct ReviewControlBar: View {
         self.lowerPeriod = lowerPeriod
         self._activePanel = activePanel
         self.paneMode = paneMode
+        self.visiblePanelPeriods = visiblePanelPeriods
         self.chartSkin = chartSkin
         self.isCompactLandscape = isCompactLandscape
         self.isSpaciousWidth = isSpaciousWidth
@@ -210,6 +213,20 @@ public struct ReviewControlBar: View {
         }
     }
 
+    private var effectivePanelPeriods: [(panel: PanelId, period: Period)] {
+        if !visiblePanelPeriods.isEmpty {
+            return visiblePanelPeriods
+        }
+        return paneMode.visiblePanels.map { panel in
+            (panel, panel == .upper ? upperPeriod : lowerPeriod)
+        }
+    }
+
+    private var activePeriodLabel: String {
+        effectivePanelPeriods.first(where: { $0.panel == activePanel })?.period.shortLabel
+            ?? (activePanel == .upper ? upperPeriod : lowerPeriod).shortLabel
+    }
+
     @ViewBuilder
     private var periodSelectorView: some View {
         switch paneMode {
@@ -223,15 +240,67 @@ public struct ReviewControlBar: View {
             .accessibilityLabel("步进周期")
         case .single(let visiblePanel):
             let label = (visiblePanel == .upper ? upperPeriod : lowerPeriod).shortLabel
-            Text(label)
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(panelAccent)
-                .padding(.horizontal, 12)
-                .frame(height: 28)
-                .background(panelAccent.opacity(0.12), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(panelAccent.opacity(0.45), lineWidth: 1))
-                .accessibilityLabel("步进周期 \(label)")
+            singlePeriodPill(label: label)
+        case .multiGrid(let template):
+            let items = effectivePanelPeriods
+            if template.cellCount == 1 {
+                let label = items.first?.period.shortLabel ?? upperPeriod.shortLabel
+                singlePeriodPill(label: label)
+            } else if items.count == 2 {
+                Picker("步进周期", selection: $activePanel) {
+                    ForEach(items, id: \.panel) { item in
+                        Text(item.period.shortLabel).tag(item.panel)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .frame(width: 104)
+                .accessibilityLabel("步进周期")
+            } else {
+                Menu {
+                    ForEach(items, id: \.panel) { item in
+                        Button {
+                            selectActivePanelAction(item.panel)
+                        } label: {
+                            let prefix = "\(item.panel.slotIndex + 1). \(item.period.shortLabel)"
+                            if item.panel == activePanel {
+                                Label(prefix, systemImage: "checkmark")
+                            } else {
+                                Text(prefix)
+                            }
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(activePeriodLabel)
+                            .font(.system(size: 13, weight: .semibold))
+                        Image(systemName: "chevron.up.chevron.down")
+                            .font(.system(size: 10, weight: .semibold))
+                    }
+                    .foregroundStyle(panelAccent)
+                    .padding(.horizontal, 10)
+                    .frame(height: 28)
+                    .background(panelAccent.opacity(0.12), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(panelAccent.opacity(0.45), lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("步进周期 \(activePeriodLabel)")
+            }
         }
+    }
+
+    func selectActivePanelAction(_ panel: PanelId) {
+        activePanel = panel
+    }
+
+    private func singlePeriodPill(label: String) -> some View {
+        Text(label)
+            .font(.system(size: 13, weight: .semibold))
+            .foregroundStyle(panelAccent)
+            .padding(.horizontal, 12)
+            .frame(height: 28)
+            .background(panelAccent.opacity(0.12), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(panelAccent.opacity(0.45), lineWidth: 1))
+            .accessibilityLabel("步进周期 \(label)")
     }
 }
 #endif

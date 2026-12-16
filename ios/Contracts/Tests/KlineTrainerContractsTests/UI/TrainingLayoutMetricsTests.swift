@@ -620,6 +620,47 @@ struct TrainingLayoutMetricsTests {
         #expect(DrawingLandscapeDockSide(rawValue: DrawingLandscapeDockSide.trailing.rawValue) == .trailing)
         #expect(DrawingLandscapeDockSide.leading.toggled == .trailing)
     }
+
+    @Test("iPad .zero bounds and 900/960 wideTopBar threshold prevent portrait topBar overflow")
+    func padZeroBoundsAndWideTopBarThreshold() {
+        let zeroPad = TrainingLayoutConfiguration.resolve(
+            containerSize: .zero,
+            isRegularWidthAndHeight: false,
+            deviceFamily: .padOrDesktop
+        )
+        #expect(zeroPad.isWideTopBar == false)
+        #expect(zeroPad.isSpaciousBottomBar == false)
+
+        let width744 = TrainingLayoutConfiguration.resolve(
+            containerSize: CGSize(width: 744, height: 1133),
+            isRegularWidthAndHeight: true,
+            deviceFamily: .padOrDesktop
+        )
+        #expect(width744.isWideTopBar == false)
+        #expect(width744.isSpaciousBottomBar == true)
+
+        let width834 = TrainingLayoutConfiguration.resolve(
+            containerSize: CGSize(width: 834, height: 1194),
+            isRegularWidthAndHeight: true,
+            deviceFamily: .padOrDesktop
+        )
+        #expect(width834.isWideTopBar == false)
+
+        let width900 = TrainingLayoutConfiguration.resolve(
+            containerSize: CGSize(width: 900, height: 1200),
+            isRegularWidthAndHeight: true,
+            deviceFamily: .padOrDesktop
+        )
+        #expect(width900.isWideTopBar == false)
+
+        let width960 = TrainingLayoutConfiguration.resolve(
+            containerSize: CGSize(width: 960, height: 700),
+            isRegularWidthAndHeight: true,
+            deviceFamily: .padOrDesktop
+        )
+        #expect(width960.isWideTopBar == true)
+        #expect(width960.isSpaciousBottomBar == true)
+    }
 }
 
 #if canImport(UIKit)

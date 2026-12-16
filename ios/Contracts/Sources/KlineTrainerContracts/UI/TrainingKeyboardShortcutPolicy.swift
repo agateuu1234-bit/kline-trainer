@@ -126,10 +126,14 @@ public enum TrainingKeyboardShortcutPolicy {
             return (context.canBuySell && context.canBuy) ? .openTradeBox(.buy) : nil
         case "s":
             return (context.canBuySell && context.canSell) ? .openTradeBox(.sell) : nil
-        case "1":
-            return context.paneMode == .dual ? .selectActivePanel(.upper) : nil
-        case "2":
-            return context.paneMode == .dual ? .selectActivePanel(.lower) : nil
+        case "1", "2", "3", "4", "5", "6", "7", "8", "9":
+            guard let digit = Int(raw), digit >= 1, digit <= 9,
+                  context.paneMode.isMultiPanel else {
+                return nil
+            }
+            let visible = context.paneMode.visiblePanels
+            guard digit <= visible.count else { return nil }
+            return .selectActivePanel(visible[digit - 1])
         default:
             return nil
         }

@@ -705,13 +705,15 @@ expect 1 total-baseline-above-delta.log  "高于上限" \
 #   新增 `DisplayTextSanitizerTests`（+5）、`TrainingAppearanceQuickSheetTests`（+5：含 +1 UIKit `UIKit 环境可构造弹窗且 KLineView 切换文案档位仅重绘而不丢失十字光标状态`）与 `CopySanitizationPersistenceTests`（Persistence 由 host swift test 执行），实得 2957 / uikit 251。pass-main-current.log 与 all-passed.tests.json 已用本轮真 Mac Catalyst 构建同步重裁。
 #   【WP-A4 · 多周期跨屏联动十字光标（文华/TV 标准方案 A）】total 2957→2988（+31），uikit 251→260（+9）：
 #   新增 `CrosshairTimeAlignmentTests`（+10）、`CrosshairSyncRenderTests`（+12：含 +2 UIKit +5 host 旋转与过拖测试）、`CrosshairSyncIntegrationTests`（+9：含 +7 UIKit 含竖横屏切换与后置挂载重放），实得 2988 / uikit 260。pass-main-current.log 与 all-passed.tests.json 已用本轮真 Mac Catalyst 构建同步重裁。
+#   【WP-A5 · iPad 多宫格 1×1~3×3 布局内核、活跃红框与动态副图上限（D2b-1）+ 真机 Bugfix】total 2988→3026（+38），uikit 260→268（+8）：
+#   新增 `MultiGridLayoutConfigTests`/`MultiGridCapacityTests`/`MultiGridSettingsPersistenceTests`/`TrainingEngineMultiGridTests`/`TrainingLayoutMetricsTests` host 测试（+30，Persistence 由 host swift test 执行）与 `MultiGridRenderAndSyncUIKitTests`（+8 UIKit），实得 3026 / uikit 268。pass-main-current.log 与 all-passed.tests.json 已用本轮真 Mac Catalyst 构建同步重裁。
 out=$(env -u UIKIT_EXPECTED_TESTS_SCRIPT -u CATALYST_TOTAL_BASELINE_FILE bash "$GATE" "$FIX/pass-main-current.log" 2>&1)
 got=$?
-if [ "$got" -eq 0 ] && grep -qF "GATE PASS" <<<"$out" && grep -qF "Test run with 2988 tests" <<<"$out"; then
-    echo "  ok   — 活基线覆盖：代表当前分支的真日志经活基线（uikit 260 / total 2988）→ GATE PASS 且回显 2988 (exit=$got)"
+if [ "$got" -eq 0 ] && grep -qF "GATE PASS" <<<"$out" && grep -qF "Test run with 3026 tests" <<<"$out"; then
+    echo "  ok   — 活基线覆盖：代表当前分支的真日志经活基线（uikit 268 / total 3026）→ GATE PASS 且回显 3026 (exit=$got)"
     PASSED=$((PASSED + 1))
 else
-    echo "  FAIL — 活基线覆盖本该 GATE PASS 且回显 2988，实得 exit=$got, out=$out"
+    echo "  FAIL — 活基线覆盖本该 GATE PASS 且回显 3026，实得 exit=$got, out=$out"
     FAILED=$((FAILED + 1))
 fi
 

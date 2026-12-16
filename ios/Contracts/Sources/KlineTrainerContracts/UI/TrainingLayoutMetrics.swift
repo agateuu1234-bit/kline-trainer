@@ -110,6 +110,10 @@ public enum DrawingStylePanelLayout {
             preferredWidth = min(compactLandscapeTargetWidth, max(220, half))
         case .single:
             preferredWidth = min(compactLandscapeTargetWidth, max(220, maxAvailable))
+        case .multiGrid(let template):
+            let cols = max(1, CGFloat(template.columns))
+            let colWidth = max(0, floor((containerWidth - max(0, cols - 1)) / cols) - horizontalMargin)
+            preferredWidth = min(compactLandscapeTargetWidth, max(220, colWidth))
         }
         return min(preferredWidth, maxAvailable)
     }
@@ -135,6 +139,10 @@ public enum DrawingStylePanelLayout {
             preferredWidth = min(padLandscapeStylePanelTargetWidth, max(260, half))
         case .single:
             preferredWidth = min(padLandscapeStylePanelTargetWidth, max(260, maxAvailable))
+        case .multiGrid(let template):
+            let cols = max(1, CGFloat(template.columns))
+            let colWidth = max(0, floor((containerWidth - max(0, cols - 1)) / cols) - horizontalMargin)
+            preferredWidth = min(padLandscapeStylePanelTargetWidth, max(260, colWidth))
         }
         return min(preferredWidth, maxAvailable)
     }
@@ -185,12 +193,9 @@ public enum DrawingStylePanelLayout {
         case .dual:
             guard dualPaneAxis == .horizontal else { return nil }
             let safeDivider = (dividerWidth.isFinite && dividerWidth >= 0) ? dividerWidth : 0
-            let leftWidth: CGFloat = switch panel {
-            case .upper:
-                panelWidth
-            case .lower:
-                upperPanelWidth.flatMap { ($0.isFinite && $0 > 0) ? $0 : nil } ?? panelWidth
-            }
+            let leftWidth: CGFloat = (panel == .upper)
+                ? panelWidth
+                : (upperPanelWidth.flatMap { ($0.isFinite && $0 > 0) ? $0 : nil } ?? panelWidth)
             let touchXInContainer = panel == .upper ? touchXInPanel : (leftWidth + safeDivider + touchXInPanel)
             let inferredTotal = panel == .upper ? (panelWidth * 2 + safeDivider) : (leftWidth + safeDivider + panelWidth)
             let resolvedContainerWidth: CGFloat
@@ -200,6 +205,19 @@ public enum DrawingStylePanelLayout {
                 resolvedContainerWidth = inferredTotal
             }
             return (touchXInContainer, resolvedContainerWidth)
+        case .multiGrid(let template):
+            let cols = max(1, template.columns)
+            let safeDivider = (dividerWidth.isFinite && dividerWidth >= 0) ? dividerWidth : 0
+            let colIndex = min(panel.slotIndex % cols, cols - 1)
+            let touchX = CGFloat(colIndex) * (panelWidth + safeDivider) + touchXInPanel
+            let inferredTotal = CGFloat(cols) * panelWidth + CGFloat(max(0, cols - 1)) * safeDivider
+            let resolvedContainerWidth: CGFloat
+            if let containerWidth, containerWidth.isFinite, containerWidth >= panelWidth {
+                resolvedContainerWidth = containerWidth
+            } else {
+                resolvedContainerWidth = inferredTotal
+            }
+            return (touchX, resolvedContainerWidth)
         }
     }
 
@@ -332,8 +350,8 @@ public struct TrainingLayoutConfiguration: Equatable, Sendable {
 
         if deviceFamily == .padOrDesktop {
             let dualPaneAxis: DualPaneLayoutAxis = orientation == .landscape ? .horizontal : .vertical
-            let isWideTopBar = hasValidBounds ? containerSize.width >= 900 : true
-            let isSpaciousBottomBar = hasValidBounds ? containerSize.width >= 560 : true
+            let isWideTopBar = hasValidBounds ? containerSize.width >= 960 : false
+            let isSpaciousBottomBar = hasValidBounds ? containerSize.width >= 560 : false
             let actionButtonWidth = hasValidBounds
                 ? padTradeActionButtonWidth(containerWidth: containerSize.width)
                 : 112

@@ -73,6 +73,10 @@ struct TrainingEnginePeriodPaneTests {
             }
         case .single(let side):
             engine.recordRenderBounds(rect, panel: side)
+        case .multiGrid(let template):
+            for panel in template.panelIds {
+                engine.recordRenderBounds(rect, panel: panel)
+            }
         }
         return engine
     }

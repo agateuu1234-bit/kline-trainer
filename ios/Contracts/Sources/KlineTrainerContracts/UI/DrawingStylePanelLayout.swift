@@ -89,7 +89,7 @@ public extension DrawingStylePanelLayout {
         switch touch.paneMode {
         case .dual:
             return touch.panel == .upper ? .bottom : .top
-        case .single:
+        case .single, .multiGrid:
             return autoDodgedVerticalPosition(
                 touchYInPanel: touch.touchYInPanel,
                 panelHeight: touch.panelHeight,

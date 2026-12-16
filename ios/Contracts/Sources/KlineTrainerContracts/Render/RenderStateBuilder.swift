@@ -113,17 +113,20 @@ public enum RenderStateBuilder {
         crosshairInput: CrosshairRenderInput,
         options: RenderBuildOptions = .init()
     ) -> KLineRenderState {
-        let panelState = options.panelStateOverride ?? ((panel == .upper) ? engine.upperPanel : engine.lowerPanel)
+        let panelState = options.panelStateOverride ?? engine.panelState(for: panel)
         let candles = engine.allCandles[panelState.period] ?? []
         guard !candles.isEmpty, bounds.width > 0, bounds.height > 0 else { return .empty }
         let tick = engine.tick.globalTickIndex
         let atomic = TrainingSetPeriodSemantics.resolveAtomicCandles(in: engine.allCandles)?.candles
         guard let currentIdx = effectiveCurrentCandleIndex(candles: candles, tick: tick, atomic: atomic) else { return .empty }
         let config = engine.effectiveChartIndicatorConfig
+        let inferredFormFactor: SubChartCapacityPolicy.ScreenFormFactor =
+            engine.paneMode.isMultiGrid ? .largeTabletOrDesktop : .compactPhone
         let capacityLimit = options.maxVisibleSubCharts ?? SubChartCapacityPolicy.maxVisibleSubCharts(
             paneMode: engine.paneMode,
             orientation: SubChartCapacityPolicy.orientation(boundsSize: bounds.size),
-            formFactor: .compactPhone
+            formFactor: inferredFormFactor,
+            panelHeight: engine.paneMode.isMultiGrid ? bounds.height : nil
         )
         let frames = ChartPanelFrames.split(in: bounds, subChartCount: min(config.subChartCount, max(0, capacityLimit)))
         let isPreview = options.panelStateOverride != nil
@@ -209,7 +212,7 @@ public enum RenderStateBuilder {
               !session.pendingAnchors.isEmpty else {
             return []
         }
-        let panelPeriod = (panel == .upper) ? engine.upperPanel.period : engine.lowerPanel.period
+        let panelPeriod = engine.panelState(for: panel).period
         guard session.pendingAnchors.allSatisfy({ $0.period == panelPeriod }) else {
             return []
         }
@@ -249,13 +252,41 @@ public enum RenderStateBuilder {
         var ghostIDs: Set<DrawingID> = []
         let resolvedUpper = upperPeriodOverride ?? engine.upperPanel.period
         let resolvedLower = lowerPeriodOverride ?? engine.lowerPanel.period
+        let targetPanelPeriod: Period
+        if panel == .upper {
+            targetPanelPeriod = resolvedUpper
+        } else if panel == .lower {
+            targetPanelPeriod = resolvedLower
+        } else {
+            targetPanelPeriod = engine.panelState(for: panel).period
+        }
+        let otherVisiblePeriods = Set(
+            engine.paneMode.visiblePanels
+                .filter { $0 != panel }
+                .map { slot -> Period in
+                    if slot == .upper { return resolvedUpper }
+                    if slot == .lower { return resolvedLower }
+                    return engine.panelState(for: slot).period
+                }
+        )
+        let useLegacyBelongs = !engine.paneMode.isMultiGrid && (panel == .upper || panel == .lower)
         let candidates: [(drawing: DrawingObject, layer: DrawingLayer)] =
             engine.drawings.map { ($0, DrawingLayer.original) }
             + (isReview ? engine.reviewDrawings.map { ($0, DrawingLayer.review) } : [])
         let filtered = candidates.filter { entry in
             let drawing = entry.drawing
-            guard belongsToPanel(drawing, panel: panel,
-                                 upperPeriod: resolvedUpper, lowerPeriod: resolvedLower),
+            let belongs: Bool
+            if useLegacyBelongs {
+                belongs = belongsToPanel(drawing, panel: panel,
+                                         upperPeriod: resolvedUpper, lowerPeriod: resolvedLower)
+            } else if drawing.period != targetPanelPeriod {
+                belongs = false
+            } else if otherVisiblePeriods.contains(targetPanelPeriod) {
+                belongs = (drawing.panelPosition == panel.slotIndex)
+            } else {
+                belongs = true
+            }
+            guard belongs,
                   drawing.revealTick <= tick,
                   DrawingToolRegistry.tools[drawing.toolType] != nil else {
                 return false
@@ -294,7 +325,7 @@ public enum RenderStateBuilder {
             return list
         }
         let isReview = (engine.flow.mode == .review)
-        let panelPeriod = (panel == .upper) ? engine.upperPanel.period : engine.lowerPanel.period
+        let panelPeriod = engine.panelState(for: panel).period
         switch edit.kind {
         case .creating(let anchor, let tailAnchor, let style):
             guard anchor.period == panelPeriod else { return list }
@@ -303,7 +334,7 @@ public enum RenderStateBuilder {
                 toolType: .text,
                 anchors: [anchor],
                 isExtended: false,
-                panelPosition: panel == .upper ? 0 : 1,
+                panelPosition: panel.slotIndex,
                 revealTick: engine.tick.globalTickIndex,
                 period: anchor.period,
                 colorToken: style.textColorToken,
@@ -489,7 +520,7 @@ public enum RenderStateBuilder {
     /// M4：传 **raw** `visibleCount`（与 makeViewport 一致；≤0→80 fallback 在 geometryCore 内统一）。
     @MainActor
     static func offsetBounds(engine: TrainingEngine, panel: PanelId, bounds: CGRect) -> OffsetBounds {
-        let ps = (panel == .upper) ? engine.upperPanel : engine.lowerPanel
+        let ps = engine.panelState(for: panel)
         let candles = engine.allCandles[ps.period] ?? []
         let mainW = ChartPanelFrames.split(in: bounds).mainChart.width
         guard let currentIdx = effectiveCurrentCandleIndex(

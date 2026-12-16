@@ -250,6 +250,8 @@ public enum PeriodSwipeTransitionLayout {
                 duration: resolvedProfile.bounceDuration,
                 animationProfile: resolvedProfile
             )
+        case .multiGrid:
+            return nil
         }
     }
 
@@ -283,6 +285,8 @@ public enum PeriodSwipeTransitionLayout {
                 panelHeight: panelHeight,
                 animationProfile: resolvedProfile
             )
+        case .multiGrid:
+            return nil
         }
     }
 

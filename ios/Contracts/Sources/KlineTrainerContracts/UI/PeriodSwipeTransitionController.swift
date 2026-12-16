@@ -1040,6 +1040,14 @@ public final class PeriodSwipeTransitionController {
                 order: engine.sessionPeriodOrder,
                 allCandles: engine.allCandles
             ) != nil
+        case .multiGrid(let template):
+            return SessionPeriodPlanner.stepMultiGrid(
+                template: template,
+                windowStartIndex: engine.multiGridWindowStartIndex,
+                direction: direction,
+                order: engine.sessionPeriodOrder,
+                allCandles: engine.allCandles
+            ) != nil
         }
     }
 
@@ -1335,6 +1343,9 @@ public final class PeriodSwipeTransitionController {
             images = [.currentSingle: singleSnap.image]
             upperHeight = (visible == .upper) ? singleSnap.size.height : 0
             lowerHeight = (visible == .lower) ? singleSnap.size.height : 0
+        case .multiGrid:
+            cancelTransition()
+            return
         }
 
         let dividerHeight = resolvedDividerHeight(
@@ -1380,6 +1391,8 @@ public final class PeriodSwipeTransitionController {
             return preSwitchProviders[.lower]?.provider()
         case (.single(let visible), _):
             return preSwitchProviders[visible]?.provider()
+        case (.multiGrid(_), _):
+            return nil
         }
     }
 
@@ -1405,6 +1418,8 @@ public final class PeriodSwipeTransitionController {
                 ?? max(1, (hostView.bounds.height - 1) / 2)
             let clampedH = min(hostView.bounds.height, lowerH)
             region = CGRect(x: 0, y: max(0, hostView.bounds.height - clampedH), width: hostView.bounds.width, height: clampedH)
+        case (.multiGrid(_), _):
+            return nil
         }
         return hostView.capturePresentedSnapshot(in: region)
     }
@@ -1460,6 +1475,8 @@ public final class PeriodSwipeTransitionController {
                 upperHeight: (visible == .upper) ? newSingle.size.height : 0,
                 lowerHeight: (visible == .lower) ? newSingle.size.height : 0
             )
+        case .multiGrid:
+            return nil
         }
     }
 
@@ -1585,6 +1602,12 @@ public final class PeriodSwipeTransitionController {
             if let l = preSwitchProviders[.lower]?.provider() { result[.lower] = l }
         case .single(let visible):
             if let s = preSwitchProviders[visible]?.provider() { result[visible] = s }
+        case .multiGrid(let template):
+            for slot in template.panelIds {
+                if let snap = preSwitchProviders[slot]?.provider() {
+                    result[slot] = snap
+                }
+            }
         }
         return result
     }
@@ -1604,6 +1627,8 @@ public final class PeriodSwipeTransitionController {
                 return nil
             }
             result[visible] = s
+        case .multiGrid:
+            return nil
         }
         return result
     }
@@ -1700,6 +1725,8 @@ public final class PeriodSwipeTransitionController {
             outSlideDeltaY = spec.slideDeltaY
             activeStripSpec = spec
             return hostView?.mountInteractiveStrip(spec: spec, images: images) ?? false
+        case .multiGrid:
+            return false
         }
     }
 
@@ -1745,6 +1772,8 @@ public final class PeriodSwipeTransitionController {
             images = [.currentSingle: s.image]
             upperH = (visible == .upper) ? s.size.height : 0
             lowerH = (visible == .lower) ? s.size.height : 0
+        case .multiGrid:
+            return false
         }
         let dividerH = resolvedDividerHeight(paneMode: paneMode, upperHeight: upperH, lowerHeight: lowerH)
         guard let spec = PeriodSwipeTransitionLayout.makeBoundaryBounceSpec(
@@ -1782,6 +1811,9 @@ public final class PeriodSwipeTransitionController {
             return sum > 0 ? sum : 300
         case .single(let visible):
             return max(snapshots[visible]?.size.height ?? 300, 1)
+        case .multiGrid:
+            let fallback = snapshots.values.map(\.size.height).max() ?? 300
+            return max(fallback, 1)
         }
     }
 

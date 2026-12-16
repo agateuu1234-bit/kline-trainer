@@ -4,12 +4,22 @@
 import SwiftUI
 import UIKit
 
+@MainActor
+private func makeEmptyShortcutInputView() -> UIView {
+    let view = UIView(frame: .zero)
+    view.isUserInteractionEnabled = false
+    view.backgroundColor = .clear
+    return view
+}
+
 /// 训练页外接键盘响应宿主视图：非交互透明承载层，仅在不处于输入/弹窗抑制态时允许成为 First Responder。
 @MainActor
 final class ResponderHostView: UIView {
     var isSuppressed: Bool = false
+    private let emptyInputView = makeEmptyShortcutInputView()
 
     override var canBecomeFirstResponder: Bool { !isSuppressed }
+    override var inputView: UIView? { emptyInputView }
 }
 
 /// 将 `UIKeyCommand` 转发给 `TrainingKeyboardShortcutPolicy` 的 UIKit 宿主控制器。
@@ -20,6 +30,9 @@ final class TrainingKeyboardShortcutHostController: UIViewController {
     var isSuppressed: Bool
 
     private lazy var cachedKeyCommands: [UIKeyCommand] = buildKeyCommands()
+    private let emptyInputView = makeEmptyShortcutInputView()
+    var responderLookupRootProvider: (() -> UIView?)?
+    private(set) var responderClaimAttempts = 0
 
     init(
         context: TrainingKeyboardShortcutContext,
@@ -29,6 +42,21 @@ final class TrainingKeyboardShortcutHostController: UIViewController {
         self.onAction = onAction
         self.isSuppressed = context.hasBlockingModalOrAlert || context.isTextInputActive
         super.init(nibName: nil, bundle: nil)
+        inputAssistantItem.leadingBarButtonGroups = []
+        inputAssistantItem.trailingBarButtonGroups = []
+        let center = NotificationCenter.default
+        center.addObserver(
+            self,
+            selector: #selector(handleTextInputDidEndEditing(_:)),
+            name: UITextField.textDidEndEditingNotification,
+            object: nil
+        )
+        center.addObserver(
+            self,
+            selector: #selector(handleTextInputDidEndEditing(_:)),
+            name: UITextView.textDidEndEditingNotification,
+            object: nil
+        )
     }
 
     @available(*, unavailable)
@@ -42,13 +70,16 @@ final class TrainingKeyboardShortcutHostController: UIViewController {
         hostView.isOpaque = false
         hostView.isUserInteractionEnabled = false
         hostView.isSuppressed = isSuppressed
+        hostView.inputAssistantItem.leadingBarButtonGroups = []
+        hostView.inputAssistantItem.trailingBarButtonGroups = []
         self.view = hostView
     }
 
     override var canBecomeFirstResponder: Bool { !isSuppressed }
+    override var inputView: UIView? { emptyInputView }
 
     override var keyCommands: [UIKeyCommand]? {
-        isSuppressed ? nil : cachedKeyCommands
+        (isSuppressed || hasActiveTextInputFirstResponder()) ? nil : cachedKeyCommands
     }
 
     override func viewDidAppear(_ animated: Bool) {
@@ -72,9 +103,19 @@ final class TrainingKeyboardShortcutHostController: UIViewController {
 
     func tearDownResponder() {
         isSuppressed = true
+        NotificationCenter.default.removeObserver(self)
         if let hostView = view as? ResponderHostView {
             hostView.isSuppressed = true
         }
+        resignShortcutResponderIfNeeded()
+    }
+
+    @objc private func handleTextInputDidEndEditing(_ notification: Notification) {
+        guard !isSuppressed else { return }
+        scheduleClaimFirstResponderIfEligible()
+    }
+
+    private func resignShortcutResponderIfNeeded() {
         if isFirstResponder {
             resignFirstResponder()
         } else if viewIfLoaded?.isFirstResponder == true {
@@ -82,33 +123,44 @@ final class TrainingKeyboardShortcutHostController: UIViewController {
         }
     }
 
+    private func scheduleClaimFirstResponderIfEligible() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self,
+                  !self.isSuppressed,
+                  (self.responderLookupRootProvider?() ?? self.viewIfLoaded?.window) != nil,
+                  !self.hasActiveTextInputFirstResponder(),
+                  !self.isFirstResponder else {
+                return
+            }
+            self.responderClaimAttempts += 1
+            _ = self.becomeFirstResponder()
+        }
+    }
+
     private func syncResponderState(previousSuppressed: Bool, forceClaim: Bool) {
-        if isSuppressed || hasActiveTextInputFirstResponder() {
-            if isFirstResponder {
-                resignFirstResponder()
-            } else if viewIfLoaded?.isFirstResponder == true {
-                viewIfLoaded?.resignFirstResponder()
+        if isSuppressed {
+            resignShortcutResponderIfNeeded()
+            return
+        }
+
+        if hasActiveTextInputFirstResponder() {
+            resignShortcutResponderIfNeeded()
+            // If suppression just lifted while UIKit is still resigning the dismissing text input,
+            // schedule a deferred re-claim check so focus is recovered once the text field tears down.
+            if forceClaim || previousSuppressed {
+                scheduleClaimFirstResponderIfEligible()
             }
             return
         }
 
-        if forceClaim || previousSuppressed {
-            DispatchQueue.main.async { [weak self] in
-                guard let self,
-                      !self.isSuppressed,
-                      self.viewIfLoaded?.window != nil,
-                      !self.hasActiveTextInputFirstResponder(),
-                      !self.isFirstResponder else {
-                    return
-                }
-                _ = self.becomeFirstResponder()
-            }
+        if forceClaim || previousSuppressed || !isFirstResponder {
+            scheduleClaimFirstResponderIfEligible()
         }
     }
 
     private func buildKeyCommands() -> [UIKeyCommand] {
         let selector = #selector(handleShortcutKeyCommand(_:))
-        let commands: [UIKeyCommand] = [
+        var commands: [UIKeyCommand] = [
             UIKeyCommand(input: " ", modifierFlags: [], action: selector),
             UIKeyCommand(input: UIKeyCommand.inputUpArrow, modifierFlags: [], action: selector),
             UIKeyCommand(input: UIKeyCommand.inputDownArrow, modifierFlags: [], action: selector),
@@ -116,10 +168,11 @@ final class TrainingKeyboardShortcutHostController: UIViewController {
             UIKeyCommand(input: "b", modifierFlags: [], action: selector),
             UIKeyCommand(input: "b", modifierFlags: .shift, action: selector),
             UIKeyCommand(input: "s", modifierFlags: [], action: selector),
-            UIKeyCommand(input: "s", modifierFlags: .shift, action: selector),
-            UIKeyCommand(input: "1", modifierFlags: [], action: selector),
-            UIKeyCommand(input: "2", modifierFlags: [], action: selector)
+            UIKeyCommand(input: "s", modifierFlags: .shift, action: selector)
         ]
+        for digit in 1...9 {
+            commands.append(UIKeyCommand(input: "\(digit)", modifierFlags: [], action: selector))
+        }
         for command in commands {
             command.wantsPriorityOverSystemBehavior = true
         }
@@ -141,8 +194,8 @@ final class TrainingKeyboardShortcutHostController: UIViewController {
     }
 
     private func hasActiveTextInputFirstResponder() -> Bool {
-        guard let window = viewIfLoaded?.window else { return false }
-        return Self.findFirstResponder(in: window) is UITextInput
+        guard let rootView = responderLookupRootProvider?() ?? viewIfLoaded?.window else { return false }
+        return Self.findFirstResponder(in: rootView) is UITextInput
     }
 
     private static func findFirstResponder(in view: UIView) -> UIResponder? {

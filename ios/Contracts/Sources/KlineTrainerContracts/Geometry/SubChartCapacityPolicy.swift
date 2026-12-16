@@ -25,22 +25,48 @@ public enum SubChartCapacityPolicy {
     ) -> Int {
         switch formFactor {
         case .largeTabletOrDesktop:
-            guard let panelHeight, panelHeight.isFinite else {
-                return fullCapacityMax
-            }
-            if panelHeight >= 300 { return 4 }
-            if panelHeight >= 230 { return 3 }
-            if panelHeight >= 160 { return 2 }
-            if panelHeight >= 110 { return 1 }
-            return 0
+            return maxLargeTabletSubCharts(paneMode: paneMode, panelHeight: panelHeight)
         case .compactPhone:
             switch paneMode {
             case .single:
                 return fullCapacityMax
             case .dual:
                 return phonePortraitDualOrLandscapeMax
+            case .multiGrid(let template):
+                return template.cellCount >= 2 ? phonePortraitDualOrLandscapeMax : fullCapacityMax
             }
         }
+    }
+
+    private static func maxLargeTabletSubCharts(
+        paneMode: PaneDisplayMode,
+        panelHeight: CGFloat?
+    ) -> Int {
+        if case .multiGrid(let template) = paneMode {
+            return maxMultiGridSubCharts(template: template, panelHeight: panelHeight)
+        }
+        guard let panelHeight, panelHeight.isFinite else {
+            return fullCapacityMax
+        }
+        if panelHeight >= 300 { return 4 }
+        if panelHeight >= 230 { return 3 }
+        if panelHeight >= 160 { return 2 }
+        if panelHeight >= 110 { return 1 }
+        return 0
+    }
+
+    private static func maxMultiGridSubCharts(
+        template: MultiGridTemplate,
+        panelHeight: CGFloat?
+    ) -> Int {
+        guard let panelHeight, panelHeight.isFinite else {
+            return template.rows >= 3 ? 1 : 2
+        }
+        if panelHeight >= 420 { return 4 }
+        if panelHeight >= 370 { return 3 }
+        if panelHeight >= 295 { return 2 }
+        if panelHeight >= 210 { return 1 }
+        return 0
     }
 
     public static func orientation(boundsSize: CGSize) -> ScreenOrientation {

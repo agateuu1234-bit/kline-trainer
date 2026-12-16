@@ -39,6 +39,7 @@ public final class TrainingSessionCoordinator {
     @ObservationIgnored private var replayBaseline: ReplayBaseline?
     @ObservationIgnored var replayHasPersisted = false
     @ObservationIgnored var reviewState = ReviewSessionState()
+    @ObservationIgnored var deviceFamily: AppDeviceFamily = AppOrientationController.currentDeviceFamily
 
     public private(set) var pendingReviewCorruptToast = false
     public func clearPendingReviewCorruptToast() { pendingReviewCorruptToast = false }

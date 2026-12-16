@@ -67,7 +67,11 @@ extension TrainingSessionCoordinator {
                 initialSessionPeriodOrder: periodInit.state.periodOrder,
                 initialPaneMode: periodInit.state.paneMode,
                 initialActivePanel: periodInit.state.activePanel,
-                initialSinglePaneReturnSide: periodInit.state.singlePaneReturnSide
+                initialSinglePaneReturnSide: periodInit.state.singlePaneReturnSide,
+                initialMultiGridConfig: periodInit.state.multiGridConfig,
+                initialMultiGridWindowStartIndex: periodInit.state.multiGridWindowStartIndex,
+                initialGlobalPeriodOrderBaseline: periodInit.state.globalPeriodOrderBaseline,
+                initialGlobalMultiGridConfigBaseline: periodInit.state.globalMultiGridConfigBaseline
             )
             seedDrawingGlobalDefaults(on: engine)
             seedChartIndicatorConfig(on: engine)
@@ -116,9 +120,11 @@ extension TrainingSessionCoordinator {
     ) -> (state: SessionPeriodPaneState, upper: Period, lower: Period) {
         SessionPeriodPlanner.resolveInitialSessionState(
             config: settings.settings.periodPaneConfig,
+            multiGridConfig: settings.settings.multiGridLayoutConfig,
             allCandles: allCandles,
             savedPending: savedPending,
             isResume: isResume,
+            deviceFamily: deviceFamily,
             fallbackUpper: fallbackUpper,
             fallbackLower: fallbackLower
         )
@@ -154,7 +160,11 @@ extension TrainingSessionCoordinator {
             initialSessionPeriodOrder: periodInit.state.periodOrder,
             initialPaneMode: periodInit.state.paneMode,
             initialActivePanel: periodInit.state.activePanel,
-            initialSinglePaneReturnSide: periodInit.state.singlePaneReturnSide
+            initialSinglePaneReturnSide: periodInit.state.singlePaneReturnSide,
+            initialMultiGridConfig: periodInit.state.multiGridConfig,
+            initialMultiGridWindowStartIndex: periodInit.state.multiGridWindowStartIndex,
+            initialGlobalPeriodOrderBaseline: periodInit.state.globalPeriodOrderBaseline,
+            initialGlobalMultiGridConfigBaseline: periodInit.state.globalMultiGridConfigBaseline
         )
     }
 }
