@@ -8,7 +8,7 @@
 - **Workflow Level**: `W3 — Full` (`workflow-routing` V1.1.1)
 - **Review Tier**: `L2 — Deep` (`review-routing` V1.8.2; 3 soft / 6 hard default rounds per gate; cumulative author family: `google`)
 - **Current Stage**: `pre_pr_passed_ready_for_pr`
-- **Reviewed Code Commit (`HEAD` at Pre-PR Review)**: `097ef76b3e972166f5357d21ea01d80c02909358` (UX polish follow-up `cdb7612b..097ef76b` atop initial L2-passed `d5403d43`)
+- **Reviewed Code Commit (`HEAD` at Pre-PR Review)**: `64c964ad93808af8f6d5a05703859da11ee01bb5` (portrait 3-row middle-row centering `90ccf57b..64c964ad` atop L2-passed `097ef76b`)
 - **Authoritative Spec**: `docs/superpowers/specs/2026-12-16-wp-a6-ipad-multigrid-interactions-design.md` (v2 — `PASS` R2)
 - **Authoritative Plan**: `docs/superpowers/plans/2026-12-16-wp-a6-ipad-multigrid-interactions.md` (v3 — `PASS` R3)
 
@@ -177,7 +177,21 @@
   - Budget extensions: `none`
   - Unresolved blockers: `none`
 
-## 5. Final Verification Evidence (`097ef76b`)
+### 4.5 Pre-PR Review (Portrait 3-Row Center Dock `90ccf57b..64c964ad`)
+- Status: **`PASS`** (Round 1 closed cleanly at reviewed code commit `64c964ad93808af8f6d5a05703859da11ee01bb5`)
+- Round 1:
+  - Review: Portrait 3-row middle-row vertical center dock (`feat/wp-a6-ipad-multigrid-interactions`, `90ccf57b..64c964ad`)
+  - Tier: `L2 — Deep`
+  - Reviewer requested: `omp / opencode-go / glm-5.3 / high` -> fallback `omp / kimi-code / k3.1-pro / high`
+  - Runtime observed: `providers=['kimi-code']`, `models=['k3.1-pro']`, `35` read-only tool calls (`glob`, `grep`, `read`), exit `0`, 1m14s, `stopReason='stop'`
+  - Outcome: **`PASS`** (`VERDICT: PASS` — 0 findings)
+  - Rounds: `1 / 3 / 6`
+  - Failed invocations: `1` (`opencode-go/glm-5.3` HTTP 402 limit used up)
+  - Fallback / escalation: Pool fallback `opencode-go` -> `kimi-code`
+  - Budget extensions: `none`
+  - Unresolved blockers: `none`
+
+## 5. Final Verification Evidence (`64c964ad`)
 - **Host `swift test --package-path ios/Contracts --disable-sandbox`**:
   - `KlineTrainerContractsTests` + `KlineTrainerPersistenceTests`: `2789` swift-testing (`341` suites) + all Persistence XCTests passed — `0` failures
   - `0` compiler warnings in `ios/Contracts/Sources/`
@@ -187,7 +201,7 @@
   - `bash .github/scripts/catalyst-gate.sh /tmp/catalyst-build.log` -> `GATE PASS` (`3069` tests in `377` suites)
   - `bash .github/scripts/catalyst-gate.test.sh` -> `结果：58 通过，0 失败`
 - **Incremental Swift Lint** (`scripts/quality-check.sh --incremental --swift --base origin/main --enforce-mode lint`):
-  - `blocking=0 advisory=131 pre_existing=221 fp_filtered=0`
+  - `blocking=0 advisory=132 pre_existing=221 fp_filtered=0`
 - **iOS / iPadOS Simulator Builds** (`IPHONEOS_DEPLOYMENT_TARGET = 17.6`):
   - Package `KlineTrainerContracts` (`generic/platform=iOS Simulator`): `** BUILD SUCCEEDED **`, `0` `Sources/` warnings
   - App `ios/KlineTrainer/KlineTrainer.xcodeproj` (`KlineTrainer`, `generic/platform=iOS Simulator`): `** BUILD SUCCEEDED **`, `0` `Sources/` warnings
