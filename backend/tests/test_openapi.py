@@ -26,9 +26,9 @@ def test_openapi_yaml_is_valid_openapi3():
 
 
 def test_openapi_1_5_endpoints_and_security_present():
-    """OpenAPI 1.8 必须完整登记 17 条路径（含 /sync/settled/{push,pull}）与 Bearer JWT。"""
+    """OpenAPI 1.9 必须完整登记 21 条路径（含 A 路 /sync/settled/* 与 B 路 /sync/state*）与 Bearer JWT。"""
     spec = _load_spec()
-    assert spec["info"]["version"] == "1.8"
+    assert spec["info"]["version"] == "1.9"
     schemes = spec["components"]["securitySchemes"]
     assert schemes["bearerAuth"]["type"] == "http"
     assert schemes["bearerAuth"]["scheme"] == "bearer"
@@ -45,6 +45,10 @@ def test_openapi_1_5_endpoints_and_security_present():
         "/auth/apple/link",
         "/sync/settled/push",
         "/sync/settled/pull",
+        "/sync/state",
+        "/sync/state/settings",
+        "/sync/state/review-archives/{archive_id}",
+        "/sync/state/pending/{slot}",
         "/training-sets/meta",
         "/training-set/{id}/download",
         "/training-set/{id}/confirm",
@@ -371,3 +375,167 @@ def test_sync_settled_endpoints_and_strict_schemas_in_openapi_1_8():
         "zero_opening_capital",
         "capital_chain_conflict",
     }
+
+
+def test_sync_state_endpoints_and_strict_schemas_in_openapi_1_9():
+    """OpenAPI 1.9 strictly defines B-path routes, Swift-fidelity DTOs, and disjoint 409 error schemas."""
+    spec = _load_spec()
+    schemas = spec["components"]["schemas"]
+
+    pull_op = spec["paths"]["/sync/state"]["get"]
+    settings_op = spec["paths"]["/sync/state/settings"]["put"]
+    archive_op = spec["paths"]["/sync/state/review-archives/{archive_id}"]["put"]
+    pending_op = spec["paths"]["/sync/state/pending/{slot}"]["put"]
+
+    for op in (pull_op, settings_op, archive_op, pending_op):
+        assert op["security"] == [{"bearerAuth": []}]
+
+    assert {"200", "401", "409", "422", "429", "500", "503"} <= set(pull_op["responses"].keys())
+    for put_op in (settings_op, archive_op, pending_op):
+        assert {"200", "401", "409", "413", "422", "429", "500", "503"} <= set(put_op["responses"].keys())
+
+    # Pending put request is strictly discriminated (pendingTraining vs pendingReplay + clear)
+    for req_name in (
+        "SettingsPutRequest",
+        "SettingsPutResponse",
+        "ReviewArchivePutRequest",
+        "ReviewArchivePutResponse",
+        "PendingTrainingPutRequest",
+        "PendingReplayPutRequest",
+        "PendingStatePutResponse",
+        "PullStateResponse",
+        "SyncSettingsPayload",
+        "SyncSettingsItem",
+        "SyncReviewArchivePayload",
+        "SyncReviewArchiveItem",
+        "SyncPendingTrainingPayload",
+        "SyncPendingReplayPayload",
+        "SyncPendingStateItem",
+        "PendingClearPutRequest",
+        "SyncNullableNull",
+        "SyncStateSnapshotExpiredResponse",
+        "SyncStateSettingsConflictResponse",
+        "SyncStateArchiveConflictResponse",
+        "SyncStatePendingConflictResponse",
+        "SyncQuotaExceededErrorResponse",
+    ):
+        assert req_name in schemas, f"missing OpenAPI schema {req_name}"
+
+    # Verify all 3 PUT endpoints use unambiguous 409 oneOf error responses
+    arch_409 = archive_op["responses"]["409"]["content"]["application/json"]["schema"]
+    assert "oneOf" in arch_409
+    settings_409 = settings_op["responses"]["409"]["content"]["application/json"]["schema"]
+    assert "oneOf" in settings_409
+    pending_409 = pending_op["responses"]["409"]["content"]["application/json"]["schema"]
+    assert "oneOf" in pending_409
+    assert (
+        pull_op["responses"]["409"]["content"]["application/json"]["schema"]["$ref"]
+        == "#/components/schemas/SyncStateSnapshotExpiredResponse"
+    )
+
+
+def test_sync_state_openapi_schemas_validate_real_clears_nulls_and_reject_omission():
+    """Real OAS30Validator checks confirm clear/tombstone/empty-pull/absent-current valid & omission rejected."""
+    import json
+    import pytest
+    from openapi_schema_validator import OAS30Validator
+
+    spec = _load_spec()
+
+    def _walk_check_nullable_composition(node: object, path: str = "") -> None:
+        if isinstance(node, dict):
+            if node.get("nullable") is True and any(k in node for k in ("allOf", "oneOf", "anyOf")) and "type" not in node:
+                raise AssertionError(f"OAS3 nullable+composition without type at {path}: {node!r}")
+            for k, v in node.items():
+                _walk_check_nullable_composition(v, f"{path}.{k}")
+        elif isinstance(node, list):
+            for idx, item in enumerate(node):
+                _walk_check_nullable_composition(item, f"{path}[{idx}]")
+
+    _walk_check_nullable_composition(spec)
+
+    fx = json.loads((SPEC_PATH.parent / "tests" / "fixtures" / "sync_state_v1.json").read_text(encoding="utf-8"))
+
+    def _validate(schema_fragment: dict, instance: object) -> None:
+        root_doc = {"$schema": "http://json-schema.org/draft-04/schema#", **schema_fragment, "components": spec["components"]}
+        OAS30Validator(root_doc).validate(instance)
+
+    # 1) Archive clear valid, omission rejected
+    _validate({"$ref": "#/components/schemas/ReviewArchivePutRequest"}, {"expectedVersion": 1, "payload": None})
+    with pytest.raises(Exception):
+        _validate({"$ref": "#/components/schemas/ReviewArchivePutRequest"}, {"expectedVersion": 1})
+
+    # 2) Pending slot requestBody oneOf validates live training, live replay, and explicit null clear; rejects omission
+    pending_req_schema = spec["paths"]["/sync/state/pending/{slot}"]["put"]["requestBody"]["content"]["application/json"]["schema"]
+    _validate(pending_req_schema, {"expectedVersion": 0, "payload": fx["validPendingTrainingPayload"]})
+    _validate(pending_req_schema, {"expectedVersion": 0, "payload": fx["validPendingReplayPayload"]})
+    _validate(pending_req_schema, {"expectedVersion": 1, "payload": None})
+    with pytest.raises(Exception):
+        _validate(pending_req_schema, {"expectedVersion": 1})
+
+    # 3) Null-capable responses & conflict current: null
+    _validate(
+        {"$ref": "#/components/schemas/ReviewArchivePutResponse"},
+        {
+            "archiveId": "11111111-1111-4111-8111-111111111111",
+            "version": 2,
+            "stateSeq": 3,
+            "deletedAt": "2026-12-15T10:00:00Z",
+            "updatedAt": "2026-12-15T10:00:00Z",
+            "changed": True,
+            "settledSeqWatermark": 1,
+            "stateSeqWatermark": 3,
+            "payload": None,
+        },
+    )
+    _validate(
+        {"$ref": "#/components/schemas/PendingStatePutResponse"},
+        {
+            "slot": "pending_training",
+            "version": 0,
+            "stateSeq": None,
+            "trainingSetFilename": None,
+            "trainingSetSchemaVersion": None,
+            "updatedAt": None,
+            "changed": False,
+            "settledSeqWatermark": 0,
+            "stateSeqWatermark": 0,
+            "payload": None,
+        },
+    )
+    _validate(
+        {"$ref": "#/components/schemas/PullStateResponse"},
+        {
+            "settings": None,
+            "pendingStates": [],
+            "reviewArchives": [],
+            "hasMore": False,
+            "nextCursor": None,
+            "latestStateSeq": 0,
+            "settledSeqWatermark": 0,
+            "snapshotMaxStateSeq": 0,
+            "commitStateSeq": None,
+        },
+    )
+    for err_schema, code in (
+        ("SyncStateSettingsConflictResponse", "version_conflict"),
+        ("SyncStateArchiveConflictResponse", "settled_record_not_found"),
+        ("SyncStatePendingConflictResponse", "epoch_not_found"),
+    ):
+        _validate(
+            {"$ref": f"#/components/schemas/{err_schema}"},
+            {"error": code, "currentVersion": 0, "current": None},
+        )
+
+    # 4) SyncReviewArchivePayload requires working and/or saved non-null
+    _validate(
+        {"$ref": "#/components/schemas/SyncReviewArchivePayload"},
+        {"working": fx["validReviewArchivePayload"]["working"], "saved": None},
+    )
+    _validate(
+        {"$ref": "#/components/schemas/SyncReviewArchivePayload"},
+        {"working": None, "saved": fx["validReviewArchivePayload"]["saved"]},
+    )
+    for bad_arch in ({"working": None, "saved": None}, {}):
+        with pytest.raises(Exception):
+            _validate({"$ref": "#/components/schemas/SyncReviewArchivePayload"}, bad_arch)

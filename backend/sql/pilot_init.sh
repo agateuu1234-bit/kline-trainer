@@ -63,13 +63,17 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
     public.sync_training_epochs,
     public.sync_training_records,
     public.sync_trade_operations,
-    public.sync_deleted_identities
+    public.sync_deleted_identities,
+    public.sync_user_settings,
+    public.sync_review_archives,
+    public.sync_pending_states
     TO :"app_user";
 GRANT USAGE, SELECT ON SEQUENCE
     public.klines_id_seq,
     public.training_sets_id_seq,
     public.user_identities_id_seq,
-    public.sync_settled_seq
+    public.sync_settled_seq,
+    public.sync_state_seq
     TO :"app_user";
 GRANT EXECUTE ON FUNCTION public.is_valid_apple_revocation_credentials(jsonb) TO :"app_user";
 GRANT SELECT ON TABLE public.pilot_meta TO :"app_user";

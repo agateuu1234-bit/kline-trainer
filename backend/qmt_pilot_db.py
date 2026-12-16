@@ -22,7 +22,7 @@ import sys
 
 # 与 ios/Contracts/Sources/KlineTrainerContracts/Models/Models.swift 的 CONTRACT_VERSION
 # 及 docs/governance/m01-schema-versioning-contract.md 保持三方单源一致。
-CONTRACT_VERSION = "1.23"
+CONTRACT_VERSION = "1.24"
 
 # 独立会话互斥锁 key（与 SCHEDULER_LOCK_KEY=0x42345CED、
 # B2_GENERATION_LOCK_KEY=0x42345CEE、IMPORT_GEN_LOCK_KEY=0x42345CF0 互不冲突）。
@@ -50,6 +50,9 @@ PILOT_REQUIRED_TABLES: tuple[str, ...] = (
     "sync_training_records",
     "sync_trade_operations",
     "sync_deleted_identities",
+    "sync_user_settings",
+    "sync_review_archives",
+    "sync_pending_states",
 )
 
 PILOT_RESET_TABLES: tuple[str, ...] = (
@@ -68,6 +71,9 @@ PILOT_RESET_TABLES: tuple[str, ...] = (
     "public.sync_trade_operations",
     "public.sync_training_records",
     "public.sync_training_epochs",
+    "public.sync_user_settings",
+    "public.sync_review_archives",
+    "public.sync_pending_states",
 )
 
 _PIN_SEARCH_PATH_SQL = "SET search_path = public, pg_temp"
@@ -88,7 +94,10 @@ WITH t(oid) AS (
                              to_regclass('public.sync_training_epochs'),
                              to_regclass('public.sync_training_records'),
                              to_regclass('public.sync_trade_operations'),
-                             to_regclass('public.sync_deleted_identities')]) o
+                             to_regclass('public.sync_deleted_identities'),
+                             to_regclass('public.sync_user_settings'),
+                             to_regclass('public.sync_review_archives'),
+                             to_regclass('public.sync_pending_states')]) o
    WHERE o IS NOT NULL
 )
 SELECT
@@ -135,6 +144,7 @@ SELECT
                   WHERE s.schemaname = 'public'
                     AND (
                         sc.oid = to_regclass('public.sync_settled_seq')
+                        OR sc.oid = to_regclass('public.sync_state_seq')
                         OR EXISTS (SELECT 1 FROM pg_depend d
                                     JOIN pg_class sc ON sc.oid = d.objid
                                     JOIN t ON t.oid = d.refobjid
@@ -148,7 +158,7 @@ SELECT
 """
 
 CANONICAL_BUSINESS_CATALOG_SHA256 = (
-    "bfb467b3343fbee9a725c60b638e0577d06aa16814eee67cbc8057cc30dffbbe"
+    "0a2239030d7d55dccd2240bd576e688b33cb337059d4f06df0e2df48ab7492c5"
 )
 
 _CHECK_PILOT_META_TRUST_SQL = """
@@ -446,6 +456,7 @@ async def reset_pilot_db_conn(admin_conn) -> None:
         await assert_pilot_db(admin_conn)
         await admin_conn.execute(_RESET_TRUNCATE_SQL)
         await admin_conn.execute("ALTER SEQUENCE public.sync_settled_seq RESTART WITH 1;")
+        await admin_conn.execute("ALTER SEQUENCE public.sync_state_seq RESTART WITH 1;")
 
 
 async def _close_conn_preserving(conn, pending: BaseException | None) -> None:

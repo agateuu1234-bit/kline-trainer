@@ -52,7 +52,7 @@ from qmt_pilot_db import (  # noqa: E402
 
 PR292_MERGE_SHA = "649d7efc89defc43f0b10eea3e38976e5955e3d7"
 FIXTURE_PATH = BACKEND_DIR / "tests" / "fixtures" / "sync_settled_v1.json"
-_SAFE_TEST_DB_RE = re.compile(r"\A(?:kt_auth_int(?:_[a-z0-9_]+)?|test_wp_b[123]_[a-z0-9_]+|sync_pg_test_[a-z0-9_]+)\Z")
+_SAFE_TEST_DB_RE = re.compile(r"\A(?:kt_auth_int(?:_[a-z0-9_]+)?|test_wp_b[1234]_[a-z0-9_]+|sync_pg_test_[a-z0-9_]+)\Z")
 _JWT_SECRET = "pg-sync-test-jwt-secret-key-at-least-32-bytes!"
 
 
@@ -94,6 +94,9 @@ async def _reset_all(pool: asyncpg.Pool) -> None:
         await conn.execute(
             """
             TRUNCATE
+                public.sync_pending_states,
+                public.sync_review_archives,
+                public.sync_user_settings,
                 public.sync_deleted_identities,
                 public.sync_trade_operations,
                 public.sync_training_records,
@@ -109,6 +112,7 @@ async def _reset_all(pool: asyncpg.Pool) -> None:
             """
         )
         await conn.execute("ALTER SEQUENCE public.sync_settled_seq RESTART WITH 1")
+        await conn.execute("ALTER SEQUENCE public.sync_state_seq RESTART WITH 1")
 
 
 async def _create_pg_user(auth_repo: AsyncpgAuthRepository, email: str) -> str:
@@ -238,11 +242,14 @@ async def _temp_pg_db(*, setup_mode: str, app_role_name: str = "kline_pilot_app"
                     public.user_training_sets, public.users, public.refresh_tokens,
                     public.user_identities, public.apple_auth_challenges, public.apple_revocation_outbox,
                     public.sync_training_epochs, public.sync_training_records,
-                    public.sync_trade_operations, public.sync_deleted_identities
+                    public.sync_trade_operations, public.sync_deleted_identities,
+                    public.sync_user_settings, public.sync_review_archives,
+                    public.sync_pending_states
                 TO {role_name};
                 GRANT USAGE, SELECT ON SEQUENCE
                     public.klines_id_seq, public.training_sets_id_seq,
-                    public.user_identities_id_seq, public.sync_settled_seq
+                    public.user_identities_id_seq, public.sync_settled_seq,
+                    public.sync_state_seq
                 TO {role_name};
                 """
             )
@@ -276,7 +283,11 @@ async def _temp_pg_db(*, setup_mode: str, app_role_name: str = "kline_pilot_app"
             forward_0010_sql = (
                 REPO_ROOT / "backend/sql/migrations/0010_sync_settled_stream/forward.sql"
             ).read_text(encoding="utf-8")
+            forward_0011_sql = (
+                REPO_ROOT / "backend/sql/migrations/0011_sync_state_stream/forward.sql"
+            ).read_text(encoding="utf-8")
             await temp_admin_conn.execute(forward_0010_sql)
+            await temp_admin_conn.execute(forward_0011_sql)
         else:
             raise ValueError(f"unknown setup_mode={setup_mode}")
 

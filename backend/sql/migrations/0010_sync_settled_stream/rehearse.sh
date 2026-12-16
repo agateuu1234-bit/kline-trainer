@@ -28,28 +28,26 @@ REPO_ROOT="$(git -C "${SCRIPT_DIR}" rev-parse --show-toplevel)"
 
 FORWARD_SQL="${SCRIPT_DIR}/forward.sql"
 ROLLBACK_SQL="${SCRIPT_DIR}/rollback.sql"
-SCHEMA_SQL="${REPO_ROOT}/backend/sql/schema.sql"
-P6B_SQL="${REPO_ROOT}/docs/runbooks/2026-08-24-qmt-nas-p6b-schema-shape-check.sql"
-CATALOG_FIXTURE="${REPO_ROOT}/backend/tests/fixtures/business_catalog_fingerprint.txt"
-PILOT_INIT_SH="${REPO_ROOT}/backend/sql/pilot_init.sh"
-PILOT_SCHEMA_SQL="${REPO_ROOT}/backend/sql/pilot_schema.sql"
 
 POST_0009_SHA="649d7efc89defc43f0b10eea3e38976e5955e3d7"
+POST_0010_SHA="025e4fc804bb9b48259893098daf945affd6dc2c"
 PG_IMAGE="postgres:15.12"
 CONTAINER_NAME="kline-rehearse-0010-${$}-$(date +%s)"
 PG_PASSWORD="rehearse_0010_${$}"
 
-for f in "${FORWARD_SQL}" "${ROLLBACK_SQL}" "${SCHEMA_SQL}" "${P6B_SQL}" "${CATALOG_FIXTURE}" "${PILOT_INIT_SH}" "${PILOT_SCHEMA_SQL}"; do
+for f in "${FORWARD_SQL}" "${ROLLBACK_SQL}"; do
   if [ ! -f "${f}" ]; then
     echo "[FAIL] 找不到文件：${f}"
     exit 1
   fi
 done
 
-if ! git -C "${REPO_ROOT}" cat-file -e "${POST_0009_SHA}^{commit}" 2>/dev/null; then
-  echo "[FAIL] 仓库中找不到 PR#292 基线提交 ${POST_0009_SHA}"
-  exit 1
-fi
+for sha in "${POST_0009_SHA}" "${POST_0010_SHA}"; do
+  if ! git -C "${REPO_ROOT}" cat-file -e "${sha}^{commit}" 2>/dev/null; then
+    echo "[FAIL] 仓库中找不到历史基线提交 ${sha}"
+    exit 1
+  fi
+done
 
 TMP_DIR="$(mktemp -d)"
 
@@ -67,6 +65,20 @@ SCHEMA_0009_SQL="${TMP_DIR}/schema_0009.sql"
 P6B_0009_SQL="${TMP_DIR}/p6b_0009.sql"
 git -C "${REPO_ROOT}" show "${POST_0009_SHA}:backend/sql/schema.sql" > "${SCHEMA_0009_SQL}"
 git -C "${REPO_ROOT}" show "${POST_0009_SHA}:docs/runbooks/2026-08-24-qmt-nas-p6b-schema-shape-check.sql" > "${P6B_0009_SQL}"
+
+# 显式锚定全部 6 份 PR#294 (0010) 历史快照，绝不与后续演化中的 HEAD 对比
+SCHEMA_SQL="${TMP_DIR}/schema_0010.sql"
+P6B_SQL="${TMP_DIR}/p6b_0010.sql"
+CATALOG_FIXTURE="${TMP_DIR}/business_catalog_fingerprint_0010.txt"
+PILOT_INIT_SH="${TMP_DIR}/pilot_init_0010.sh"
+PILOT_SCHEMA_SQL="${TMP_DIR}/pilot_schema_0010.sql"
+QMT_PILOT_DB_0010_PY="${TMP_DIR}/qmt_pilot_db.py"
+git -C "${REPO_ROOT}" show "${POST_0010_SHA}:backend/sql/schema.sql" > "${SCHEMA_SQL}"
+git -C "${REPO_ROOT}" show "${POST_0010_SHA}:docs/runbooks/2026-08-24-qmt-nas-p6b-schema-shape-check.sql" > "${P6B_SQL}"
+git -C "${REPO_ROOT}" show "${POST_0010_SHA}:backend/tests/fixtures/business_catalog_fingerprint.txt" > "${CATALOG_FIXTURE}"
+git -C "${REPO_ROOT}" show "${POST_0010_SHA}:backend/sql/pilot_init.sh" > "${PILOT_INIT_SH}"
+git -C "${REPO_ROOT}" show "${POST_0010_SHA}:backend/sql/pilot_schema.sql" > "${PILOT_SCHEMA_SQL}"
+git -C "${REPO_ROOT}" show "${POST_0010_SHA}:backend/qmt_pilot_db.py" > "${QMT_PILOT_DB_0010_PY}"
 
 pass_msg() { echo "[PASS] $*"; }
 fail_msg() { echo "[FAIL] $*" >&2; }
@@ -119,20 +131,24 @@ pg_run_file_expect_fail() {
 }
 
 load_catalog_fp_sql() {
-  python3 - "${REPO_ROOT}" <<'PYEOF'
-import sys, pathlib
-sys.path.insert(0, str(pathlib.Path(sys.argv[1]) / "backend"))
-from qmt_pilot_db import _BUSINESS_CATALOG_FINGERPRINT_SQL
-sys.stdout.write(_BUSINESS_CATALOG_FINGERPRINT_SQL)
+  python3 - "${QMT_PILOT_DB_0010_PY}" <<'PYEOF'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("qmt_pilot_db_0010", sys.argv[1])
+assert spec is not None and spec.loader is not None
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+sys.stdout.write(mod._BUSINESS_CATALOG_FINGERPRINT_SQL)
 PYEOF
 }
 
 load_canonical_catalog_sha() {
-  python3 - "${REPO_ROOT}" <<'PYEOF'
-import sys, pathlib
-sys.path.insert(0, str(pathlib.Path(sys.argv[1]) / "backend"))
-from qmt_pilot_db import CANONICAL_BUSINESS_CATALOG_SHA256
-print(CANONICAL_BUSINESS_CATALOG_SHA256)
+  python3 - "${QMT_PILOT_DB_0010_PY}" <<'PYEOF'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("qmt_pilot_db_0010", sys.argv[1])
+assert spec is not None and spec.loader is not None
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+print(mod.CANONICAL_BUSINESS_CATALOG_SHA256)
 PYEOF
 }
 

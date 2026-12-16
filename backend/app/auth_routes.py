@@ -721,6 +721,9 @@ async def _require_managed_user(
     return tenant, settings, user
 
 
+require_managed_user = _require_managed_user
+
+
 @router.get("/auth/me")
 async def auth_me(
     ctx: tuple[TenantIdentity, AppSettings, UserRecord] = Depends(_require_managed_user),

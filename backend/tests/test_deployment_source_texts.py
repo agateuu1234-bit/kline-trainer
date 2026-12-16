@@ -1251,7 +1251,7 @@ def _assert_remote_docker_pinning(remote: str, *, start_line: int) -> int:
 
 
 def _assert_p6_sql_uses_controlled_compose_exec(lines: list[str]) -> None:
-    """校验 P6 全部迁移与回滚 SQL 均通过显式 search_path=public（0007 含 kline.legacy_tenant）的 compose exec 执行。"""
+    """校验 P6 全部迁移与回滚 SQL 均通过显式 search_path=public（0007 含 kline.legacy_tenant、0008..0011 含 rollback_confirm）的 compose exec 执行。"""
     exec_snippet = (
         f'docker compose {_EXPECTED_COMPOSE_FLAGS} exec -T -e PGOPTIONS="-c search_path=public" db psql'
     )
@@ -1262,6 +1262,10 @@ def _assert_p6_sql_uses_controlled_compose_exec(lines: list[str]) -> None:
         "sql/migrations/0006_training_sets_relative_file_path/forward.sql",
         "sql/migrations/0006_training_sets_relative_file_path/rollback.sql",
         "sql/2026-12-02-qmt-nas-p11c-rollback-file-path.sql",
+        "sql/migrations/0008_auth_core/forward.sql",
+        "sql/migrations/0009_apple_auth_and_outbox/forward.sql",
+        "sql/migrations/0010_sync_settled_stream/forward.sql",
+        "sql/migrations/0011_sync_state_stream/forward.sql",
     ):
         found = any(
             _EXPECTED_PIN_STR in remote and exec_snippet in remote and f"< {sql_rel}" in remote
@@ -1290,19 +1294,46 @@ def _assert_p6_sql_uses_controlled_compose_exec(lines: list[str]) -> None:
         )
         assert found, f"P6 缺少使用受控 compose exec + PGOPTIONS(search_path=public, kline.legacy_tenant) 执行 {sql_rel} 的命令块"
 
+    exec_confirm_prefix = (
+        f'docker compose {_EXPECTED_COMPOSE_FLAGS} exec -T -e PGOPTIONS="-c search_path=public -c kline.rollback_confirm='
+    )
+    for sql_rel, token in (
+        ("sql/migrations/0011_sync_state_stream/rollback.sql", "ALLOW_DROP_POPULATED_SYNC_STATE"),
+        ("sql/migrations/0010_sync_settled_stream/rollback.sql", "ALLOW_DROP_POPULATED_SYNC_SETTLED"),
+        ("sql/migrations/0009_apple_auth_and_outbox/rollback.sql", "CONFIRM_DISCARD_UNRESOLVED_APPLE_REVOCATIONS"),
+        ("sql/migrations/0008_auth_core/rollback.sql", "ALLOW_DROP_POPULATED_AUTH_CORE"),
+    ):
+        found = any(
+            _EXPECTED_PIN_STR in remote
+            and exec_confirm_prefix in remote
+            and token in remote
+            and f"< {sql_rel}" in remote
+            for _, block_lines in _iter_code_blocks(lines)
+            for block in ("\n".join(block_lines).strip(),)
+            if sql_rel in block
+            for remote in _extract_ssh_remotes_from_block(block)
+        )
+        assert found, f"P6 缺少使用受控 compose exec + PGOPTIONS({token}) 执行 {sql_rel} 的命令块"
+
     full_text = "\n".join(lines)
     p6_sec = re.search(r"## P6 ·[\s\S]*?(?=\n### P6-RESET|\n## P6b |\Z)", full_text)
     assert p6_sec, "deployment.md 找不到 P6 章节"
     p6_text = p6_sec.group(0)
-    idx_rb_0007 = p6_text.find("0007_multi_tenant_user_training_sets/rollback.sql")
-    idx_rb_0006 = p6_text.find("0006_training_sets_relative_file_path/rollback.sql")
-    idx_rb_p11c = p6_text.find("2026-12-02-qmt-nas-p11c-rollback-file-path.sql")
-    assert 0 <= idx_rb_0007 < idx_rb_0006 < idx_rb_p11c, (
-        "P6 应急回滚次序必须严格为 0007/rollback.sql -> 0006/rollback.sql -> p11c-rollback"
+    idx_rb = [
+        p6_text.find("0011_sync_state_stream/rollback.sql"),
+        p6_text.find("0010_sync_settled_stream/rollback.sql"),
+        p6_text.find("0009_apple_auth_and_outbox/rollback.sql"),
+        p6_text.find("0008_auth_core/rollback.sql"),
+        p6_text.find("0007_multi_tenant_user_training_sets/rollback.sql"),
+        p6_text.find("0006_training_sets_relative_file_path/rollback.sql"),
+        p6_text.find("2026-12-02-qmt-nas-p11c-rollback-file-path.sql"),
+    ]
+    assert all(idx >= 0 for idx in idx_rb) and idx_rb == sorted(idx_rb) and len(set(idx_rb)) == len(idx_rb), (
+        f"P6 应急回滚次序必须严格为 0011 -> 0010 -> 0009 -> 0008 -> 0007 -> 0006 -> p11c，实际={idx_rb}"
     )
 
-    assert "46 列 + 22 约束（含主键/外键）+ 13 索引" in full_text, "P6b 章节必须同步至 HEAD 81 项（46 列 + 22 约束 + 13 索引）"
-    assert "81/81 PASS" in full_text, "deployment.md 必须标注 HEAD P6b 81/81 PASS"
+    assert "165 列 + 119 约束（含主键/外键）+ 48 索引" in full_text, "P6b 章节必须同步至 HEAD 332 项（165 列 + 119 约束 + 48 索引）"
+    assert "332/332 PASS" in full_text, "P6b 章节必须标明 HEAD 332/332 PASS"
     assert "0007_multi_tenant_user_training_sets/forward.sql:backend/sql/migrations/0007_multi_tenant_user_training_sets/forward.sql" in full_text
     assert "0007_multi_tenant_user_training_sets/rollback.sql:backend/sql/migrations/0007_multi_tenant_user_training_sets/rollback.sql" in full_text
 

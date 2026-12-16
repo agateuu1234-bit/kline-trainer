@@ -377,6 +377,7 @@ class InMemoryAuthRepository(AuthRepository):
     def __init__(self, *, lease_repo: Optional[Any] = None) -> None:
         self._lock = threading.RLock()
         self._sync_repo: Optional[Any] = None
+        self._sync_state_repo: Any | None = None
         self._users: dict[str, UserRecord] = {}
         self._tokens: dict[str, RefreshTokenRecord] = {}
         self._lease_repo = lease_repo
@@ -389,6 +390,19 @@ class InMemoryAuthRepository(AuthRepository):
     def attach_sync_repo(self, sync_repo: Any) -> None:
         with self._lock:
             self._sync_repo = sync_repo
+
+    @property
+    def lock(self) -> threading.RLock:
+        """Public lock accessor for sibling in-memory repositories."""
+        return self._lock
+
+    def attach_sync_state_repo(self, sync_state_repo: Any) -> None:
+        with self._lock:
+            self._sync_state_repo = sync_state_repo
+
+    def _clear_attached_sync_state_unlocked(self, user_id: str) -> None:
+        if self._sync_state_repo is not None:
+            self._sync_state_repo.purge_user_unlocked(user_id)
 
     def _linked_providers_for(self, user_id: str) -> tuple[str, ...]:
         return ("apple",) if user_id in self._identities_by_user else ()
@@ -919,6 +933,7 @@ class InMemoryAuthRepository(AuthRepository):
                     del self._lease_repo._leases[key]
             if self._sync_repo is not None:
                 self._sync_repo.purge_user_unlocked(user_id)
+            self._clear_attached_sync_state_unlocked(user_id)
             for th in [k for k, tok in self._tokens.items() if tok.user_id == user_id]:
                 del self._tokens[th]
             del self._users[user_id]
@@ -2187,6 +2202,18 @@ class AsyncpgAuthRepository(AuthRepository):
                 )
                 await conn.execute(
                     "DELETE FROM public.user_training_sets WHERE user_id = $1",
+                    user_id,
+                )
+                await conn.execute(
+                    "DELETE FROM public.sync_pending_states WHERE user_id = $1",
+                    user_id,
+                )
+                await conn.execute(
+                    "DELETE FROM public.sync_review_archives WHERE user_id = $1",
+                    user_id,
+                )
+                await conn.execute(
+                    "DELETE FROM public.sync_user_settings WHERE user_id = $1",
                     user_id,
                 )
                 await conn.execute(

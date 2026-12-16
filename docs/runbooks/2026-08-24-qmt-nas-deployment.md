@@ -133,18 +133,18 @@ rsync -av --delete --exclude '__pycache__' "$WT/backend/app/" $NAS:$DIR/app/
 ```
 
 ```
-ssh $NAS "mkdir -p $DIR/sql/migrations/0005_schema_version_fail_closed $DIR/sql/migrations/0006_training_sets_relative_file_path $DIR/sql/migrations/0007_multi_tenant_user_training_sets" && rsync -av "$WT/backend/sql/schema.sql" $NAS:$DIR/sql/
+ssh $NAS "mkdir -p $DIR/sql/migrations/0005_schema_version_fail_closed $DIR/sql/migrations/0006_training_sets_relative_file_path $DIR/sql/migrations/0007_multi_tenant_user_training_sets $DIR/sql/migrations/0008_auth_core $DIR/sql/migrations/0009_apple_auth_and_outbox $DIR/sql/migrations/0010_sync_settled_stream $DIR/sql/migrations/0011_sync_state_stream" && rsync -av "$WT/backend/sql/schema.sql" $NAS:$DIR/sql/
 ```
 
 ```
-rsync -av "$WT/backend/sql/migrations/0005_schema_version_fail_closed/forward.sql" "$WT/backend/sql/migrations/0005_schema_version_fail_closed/rollback.sql" $NAS:$DIR/sql/migrations/0005_schema_version_fail_closed/ && rsync -av "$WT/backend/sql/migrations/0006_training_sets_relative_file_path/forward.sql" "$WT/backend/sql/migrations/0006_training_sets_relative_file_path/rollback.sql" "$WT/backend/sql/migrations/0006_training_sets_relative_file_path/triage.sql" $NAS:$DIR/sql/migrations/0006_training_sets_relative_file_path/ && rsync -av "$WT/backend/sql/migrations/0007_multi_tenant_user_training_sets/forward.sql" "$WT/backend/sql/migrations/0007_multi_tenant_user_training_sets/rollback.sql" $NAS:$DIR/sql/migrations/0007_multi_tenant_user_training_sets/
+rsync -av "$WT/backend/sql/migrations/0005_schema_version_fail_closed/forward.sql" "$WT/backend/sql/migrations/0005_schema_version_fail_closed/rollback.sql" $NAS:$DIR/sql/migrations/0005_schema_version_fail_closed/ && rsync -av "$WT/backend/sql/migrations/0006_training_sets_relative_file_path/forward.sql" "$WT/backend/sql/migrations/0006_training_sets_relative_file_path/rollback.sql" "$WT/backend/sql/migrations/0006_training_sets_relative_file_path/triage.sql" $NAS:$DIR/sql/migrations/0006_training_sets_relative_file_path/ && rsync -av "$WT/backend/sql/migrations/0007_multi_tenant_user_training_sets/forward.sql" "$WT/backend/sql/migrations/0007_multi_tenant_user_training_sets/rollback.sql" $NAS:$DIR/sql/migrations/0007_multi_tenant_user_training_sets/ && rsync -av "$WT/backend/sql/migrations/0008_auth_core/forward.sql" "$WT/backend/sql/migrations/0008_auth_core/rollback.sql" $NAS:$DIR/sql/migrations/0008_auth_core/ && rsync -av "$WT/backend/sql/migrations/0009_apple_auth_and_outbox/forward.sql" "$WT/backend/sql/migrations/0009_apple_auth_and_outbox/rollback.sql" $NAS:$DIR/sql/migrations/0009_apple_auth_and_outbox/ && rsync -av "$WT/backend/sql/migrations/0010_sync_settled_stream/forward.sql" "$WT/backend/sql/migrations/0010_sync_settled_stream/rollback.sql" $NAS:$DIR/sql/migrations/0010_sync_settled_stream/ && rsync -av "$WT/backend/sql/migrations/0011_sync_state_stream/forward.sql" "$WT/backend/sql/migrations/0011_sync_state_stream/rollback.sql" $NAS:$DIR/sql/migrations/0011_sync_state_stream/
 ```
 
 ```
 rsync -av "$WT/docs/runbooks/2026-08-24-qmt-nas-p6b-schema-shape-check.sql" "$WT/docs/runbooks/2026-08-24-qmt-nas-p11-insert-training-sets.sql" "$WT/docs/runbooks/2026-08-24-qmt-nas-p15-reset-training-sets.sql" "$WT/docs/runbooks/2026-08-24-qmt-nas-p11b-update-training-sets.sql" "$WT/docs/runbooks/2026-08-24-qmt-nas-p10-cleanup-smoke-rows.sql" "$WT/docs/runbooks/2026-12-02-qmt-nas-p11c-relativize-file-path.sql" "$WT/docs/runbooks/2026-12-02-qmt-nas-p11c-rollback-file-path.sql" $NAS:$DIR/sql/
 ```
 
-**逐字节一致性核对**（⛔ 必须在执行任何迁移或 P6/P6b 之前通过；不得只看 rsync 输出文件名就放行）：
+**逐字节一致性核对**（⛔ 必须在执行任何迁移或 P6/P6b 之前通过；不得只看 rsync 输出文件名就放行；HEAD 基准：`schema.sql` md5 `cf73b3d7b73bb693eff7a17f6a96adc2`、`p6b` md5 `2f18793daf9c9573cb5e78541c5ad43c`、`CONTRACT_VERSION = "1.24"`）：
 
 ```
 (
@@ -162,7 +162,15 @@ rsync -av "$WT/docs/runbooks/2026-08-24-qmt-nas-p6b-schema-shape-check.sql" "$WT
     "sql/migrations/0006_training_sets_relative_file_path/rollback.sql:backend/sql/migrations/0006_training_sets_relative_file_path/rollback.sql" \
     "sql/migrations/0006_training_sets_relative_file_path/triage.sql:backend/sql/migrations/0006_training_sets_relative_file_path/triage.sql" \
     "sql/migrations/0007_multi_tenant_user_training_sets/forward.sql:backend/sql/migrations/0007_multi_tenant_user_training_sets/forward.sql" \
-    "sql/migrations/0007_multi_tenant_user_training_sets/rollback.sql:backend/sql/migrations/0007_multi_tenant_user_training_sets/rollback.sql"; do
+    "sql/migrations/0007_multi_tenant_user_training_sets/rollback.sql:backend/sql/migrations/0007_multi_tenant_user_training_sets/rollback.sql" \
+    "sql/migrations/0008_auth_core/forward.sql:backend/sql/migrations/0008_auth_core/forward.sql" \
+    "sql/migrations/0008_auth_core/rollback.sql:backend/sql/migrations/0008_auth_core/rollback.sql" \
+    "sql/migrations/0009_apple_auth_and_outbox/forward.sql:backend/sql/migrations/0009_apple_auth_and_outbox/forward.sql" \
+    "sql/migrations/0009_apple_auth_and_outbox/rollback.sql:backend/sql/migrations/0009_apple_auth_and_outbox/rollback.sql" \
+    "sql/migrations/0010_sync_settled_stream/forward.sql:backend/sql/migrations/0010_sync_settled_stream/forward.sql" \
+    "sql/migrations/0010_sync_settled_stream/rollback.sql:backend/sql/migrations/0010_sync_settled_stream/rollback.sql" \
+    "sql/migrations/0011_sync_state_stream/forward.sql:backend/sql/migrations/0011_sync_state_stream/forward.sql" \
+    "sql/migrations/0011_sync_state_stream/rollback.sql:backend/sql/migrations/0011_sync_state_stream/rollback.sql"; do
     r="${pair%%:*}"; l="${pair##*:}"
     ssh -n $NAS "test -f \"$DIR/$r\" && cat \"$DIR/$r\"" | diff -q - "$WT/$l" || { echo "SYNC_DIFF_FAIL: $r"; exit 1; }
   done
@@ -257,7 +265,7 @@ ssh $NAS "set -e; grep -qx kline-trainer-deploy \"$DIR/.kline-trainer-deploy\"; 
 按上述输出严格走三路分流（缺 `QUERY_OK` 立即停机查 `ssh`/`docker`）：
 
 1. **全新空卷（`VOLUME_ABSENT` 且 `ENV_ABSENT`）**：
-   - 执行下方 **P5** 生成并写入 `$DIR/.env`（含 `test ! -e "$D/.env"` 与 `set -C` 防覆写，口令永不入屏幕或模型上下文）→ 执行 **P6** 加载 HEAD `schema.sql` 建库 → 直接执行新版 **P6b** 校验（46 列 + 22 约束 + 13 索引 = 81/81 PASS；无存量 3 行，**不跑** `0006/triage.sql`）→ **P7** 复制并校验 3 个第 2 代 ZIP CRC32 → **P8**（仅测 `/health`）→ **P9 → P10 → P11 → P11 后 3 行只读下载烟测**。
+   - 执行下方 **P5** 生成并写入 `$DIR/.env`（含 `test ! -e "$D/.env"` 与 `set -C` 防覆写，口令永不入屏幕或模型上下文）→ 执行 **P6** 加载 HEAD `schema.sql`（`0011`，17 张应用表 + 5 个序列〔含 `0009..0011` 新增 3 个序列〕）建库 → 直接执行新版 **P6b** 校验（165 列 + 119 约束（含主键/外键）+ 48 索引 = **332/332 PASS**，md5 `2f18793daf9c9573cb5e78541c5ad43c`；无存量 3 行，**不跑** `0006/triage.sql`）→ **P7** 复制并校验 3 个第 2 代 ZIP CRC32 → **P8**（仅测 `/health`）→ **P9 → P10 → P11 → P11 后 3 行只读下载烟测**。
 2. **冲突现场（`VOLUME_ABSENT` 但 `ENV_EXISTS`）**：
    - ⛔ **立即停机！** 先只读排查是否连错 NAS / Docker context 或误判卷名（核查 `ssh $NAS "hostname; docker context ls; env -i PATH=\"\$PATH\" DOCKER_HOST=\"unix:///var/run/docker.sock\" docker volume ls --format '{{.Name}}'"`）；
    - **仅当确认绝对无历史数据卷且经人工显式确认后**，将旧 `.env` 归档移走（例如 `mv "$DIR/.env" "$DIR/.env.archived.$(date +%Y%m%d-%H%M%S)"`）再重跑 P5。
@@ -422,7 +430,7 @@ except Exception:
   - **F1（空库未灌 schema 或 P6b 失败且 `training_sets` 不存在或 0 条业务行）**：加载 HEAD `schema.sql`（⚠️ `CREATE TABLE IF NOT EXISTS` **仅覆盖缺失表场景**；若已建表存在列/约束/索引形状不匹配，`IF NOT EXISTS` 不会修复错表，必须**立即停机等待显式独立授权的 `P6-RESET`**，绝不静默假设能修好）并校验新版 P6b PASS → 执行 **P7** 复制并核对 3 个第 2 代 ZIP CRC32 → 从 **P8** 续跑；
   - **F2（新版 P6b PASS 且 `training_sets` 精确 `0` 行）**：先核实 `$DIR/training-sets/` 已存在全部 3 个第 2 代 ZIP 且逐一通过 P7 CRC32 指纹校验（任一缺失或未过检须先补 **P7**）→ 从 **P8**（含启动前脱敏回环端口检查与 `/health`）→ **P9 → P10 → P11 → P11 后 3 行只读下载烟测**续跑；
   - **F3（新版 P6b PASS 且 `training_sets` 仅含 P9 烟测行 `'none-a.zip'`/`'none-b.zip'` 且 `0` 条真实业务行）**：先核实 P7 3 个第 2 代 ZIP 与 CRC32 完好，并**先完成 P8 脱敏回环端口检查与 `/health == {"status":"ok","repository":"asyncpg"}`** 确认 `api` 正常且仅绑回环；随后**仅当操作者持有此前已完整通过 P9 B.1–B.4（`:684-715`）的明确记录时**，才在 **P10** 清理归零后直接进 **P11 → P11 后 3 行只读下载烟测**；否则 **P10** 归零后必须重跑 **P9 → P10 → P11 → P11 后 3 行只读下载烟测**。
-- **路线 B · 已有生产卷**：⛔ **严禁走 `P6-RESET` 或 P9–P11**，立即转入下方 **P6「已有生产卷唯一有序迁移规程」**（先跑 `0006/triage.sql` 五态分诊，到达 `S2` 后执行 `0007/forward.sql` 并跑新版 P6b `81/81 PASS`，然后在 **P8 原地**做 3 行回环只读下载烟测并直跳 P11b）。
+- **路线 B · 已有生产卷**：⛔ **严禁走 `P6-RESET` 或 P9–P11**，立即转入下方 **P6「已有生产卷唯一有序迁移规程」**（`live-3-row` 历史 3 样本基线先跑 `0006/triage.sql` 到达 `S2`，`non-3-row` 全市场 100/4,219+ 股现网生产卷先跑只读 Catalog 阶段探针；随后按序执行待补齐的 `0007 → 0008 → 0009 → 0010 → 0011` 迁移并过 HEAD `P6b` **`332/332 PASS`**，再按所属路径分别做 `live-3-row` 原地 3 行烟测或 `non-3-row` 全市场 `legacy_compat` 回环/开流验证）。
 
 ---
 
@@ -544,14 +552,118 @@ ssh $NAS 'set -e; VOL_LIST="$(env -i PATH="$PATH" DOCKER_HOST="unix:///var/run/d
 
 > ⚠️ **看到 `VOLUME_EXISTS` 时刻意不写 `docker compose down -v`**（codex 评审 R3 的 high finding）：卷存在不代表可以丢；`down -v` 作用于当前目录解析出的项目，出错不可逆。
 
-### 已有生产卷唯一有序迁移规程（`0006/triage.sql` 五态分诊驱动）
+### 已有生产卷唯一有序迁移规程（`live-3-row` `0006/triage.sql` 五态分诊 + `0008..0011` / `non-3-row` 分阶段恢复检查点）
 
-1. **停全部写者并确认对外入口关闭**：停止 `api`、`scheduler`、宿主机 B2 生成器 CLI，并确认 `tailscale serve status` 输出 `No serve config`；确保 P4 已同步并 `ALL_SQL_SYNCED` 逐字节核对全部迁移 SQL。
-2. **确保 `db` 运行（使用受控 Compose 调用）后，只读执行唯一权威五态分诊文件**：
+> 📌 **双基线分流铁律（`live-3-row` vs `non-3-row`）**：
+> - **`live-3-row` 历史演示卷（严格 3 行训练集且停在 `S-PRE0005`..`0007`）**：先用 `0006/triage.sql` 五态分诊推进至 `S2`，再跑 `0007`..`0011`，后续可按需使用 `P8` 3 行快照与 `P15` 租约复位 smoke；
+> - **`non-3-row` 全市场生产卷与 `AT_0007..AT_0011` 在库升级/回滚**：**禁止**跑 `0006/triage.sql`（行数 ≠ 3 必报 `S-UNKNOWN`）与 `P15`（避免误伤生产租约/行情状态），必须先执行下方只读目录探针 + **`SD-R8-OPEN-Major-M1` 阶段判别树（`Pre-Check 0 -> RP-5 -> RP-1 -> RP-2 -> RP-4 -> RP-3`）**。
+> - **NAS 拓扑差异**：仓库 `backend/docker-compose.yml` 仅定义 `db` 与 `api`，无 Compose `scheduler` 服务；停服阶段必须同时停止 Compose `api`、任何单独拉起的 NAS `scheduler` 容器 / 宿主机 `python -m app.scheduler_main` 进程及宿主机 B2 CLI 写者，并核查 PG `pg_locks` 咨询锁 `1110727917 == 0`。
+
+1. **停全部写者并确认对外入口关闭**：停止 `api`、任何独立部署的 `scheduler` 容器或宿主机 `app.scheduler_main` 进程、宿主机 B2 生成器 CLI，确认 `tailscale serve status` 输出 `No serve config`；确保 P4 已同步并 `ALL_SQL_SYNCED` 逐字节核对全部迁移 SQL：
+
+```
+ssh $NAS "cd $DIR && env -i PATH=\"\$PATH\" DOCKER_HOST=\"unix:///var/run/docker.sock\" docker compose --project-name kline-trainer --project-directory \"$DIR\" -f \"$DIR/docker-compose.yml\" --env-file \"$DIR/.env\" stop api && env -i PATH=\"\$PATH\" DOCKER_HOST=\"unix:///var/run/docker.sock\" docker ps --format '{{.Names}}\t{{.Image}}\t{{.Status}}' && (pgrep -af 'app\.scheduler_main' || echo NO_HOST_SCHEDULER)"
+```
+
+2. **确保 `db` 运行（使用受控 Compose 调用）后，先运行只读目录探针判定精确库态；若为 `live-3-row` 且尚未完成 `0006`，再只读执行 `0006/triage.sql`**：
 
 ```
 ssh $NAS "cd $DIR && env -i PATH=\"\$PATH\" DOCKER_HOST=\"unix:///var/run/docker.sock\" docker compose --project-name kline-trainer --project-directory \"$DIR\" -f \"$DIR/docker-compose.yml\" --env-file \"$DIR/.env\" up -d db"
 ```
+
+只读目录探针 SQL（`BEGIN READ ONLY; ... ROLLBACK;`，基于 `pg_tables` / `pg_sequences` / `pg_proc` / `information_schema.columns` / `pg_constraint` / `pg_index` 客观区分 `PRE_0007` / `AT_0007` / `AT_0008` / `AT_0009` / `AT_0010` / `AT_0011` / `PARTIAL_OR_DRIFT`）：
+
+```sql
+BEGIN READ ONLY;
+WITH flags AS (
+    SELECT
+        to_regclass('public.stocks') IS NOT NULL AS has_stocks,
+        to_regclass('public.klines') IS NOT NULL AS has_klines,
+        to_regclass('public.stock_coverage') IS NOT NULL AS has_sc,
+        to_regclass('public.training_sets') IS NOT NULL AS has_ts,
+        to_regclass('public.user_training_sets') IS NOT NULL AS has_uts,
+        to_regclass('public.users') IS NOT NULL AS has_users,
+        to_regclass('public.refresh_tokens') IS NOT NULL AS has_rt,
+        to_regclass('public.user_identities') IS NOT NULL AS has_ui,
+        to_regclass('public.apple_auth_challenges') IS NOT NULL AS has_aac,
+        to_regclass('public.apple_revocation_outbox') IS NOT NULL AS has_aro,
+        to_regclass('public.sync_training_epochs') IS NOT NULL AS has_ste,
+        to_regclass('public.sync_training_records') IS NOT NULL AS has_str,
+        to_regclass('public.sync_trade_operations') IS NOT NULL AS has_sto,
+        to_regclass('public.sync_deleted_identities') IS NOT NULL AS has_sdi,
+        to_regclass('public.sync_user_settings') IS NOT NULL AS has_sus,
+        to_regclass('public.sync_review_archives') IS NOT NULL AS has_sra,
+        to_regclass('public.sync_pending_states') IS NOT NULL AS has_sps,
+        EXISTS (
+            SELECT 1 FROM pg_sequences
+             WHERE schemaname = 'public' AND sequencename = 'sync_settled_seq'
+        ) AS has_settled_seq,
+        EXISTS (
+            SELECT 1 FROM pg_sequences
+             WHERE schemaname = 'public' AND sequencename = 'sync_state_seq'
+        ) AS has_state_seq,
+        EXISTS (
+            SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+             WHERE n.nspname = 'public' AND p.proname = 'is_valid_apple_revocation_credentials'
+        ) AS has_apple_fn,
+        EXISTS (
+            SELECT 1 FROM information_schema.columns
+             WHERE table_schema = 'public' AND table_name = 'users' AND column_name = 'email' AND is_nullable = 'YES'
+        ) AS users_email_nullable,
+        EXISTS (
+            SELECT 1 FROM information_schema.columns
+             WHERE table_schema = 'public' AND table_name = 'users' AND column_name = 'settled_seq_watermark'
+        ) AS has_u_settled_col,
+        EXISTS (
+            SELECT 1 FROM information_schema.columns
+             WHERE table_schema = 'public' AND table_name = 'users' AND column_name = 'state_seq_watermark'
+        ) AS has_u_state_col,
+        (SELECT count(*) FROM pg_tables WHERE schemaname = 'public') AS pub_table_cnt,
+        (SELECT count(*) FROM pg_sequences WHERE schemaname = 'public') AS pub_seq_cnt,
+        (SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND objsubid = 1 AND granted AND ((classid::bigint << 32) | (objid::bigint & 4294967295)) = 1110727917) AS sched_locks
+)
+SELECT
+    CASE
+        WHEN has_stocks AND has_klines AND has_sc AND has_ts
+             AND NOT has_uts AND NOT has_users AND NOT has_ui
+             AND NOT has_ste AND NOT has_sus AND NOT has_settled_seq AND NOT has_state_seq
+             AND pub_table_cnt = 4 AND pub_seq_cnt = 2
+            THEN 'PRE_0007'
+        WHEN has_stocks AND has_klines AND has_sc AND has_ts AND has_uts
+             AND NOT has_users AND NOT has_rt AND NOT has_ui
+             AND NOT has_ste AND NOT has_sus AND pub_table_cnt = 5 AND pub_seq_cnt = 2
+            THEN 'AT_0007'
+        WHEN has_stocks AND has_klines AND has_sc AND has_ts AND has_uts AND has_users AND has_rt
+             AND NOT has_ui AND NOT has_aac AND NOT has_aro AND NOT has_apple_fn AND NOT users_email_nullable
+             AND NOT has_ste AND NOT has_sus AND pub_table_cnt = 7 AND pub_seq_cnt = 2
+            THEN 'AT_0008'
+        WHEN has_stocks AND has_klines AND has_sc AND has_ts AND has_uts AND has_users AND has_rt
+             AND has_ui AND has_aac AND has_aro AND has_apple_fn AND users_email_nullable
+             AND NOT has_ste AND NOT has_settled_seq AND NOT has_u_settled_col
+             AND NOT has_sus AND NOT has_state_seq AND pub_table_cnt = 10 AND pub_seq_cnt = 3
+            THEN 'AT_0009'
+        WHEN has_stocks AND has_klines AND has_sc AND has_ts AND has_uts AND has_users AND has_rt
+             AND has_ui AND has_aac AND has_aro AND has_apple_fn AND users_email_nullable
+             AND has_ste AND has_str AND has_sto AND has_sdi AND has_settled_seq AND has_u_settled_col
+             AND NOT has_sus AND NOT has_sra AND NOT has_sps AND NOT has_state_seq AND NOT has_u_state_col
+             AND pub_table_cnt = 14 AND pub_seq_cnt = 4
+            THEN 'AT_0010'
+        WHEN has_stocks AND has_klines AND has_sc AND has_ts AND has_uts AND has_users AND has_rt
+             AND has_ui AND has_aac AND has_aro AND has_apple_fn AND users_email_nullable
+             AND has_ste AND has_str AND has_sto AND has_sdi AND has_settled_seq AND has_u_settled_col
+             AND has_sus AND has_sra AND has_sps AND has_state_seq AND has_u_state_col
+             AND pub_table_cnt = 17 AND pub_seq_cnt = 5
+            THEN 'AT_0011'
+        ELSE 'PARTIAL_OR_DRIFT'
+    END AS schema_stage,
+    pub_table_cnt,
+    pub_seq_cnt,
+    sched_locks
+FROM flags;
+ROLLBACK;
+```
+
+`live-3-row` `0006/triage.sql` 仅在库尚停在 `0006` 及之前且确认为 3 行样本卷时运行：
 
 ```
 ssh $NAS "cd $DIR && env -i PATH=\"\$PATH\" DOCKER_HOST=\"unix:///var/run/docker.sock\" docker compose --project-name kline-trainer --project-directory \"$DIR\" -f \"$DIR/docker-compose.yml\" --env-file \"$DIR/.env\" exec -T -e PGOPTIONS=\"-c search_path=public\" db psql -U kline -d kline_trainer -v ON_ERROR_STOP=1 -f - < sql/migrations/0006_training_sets_relative_file_path/triage.sql"
@@ -559,10 +671,10 @@ ssh $NAS "cd $DIR && env -i PATH=\"\$PATH\" DOCKER_HOST=\"unix:///var/run/docker
 
 > ⚠️ **必须固定 `PGOPTIONS="-c search_path=public"`**：`0005/forward.sql` 引用未限定的 `training_sets`，因此整个迁移与分诊序列统一固定 `search_path=public`，防止其他 schema 中可能存在的同名遮蔽表拦截迁移 DDL/DML（`0006/*`、`triage.sql` 与 `p11c*` 亦已显式限定 `public.training_sets`）。
 
-3. **按返回的 `state` 严格分支执行（`S-UNKNOWN` 严厉兜底优先，每步提交后必须复跑 `triage.sql` 确认状态推进）**：
+3. **按返回的 `state` 严格分支执行（`live-3-row` `0006` 前序阶段；`S-UNKNOWN` 严厉兜底优先，每步提交后必须复跑 `triage.sql` 确认状态推进）**：
    - **`S-UNKNOWN`**（除下面四个确定态外的一切情况，含 `sv_default='1'` 却行漂移/已是相对路径/`con_any > 0`、`con_any=1 & con_valid=0`、行数 ≠ 3、7 元组任一列不符）：**立即无条件停机**，仅只读导出 `training_sets`、`pg_constraint` 与 `schema_version` 默认值供人工排查，**严禁任何写库或 `P6-RESET`**；
    - **`S-PRE0005`**（`n_total=3 AND old_extra=0 AND old_missing=0 AND con_any=0 AND sv_default='1'`）：
-     仅执行 `sql/migrations/0005_schema_version_fail_closed/forward.sql`（⛔ **此时数据库处于 62 项中间态，严禁跑最终 HEAD 63 项 P6b**）→ 复跑 `triage.sql` 确认为 **`S0`**：
+     仅执行 `sql/migrations/0005_schema_version_fail_closed/forward.sql`（⛔ **此时数据库处于 62 项中间态，严禁跑最终 HEAD 332 项 P6b**）→ 复跑 `triage.sql` 确认为 **`S0`**：
 
 ```
 ssh $NAS "cd $DIR && env -i PATH=\"\$PATH\" DOCKER_HOST=\"unix:///var/run/docker.sock\" docker compose --project-name kline-trainer --project-directory \"$DIR\" -f \"$DIR/docker-compose.yml\" --env-file \"$DIR/.env\" exec -T -e PGOPTIONS=\"-c search_path=public\" db psql -U kline -d kline_trainer -v ON_ERROR_STOP=1 -f - < sql/migrations/0005_schema_version_fail_closed/forward.sql"
@@ -583,17 +695,79 @@ ssh $NAS "cd $DIR && env -i PATH=\"\$PATH\" DOCKER_HOST=\"unix:///var/run/docker
      **跳过 `p11c`**（严禁重跑），直接续跑上方的 `sql/migrations/0006_training_sets_relative_file_path/forward.sql` → 复跑 `triage.sql` 确认为 **`S2`**；
    - **`S2`**（`n_total=3 AND new_extra=0 AND new_missing=0 AND con_any=1 AND con_valid=1 AND sv_default IS NULL`）：
      **跳过 `p11c` 与 `0006/forward.sql`**，直接进入第 4 步。
-4. **在确认进入 `S2` 态后，执行 `0007/forward.sql`（若库中尚无 `public.user_training_sets`）并过新版 `P6b` 硬门（81/81 PASS）**：
-   - ⚠️ **自定义 `DEFAULT_TENANT_ID` 一致性铁律**：`kline.legacy_tenant` **必须**与现网 `DEFAULT_TENANT_ID` 完全一致（默认 `anonymous_default`；若自定义如 `nas_legacy_01`，请在执行前导出 `DEFAULT_TENANT_ID=nas_legacy_01` 并确保 Compose `.env` 中 `DEFAULT_TENANT_ID` 同值）：
+
+4. **按精确阶段顺序执行 `0007 → 0008 → 0009 → 0010 → 0011` 前向迁移并过 HEAD `P6b` 硬门（332/332 PASS）**：
+   - ⛔ **执行任何迁移 DDL 前的强制备份校验前提**：必须已完成 `STARTING_STAGE` 对应的 `pg_dump` 与下方「统一 Stage-Aware 备份深度核验器」校验（`BACKUP_OK=true`）并核查 `RELEASE_PROVENANCE_OK`（`TARGET_IMAGE_ID` 存在且容器标签 `org.opencontainers.image.revision == <target_sha>`）。
+   - ⚠️ **自定义 `DEFAULT_TENANT_ID` 一致性铁律**：仅当 `STARTING_STAGE` 为 `PRE_0007`（即 `S2`）时执行 `0007/forward.sql`，且 `kline.legacy_tenant` **必须**与现网 `DEFAULT_TENANT_ID` 完全一致（默认 `anonymous_default`）：
 
 ```
 ssh $NAS "cd $DIR && env -i PATH=\"\$PATH\" DOCKER_HOST=\"unix:///var/run/docker.sock\" docker compose --project-name kline-trainer --project-directory \"$DIR\" -f \"$DIR/docker-compose.yml\" --env-file \"$DIR/.env\" exec -T -e PGOPTIONS=\"-c search_path=public -c kline.legacy_tenant=${DEFAULT_TENANT_ID:-anonymous_default}\" db psql -U kline -d kline_trainer -v ON_ERROR_STOP=1 -f - < sql/migrations/0007_multi_tenant_user_training_sets/forward.sql"
 ```
 
-   - 执行下方 **P6b** 硬门校验全部吻合（46 列 + 22 约束 + 13 索引 = **81/81 PASS**），随后直接跳至 **P8**（并在 P8 原地做 3 行回环只读下载烟测，跳过 P9–P11）。
-5. **应急回滚次序**：
-   - 若仅需从 HEAD（`0007`）退回 `S2`（`0006` 终态），执行 `0007/rollback.sql`（须传入与前向迁移**完全相同**的 `kline.legacy_tenant`，且若库中已存在非遗留租户行或 `status = 'completed'` 行将 fail-closed 中止）并复核历史 `506f9c80` 的 63 项 P6b；
-   - 若因故须回退到仍读取容器路径的旧版镜像，必须严格按序执行 **`0007/rollback.sql` → `0006/rollback.sql` → `p11c-rollback`** 回到 `S0`，复查 `triage.sql == S0` 并用历史 `b9ceb359` 的 62 项 P6b 校验通过后方可启回旧版镜像：
+   - 从当前实际所在阶段起，严格按序逐个补齐 **`0008` → `0009` → `0010` → `0011`** 前向迁移（中间态如须核对形态，须从对应基线提交 `git show <sha>:docs/runbooks/2026-08-24-qmt-nas-p6b-schema-shape-check.sql` 执行阶段匹配 P6b，严禁拿 HEAD 332 项脚本验证中间态）：
+
+```
+ssh $NAS "cd $DIR && env -i PATH=\"\$PATH\" DOCKER_HOST=\"unix:///var/run/docker.sock\" docker compose --project-name kline-trainer --project-directory \"$DIR\" -f \"$DIR/docker-compose.yml\" --env-file \"$DIR/.env\" exec -T -e PGOPTIONS=\"-c search_path=public\" db psql -U kline -d kline_trainer -v ON_ERROR_STOP=1 -f - < sql/migrations/0008_auth_core/forward.sql"
+```
+
+```
+ssh $NAS "cd $DIR && env -i PATH=\"\$PATH\" DOCKER_HOST=\"unix:///var/run/docker.sock\" docker compose --project-name kline-trainer --project-directory \"$DIR\" -f \"$DIR/docker-compose.yml\" --env-file \"$DIR/.env\" exec -T -e PGOPTIONS=\"-c search_path=public\" db psql -U kline -d kline_trainer -v ON_ERROR_STOP=1 -f - < sql/migrations/0009_apple_auth_and_outbox/forward.sql"
+```
+
+```
+ssh $NAS "cd $DIR && env -i PATH=\"\$PATH\" DOCKER_HOST=\"unix:///var/run/docker.sock\" docker compose --project-name kline-trainer --project-directory \"$DIR\" -f \"$DIR/docker-compose.yml\" --env-file \"$DIR/.env\" exec -T -e PGOPTIONS=\"-c search_path=public\" db psql -U kline -d kline_trainer -v ON_ERROR_STOP=1 -f - < sql/migrations/0010_sync_settled_stream/forward.sql"
+```
+
+```
+ssh $NAS "cd $DIR && env -i PATH=\"\$PATH\" DOCKER_HOST=\"unix:///var/run/docker.sock\" docker compose --project-name kline-trainer --project-directory \"$DIR\" -f \"$DIR/docker-compose.yml\" --env-file \"$DIR/.env\" exec -T -e PGOPTIONS=\"-c search_path=public\" db psql -U kline -d kline_trainer -v ON_ERROR_STOP=1 -f - < sql/migrations/0011_sync_state_stream/forward.sql"
+```
+
+   - 执行独立会话 HEAD **P6b** 硬门校验（165 列 + 119 约束〔含主键/外键〕+ 48 索引 = **332/332 PASS**；17 张 `public` 应用表 + 5 个序列〔含 `0009..0011` 新增 3 个序列〕）；
+   - **`non-3-row` 全市场开服 / 重开唯一步序（严禁对全市场卷执行 `P15`）**：
+     1. 使用防漂移覆盖文件 `$DIR/rollback-pin.override.yml`（`services.api.build: !reset null`、`image: ${TARGET_IMAGE_ID}`、`pull_policy: never`）与 `--no-build` 启动 `api`，核对运行容器 `.Image == $TARGET_IMAGE_ID` 且镜像标签 `org.opencontainers.image.revision == <target_sha>`；
+     2. 回环 `http://127.0.0.1:8010` 分阶段验证（均在入站关闭下完成）：`/health` 与 `/readyz` 返回 `200`；`AUTH_MODE=legacy_compat` 下零写库烟测仅发送不带 `count` 的 `POST /training-sets/meta` `{}`（返回 `422` 验证路由可达且绝不触发租约分配；**严禁在烟测中传 `count` 调用 `POST /training-sets/meta`**）并用已知目录 ID 调用匿名无租约 `GET /training-set/<known_id>/download`（在 `ALLOW_LEGACY_LEASELESS_DOWNLOAD=true` 下返回 `200`），随后复核 `public.training_sets` 与 `public.user_training_sets` 行状态 **100% 零突变**；`/auth/me` 在 `0008+` 返回 `401`（`0007` 返回 `404`）；`/sync/settled/pull` 在 `0010+` 返回 `401`（`0007..0009` 返回 `404`）；`GET /sync/state` 在 `0011` 返回 `401`（`0010` 及以下返回 `404`）；若目标为 `AT_0007`（`9c6069c9`），注：NAS `backend/docker-compose.yml` 默认钉死 `AUTH_MODE=legacy_compat`（无 `Authorization` 请求头会回落到 `DEFAULT_TENANT_ID`，但任何显式携带 `Authorization: Bearer <token>` 的请求仍由 `app/auth.py:resolve_tenant_identity` 按当前 `AUTH_JWT_SECRET` 严格验签），必须在开服前记录 **`AUTH_JWT_SECRET` 轮换证明（`sha256(new) != sha256(old)` 且长度 `>= 32`）** 并实测旧 key 签发的 `usr_<32hex>` JWT 访问 `POST /training-sets/meta`（不带 `count`）返回 `401 Unauthorized`（新 key JWT 返回 `422` 且不占用租约）；
+     3. 运行 `docs/runbooks/2026-08-24-qmt-nas-expose.sh boot-guard-status` 确认输出 `BOOT_GUARD_OK`；
+     4. 执行全新 `P11b GATE PASS` 预检，**先原子持久化 `CUTOVER_ATTEMPTED=1`** 至活动检查点，再运行 `docs/runbooks/2026-08-24-qmt-nas-expose.sh open <secs>`，核对 `EXPOSE_OK` 与 HTTPS 端到端对等通过后，写入 `CUTOVER_OPENED=1`（`live-3-row` 演练则按后文 P8 3 行快照与 P15 规程执行）。
+
+5. **统一 Stage-Aware 备份深度核验器（适用 `PRE_0007..AT_0011`，`verify-backup.sh` 仅留作历史 `P6-RESET`）**：
+   - 在全部写者与入口已停稳后，**先在 `umask 077` 下创建私有 `chmod 700` 备份目录**（如 `$OPS_DIR/backups`，严禁在默认 `022` 掩码下直接生成含账号哈希/凭据密文/同步载荷的裸转储文件），对 `kline_trainer` 取 **`pg_dump -Fc --no-owner --no-privileges`** 并强制 `chmod 600`（经权限校验通过后再记录文件与 `sha256` 至检查点）；说明：因 PG 15 `pg_dump` 会把 15 条 `IN (...)` / `BETWEEN` CHECK 约束反编译为 `ARRAY[('...'::character varying)::text, ...]` 与展平括号，导致 `restore_check` 上直接跑逐字 `P6b` 出现预期外文本漂移，`restore_check` 采用「源库先过 `P6b` + 经一轮 `pg_dump -Fc --schema-only` / `pg_restore` 的 `_schema_rt_ref` 往返参考库比对规范化 `pg_dump --schema-only --no-owner --no-privileges` 逐字节对等」建立传递性结构等价：
+   - 在一次性临时库 `restore_check`（`TEMPLATE template0`）内事务性还原（`pg_restore --single-transaction --no-owner --no-privileges --exit-on-error -d restore_check backup.dump`），依次完成：(a) 源库先通过 `STARTING_STAGE` 匹配的 `P6b` 硬门，且与同经 `pg_dump -Fc --schema-only` 往返还原的 `_schema_rt_ref` 各自导出并去掉注释/会话设置行后的 **`pg_dump --schema-only --no-owner --no-privileges` 逐字节完全相等**；(b) 排序后 `pg_tables` 表清单一致且每张表**逐行有序全字段内容 `md5`** 完全吻合；(c) 排序后 `pg_sequences` 清单、完整定义（含 `cache_size` / `min_value` / `max_value` / `increment_by`）以及逐序列直接查询 `SELECT last_value, is_called FROM public.<seq>` 一致；(d) `pg_depend`（`deptype = 'a'`）序列 `OWNED BY` 归属关系与源库完全一致；验毕立即 `DROP DATABASE restore_check` 与 `DROP DATABASE _schema_rt_ref`；
+   - **恢复至新库并保持规范 `P6b` 文本的唯一步骤**（`RP-3` / `RP-4` 中止还原时适用）：先由受控 Git 基线 SQL（`git show <starting_sha>:backend/sql/schema.sql`）初始化全新库并通过 `STARTING_STAGE` `P6b`，再以 **`pg_restore --data-only --single-transaction --disable-triggers --no-owner --no-privileges --exit-on-error`** 事务性灌入数据与序列 `setval` 状态，最后复核 `STARTING_STAGE` `P6b` 与表/序列深度对等校验。
+
+6. **NAS S0 三步 `&&` 回滚预检与全栈受控应急回滚（`0011 → 0010 → 0009 → 0008 → 0007 → 0006 → p11c`）**：
+   - **Pre-DDL Release Provenance 门禁**：任何回滚 SQL 执行前，必须从 `<target_sha>` 构建并验证带 `org.opencontainers.image.revision=<target_sha>` 标签的镜像、锁定不可变 `TARGET_IMAGE_ID` 并在 `$DIR/rollback-pin.override.yml` 中写死 `build: !reset null` / `image: $TARGET_IMAGE_ID` / `pull_policy: never`；若目标 `AT_0007`（`9c6069c9`），同时完成并核验新旧 `AUTH_JWT_SECRET` 轮换。
+   - **S0 三步 `&&` 回滚预检（全部以 `&&` 串联，任一步非 0 立即中止）**：(1) 确认 `tailscale serve status` 输出 `No serve config` 且全部写者与 `api`/`scheduler` 已停，锁 `1110727917 == 0`；(2) 用独立 `psql` 会话跑通当前阶段匹配的 `P6b` 硬门；(3) 取当前库全量逻辑备份并跑通上方「统一 Stage-Aware 备份深度核验器」。
+   - **跨 `0009 → 0008` 前的有界受控排空与双级处置（NAS 无 Compose `scheduler`，且 `app.scheduler_main` 不接受 `--once` 参数）**：
+     1. 在 `umask 077` 私有 `chmod 700` 目录下生成 `chmod 600 "$DRAIN_ENV"`（仅含白名单变量：`DATABASE_URL` 指向 `db:5432`、`STORAGE_BACKEND=local`、`SCHEDULER_MODE=reclaim_only`、`APPLE_AUTH_ENABLED=true`、`APPLE_ALLOWED_AUDIENCES`、`APPLE_TEAM_ID`、`APPLE_KEY_ID`、`APPLE_PRIVATE_KEY_PEM`、`APPLE_TOKEN_ENCRYPTION_KEYS`、`APPLE_TOKEN_ENCRYPTION_ACTIVE_KEY_ID` 及可选 `APPLE_HTTP_*`/`APPLE_REVOCATION_*`），锁定当前 `>= 0009` 发行镜像 `$DRAIN_IMAGE` 后执行：`docker run -d --name nas-apple-drain --network kline-trainer_default --env-file "$DRAIN_ENV" "$DRAIN_IMAGE" python -m app.scheduler_main && rm -f "$DRAIN_ENV"`。
+     2. **正证据强验（严禁把启动失败误判成排空完成）**：停容器前必须先验证 `docker inspect -f '{{.State.Running}}' nas-apple-drain` 为 `true`，且 `SELECT count(*) FROM pg_locks WHERE locktype='advisory' AND objsubid=1 AND granted AND objid=1110727917;` 等于 **`1`**（证明容器确已在 `kline-trainer_default` 上解析 `db:5432` 并持有调度锁；若为 `0` 或容器已退出，**立即中止并查日志排障**）；随后在 `timeout 300s` 有界窗口内轮询 `public.apple_revocation_outbox`，直到到期行（`status='pending_retry' AND next_retry_at <= NOW()`）归 `0` 或观测到明确 `attempt_count`/日志投递推进后再停机。
+     3. **有界停机、锁归零与双级处置**：执行 `docker stop -t 10 nas-apple-drain && docker rm -f nas-apple-drain`，复核 `nas-apple-drain` 已清理且 `pg_locks`（`objsubid=1 AND granted AND objid=1110727917`）等于 `0`；随后在 `umask 077` `chmod 700` 离线目录生成 `chmod 600` 导出，保存残留 `pending_retry` + `dead_letter` 行与全部活跃 `user_identities.revocation_credentials <> '{}'::jsonb` 凭据，**对活跃凭据必须完成「逐条离线解密调用 `https://appleid.apple.com/auth/revoke` 验证已吊销」或「取得书面明确放弃授权」二者之一**，方可填写下方 `0009/rollback.sql` 的两枚 `PGOPTIONS` 确认令牌。
+   - **严格逆序受控执行（禁止 `psql -v` 冒充 GUC；仅按当前库阶段到目标阶段之间逐个执行，含数据非空时才允许追加对应 `ALLOW_DROP_POPULATED_*` / `CONFIRM_DISCARD_UNRESOLVED_APPLE_REVOCATIONS`）**：
+
+`0011 → 0010`（非空 B 路须附 `-c kline.rollback_confirm=ALLOW_DROP_POPULATED_SYNC_STATE`）：
+
+```
+ssh $NAS "cd $DIR && env -i PATH=\"\$PATH\" DOCKER_HOST=\"unix:///var/run/docker.sock\" docker compose --project-name kline-trainer --project-directory \"$DIR\" -f \"$DIR/docker-compose.yml\" --env-file \"$DIR/.env\" exec -T -e PGOPTIONS=\"-c search_path=public -c kline.rollback_confirm=ALLOW_DROP_POPULATED_SYNC_STATE\" db psql -U kline -d kline_trainer -v ON_ERROR_STOP=1 -f - < sql/migrations/0011_sync_state_stream/rollback.sql"
+```
+
+`0010 → 0009`（非空 A 路须附 `-c kline.rollback_confirm=ALLOW_DROP_POPULATED_SYNC_SETTLED`）：
+
+```
+ssh $NAS "cd $DIR && env -i PATH=\"\$PATH\" DOCKER_HOST=\"unix:///var/run/docker.sock\" docker compose --project-name kline-trainer --project-directory \"$DIR\" -f \"$DIR/docker-compose.yml\" --env-file \"$DIR/.env\" exec -T -e PGOPTIONS=\"-c search_path=public -c kline.rollback_confirm=ALLOW_DROP_POPULATED_SYNC_SETTLED\" db psql -U kline -d kline_trainer -v ON_ERROR_STOP=1 -f - < sql/migrations/0010_sync_settled_stream/rollback.sql"
+```
+
+`0009 → 0008`（若仍存在 `pending_retry`/`dead_letter` 且已离线导出处置，须**同时**携带两枚 GUC 令牌）：
+
+```
+ssh $NAS "cd $DIR && env -i PATH=\"\$PATH\" DOCKER_HOST=\"unix:///var/run/docker.sock\" docker compose --project-name kline-trainer --project-directory \"$DIR\" -f \"$DIR/docker-compose.yml\" --env-file \"$DIR/.env\" exec -T -e PGOPTIONS=\"-c search_path=public -c kline.rollback_confirm=ALLOW_DROP_POPULATED_APPLE_AUTH -c kline.rollback_discard_unresolved_revocations=CONFIRM_DISCARD_UNRESOLVED_APPLE_REVOCATIONS\" db psql -U kline -d kline_trainer -v ON_ERROR_STOP=1 -f - < sql/migrations/0009_apple_auth_and_outbox/rollback.sql"
+```
+
+`0008 → 0007`（非空 auth 态须附 `-c kline.rollback_confirm=ALLOW_DROP_POPULATED_AUTH_CORE`，并强制先行轮换 `AUTH_JWT_SECRET`）：
+
+```
+ssh $NAS "cd $DIR && env -i PATH=\"\$PATH\" DOCKER_HOST=\"unix:///var/run/docker.sock\" docker compose --project-name kline-trainer --project-directory \"$DIR\" -f \"$DIR/docker-compose.yml\" --env-file \"$DIR/.env\" exec -T -e PGOPTIONS=\"-c search_path=public -c kline.rollback_confirm=ALLOW_DROP_POPULATED_AUTH_CORE\" db psql -U kline -d kline_trainer -v ON_ERROR_STOP=1 -f - < sql/migrations/0008_auth_core/rollback.sql"
+```
+
+`0007 → S2 (0006)` → `S0`（若需退回 `0007` 之前，须与前向 `kline.legacy_tenant` 同值，若已写入非遗留租户行或 `completed` 行则 fail-closed 中止，复核 `506f9c80` 63 项 / `b9ceb359` 62 项 P6b）：
 
 ```
 ssh $NAS "cd $DIR && env -i PATH=\"\$PATH\" DOCKER_HOST=\"unix:///var/run/docker.sock\" docker compose --project-name kline-trainer --project-directory \"$DIR\" -f \"$DIR/docker-compose.yml\" --env-file \"$DIR/.env\" exec -T -e PGOPTIONS=\"-c search_path=public -c kline.legacy_tenant=${DEFAULT_TENANT_ID:-anonymous_default}\" db psql -U kline -d kline_trainer -v ON_ERROR_STOP=1 -f - < sql/migrations/0007_multi_tenant_user_training_sets/rollback.sql"
@@ -606,6 +780,49 @@ ssh $NAS "cd $DIR && env -i PATH=\"\$PATH\" DOCKER_HOST=\"unix:///var/run/docker
 ```
 ssh $NAS "cd $DIR && env -i PATH=\"\$PATH\" DOCKER_HOST=\"unix:///var/run/docker.sock\" docker compose --project-name kline-trainer --project-directory \"$DIR\" -f \"$DIR/docker-compose.yml\" --env-file \"$DIR/.env\" exec -T -e PGOPTIONS=\"-c search_path=public\" db psql -U kline -d kline_trainer -v ON_ERROR_STOP=1 -f - < sql/2026-12-02-qmt-nas-p11c-rollback-file-path.sql"
 ```
+
+   - 重启已锁定的 `$TARGET_IMAGE_ID` 时使用 `--no-build` 并附带 `-f rollback-pin.override.yml`（置于 `--env-file "$DIR/.env"` 之后）：
+
+```
+ssh $NAS "cd $DIR && env -i PATH=\"\$PATH\" DOCKER_HOST=\"unix:///var/run/docker.sock\" docker compose --project-name kline-trainer --project-directory \"$DIR\" -f \"$DIR/docker-compose.yml\" --env-file \"$DIR/.env\" -f \"$DIR/rollback-pin.override.yml\" up -d --no-build api && env -i PATH=\"\$PATH\" DOCKER_HOST=\"unix:///var/run/docker.sock\" docker inspect -f '{{.Image}} {{index .Config.Labels \"org.opencontainers.image.revision\"}}' kline-trainer-api-1"
+```
+
+---
+
+### `SD-R8-OPEN-Major-M1` 正式关闭：全流程断点与互斥五态恢复检查点（Phase-Split Recovery Checkpoints）
+
+> 🛡️ **治理溯源与正式关闭声明**：`SD-R8-OPEN-Major-M1` 源自历史 NAS 运维规程缺少升级/回滚中途中断后的客观断点恢复与切流后防逆序覆盖判据。本节为全部 5 条恢复路径提供基于只读 SQL、进程/锁/入口检测与原子检查点指针的**数学互斥 + 全覆盖**判定规程；**本 PR 合入即正式声明：`SD-R8-OPEN-Major-M1: CLOSED`，签发「生产 NAS / Cloud 升级与切流许可」**。
+
+#### 活动 `OP_ID` 选择与 `Pre-Check 0`（任何异常立即 `HARD STOP`）
+
+- 每次升级或回滚开工前，仅允许在 `$OPS_DIR/checkpoints/` 下存在**唯一**一个未归档活动检查点，并由唯一指针 `$OPS_DIR/checkpoints/current.env` 指向 `$OPS_DIR/checkpoints/<OP_ID>.env`（字段：`OP_ID`、`OPERATION=upgrade|rollback`、`BASELINE_PROFILE=live-3-row|non-3-row`、`STARTING_STAGE`、`TARGET_STAGE`、`TARGET_SHA`、`TARGET_IMAGE_ID`、`BACKUP_FILE`、`BACKUP_SHA256`、`BACKUP_VERIFIED_STAGE`、`EVER_EXPOSED=0|1`、`POST_OPEN_BACKUP_FILE`、`POST_OPEN_BACKUP_SHA256`、`POST_OPEN_BACKUP_STAGE`、`CUTOVER_ATTEMPTED=0|1`、`CUTOVER_OPENED=0|1`、`JWT_ROTATED=0|1`）。
+- **`EVER_EXPOSED=1` 单调暴露哨兵（不可逆直到完整收官）**：只要该次 `OP_ID` 曾写入 `CUTOVER_ATTEMPTED=1` / `CUTOVER_OPENED=1` 或观测过暴露窗口，进入 `RP-5` 时**立即先持久化 `EVER_EXPOSED=1`**；后续 `RP-5B-1` 续开期间**永远保留 `EVER_EXPOSED=1` 且绝不覆盖原始 `STARTING_STAGE` 的 `BACKUP_*` 字段**（新保全的 `TARGET_STAGE` 备份单独写入 `POST_OPEN_BACKUP_*`），确保即使在 `RP-5B-1` 重启、预检或 `CUTOVER_ATTEMPTED=1` 之前/之后任意时刻再次中断，仍 100% 确定性回到 **`RP-5`**，**绝不**退回允许覆盖恢复的 `RP-4` 或触发 `Pre-Check 0` 假阻断！
+- 一次操作完全成功开服（`EXPOSE_OK` + HTTPS 对等 + `CUTOVER_OPENED=1`）或彻底中止归位后，方可将 `<OP_ID>.env` 移入 `$OPS_DIR/checkpoints/archived/` 并删除 `current.env`。
+- **`Pre-Check 0` 强停检查（以下任一成立即 `HARD STOP` 人工核对，严禁自动猜测修复）**：
+  1. 非归档检查点超过 1 个，或 `current.env` 缺失/指向不存在文件/`OP_ID` 不匹配；
+  2. `STARTING_STAGE == TARGET_STAGE`，或阶段序与 `OPERATION` 矛盾（如 `upgrade` 却 `TARGET_STAGE < STARTING_STAGE`）；
+  3. 状态矛盾：`CUTOVER_OPENED == 1 AND CUTOVER_ATTEMPTED == 0`；
+  4. 尚未开服且未曾暴露却已偏离基线且起始备份无效：`schema_stage != STARTING_STAGE AND EVER_EXPOSED == 0 AND CUTOVER_ATTEMPTED == 0 AND CUTOVER_OPENED == 0 AND NOT BACKUP_OK`。
+
+#### 实测布尔观测变量与唯一判定优先级（`Pre-Check 0 -> RP-5 -> RP-1 -> RP-2 -> RP-4 -> RP-3`）
+
+- `API_RUNNING`：Compose `api` 容器处于 `running`；
+- `EXTERNAL_WRITERS_ACTIVE`：独立 `scheduler` 容器 / 宿主机 `app.scheduler_main` / 宿主机 B2 CLI 任一存活，或 `sched_locks > 0`（咨询锁 `1110727917`）；`WRITERS_ACTIVE = API_RUNNING OR EXTERNAL_WRITERS_ACTIVE`；
+- `INGRESS_ACTIVE`：`tailscale serve status` 不是明确 `No serve config`（命令失败/超时一律 fail-closed 视为 `true`）；
+- `BACKUP_OK`：`BACKUP_VERIFIED_STAGE == STARTING_STAGE` 且 `BACKUP_FILE` 存在且 `sha256` 吻合；
+- `STAGE_P6B_OK`：`schema_stage` 对应的该阶段 `P6b`（`PRE_0007`..`AT_0011`）通过；
+
+> ✅ **互斥全覆盖证明**：若 `RP-5` 成立直接入 `RP-5`；否则 `NOT RP-5` 分成四枚互斥桶：`schema_stage == STARTING_STAGE AND STAGE_P6B_OK` 下按 `(INGRESS_ACTIVE OR WRITERS_ACTIVE OR NOT BACKUP_OK)`（`RP-1`）vs `NOT (INGRESS_ACTIVE OR WRITERS_ACTIVE) AND BACKUP_OK`（`RP-2`）；`schema_stage == TARGET_STAGE AND STAGE_P6B_OK AND NOT INGRESS_ACTIVE AND NOT EXTERNAL_WRITERS_ACTIVE AND BACKUP_OK`（`RP-4`，刻意允许 `API_RUNNING` 为 `true`/`false`，覆盖 `CUTOVER_ATTEMPTED=1` 前的 `api` 烟测窗口）；其余一切非 `RP-5` 状态（中间阶段、`PARTIAL_OR_DRIFT`、`STAGE_P6B_OK == false` 或 `TARGET_STAGE` 下仍有未停净外部写者 `EXTERNAL_WRITERS_ACTIVE`）全部由 `RP-3` 兜底接管。
+
+| 恢复路径 | 客观 SQL / 命令前置判定（按优先序命中即止） | 允许的确定性操作（续跑 / 安全退回） |
+|---|---|---|
+| **`RP-5`（切流窗口期或已开服后异常恢复，高优先）** | `EVER_EXPOSED == 1 OR CUTOVER_OPENED == 1 OR CUTOVER_ATTEMPTED == 1 OR (INGRESS_ACTIVE == true AND schema_stage == TARGET_STAGE)` | **Step 5A（先置位单调哨兵并收口保全，严禁任何 DDL）**：立即**先原子写入 `EVER_EXPOSED=1`** → `expose.sh close` → 停全部 `api` 与 `EXTERNAL_WRITERS_ACTIVE` → 校验当前库确处于 `TARGET_STAGE` 且 `TARGET_STAGE`-matched `P6b` PASS → 在 `umask 077` `0700` 目录取并深度校验一份**当前阶段 `TARGET_STAGE` 新鲜备份**，单独写入 `POST_OPEN_BACKUP_FILE` / `POST_OPEN_BACKUP_SHA256` / `POST_OPEN_BACKUP_STAGE=TARGET_STAGE`（**保留原 `STARTING_STAGE` 备份记录不动**，同时完整保留切流开启后的真实用户写库）。<br>**Step 5B-1（写保护续开当前已达 `TARGET_STAGE` — 保持同一活动 `OP_ID` 与 `EVER_EXPOSED=1`）**：**保留当前 `$OPS_DIR/checkpoints/current.env` 指向的同一活动 `OP_ID` 且永远保持 `EVER_EXPOSED=1`**（不修改 `STARTING_STAGE != TARGET_STAGE`，不清除 `EVER_EXPOSED=1`，因此重防备前后任何再次中断都 100% 确定性重入 `RP-5`、永不退入允许覆盖还原的 `RP-4`），可安全清零本轮窗口临时标志 `CUTOVER_ATTEMPTED=0` / `CUTOVER_OPENED=0` 后复核 `$TARGET_IMAGE_ID` + OCI 标签 + 回环分阶段零写入烟测（若 `AT_0007` 同步核验新 `AUTH_JWT_SECRET` `POST /training-sets/meta` `401`）+ `expose.sh boot-guard-status`（`BOOT_GUARD_OK`）+ `P11b GATE PASS`，在同一活动 `OP_ID` 上原子写入 `CUTOVER_ATTEMPTED=1` → `expose.sh open` → 确认 `EXPOSE_OK` 与 HTTPS 端到端对等通过后写入 `CUTOVER_OPENED=1`，**仅在 `CUTOVER_OPENED=1` 落盘收官后方将 `<OP_ID>.env` 移入 `archived/` 并删除 `current.env`**。<br>⛔ **`live-3-row` `P15` 冲突禁令**：若在 `live-3-row` 上曾误触发或中断，**严禁**在写保护的 `RP-5B-1` 下自动运行破坏性 `P15`；Step 5A 保全备份后保持入口关闭，仅在操作者独立授权重测后才允许重入。<br>**Step 5B-2（新授权继续回滚至 `NEW_TARGET_STAGE < current_stage`）**：以 Step 5A 刚验证好的 `POST_OPEN_BACKUP_*`（当前阶段 `current_stage`）与当前阶段 `P6b` 为基线过 `S0` 三步 `&&` 预检（如跨 `0009` 则按有界 `nas-apple-drain` 停止与双级处置规程执行；补核 `NEW_TARGET_STAGE` 的 `TARGET_IMAGE_ID`），归档旧点后创建新 `OP_ID`（`OPERATION=rollback`, `STARTING_STAGE=<current_stage>`, `TARGET_STAGE=<NEW_TARGET_STAGE>`, `EVER_EXPOSED=0`, `CUTOVER_ATTEMPTED=0`, `CUTOVER_OPENED=0`, `BACKUP_FILE=$POST_OPEN_BACKUP_FILE`, `BACKUP_SHA256=$POST_OPEN_BACKUP_SHA256`, `BACKUP_VERIFIED_STAGE=<current_stage>`）并按逆序执行待跑 `rollback.sql`。 |
+| **`RP-1`（停服 / 备份前或停服不净阶段）** | `NOT RP-5 AND schema_stage == STARTING_STAGE AND STAGE_P6B_OK AND (INGRESS_ACTIVE OR WRITERS_ACTIVE OR NOT BACKUP_OK)` | **零 DDL**：先 `expose.sh close` 并停全部 `api` 与外部写者至 `sched_locks == 0` → 执行 `STARTING_STAGE` 对应 `P6b` → 按「统一 Stage-Aware 备份深度核验器」产出并校验备份 → 持久化 `BACKUP_OK=true`，自然进入 `RP-2`（或按原释放直接启动 `STARTING_STAGE` 镜像）。 |
+| **`RP-2`（已停稳已验备、尚未执行任何迁移 DDL）** | `NOT RP-5 AND schema_stage == STARTING_STAGE AND STAGE_P6B_OK AND NOT INGRESS_ACTIVE AND NOT WRITERS_ACTIVE AND BACKUP_OK` | **续跑**：按 `OPERATION` 从 `STARTING_STAGE` 起顺序执行待执行 `forward.sql`（若回滚跨 `0009` 先跑独立排空与双级处置后跑 `rollback.sql`）；<br>**中止**：零 DDL 清理临时文件，用 `STARTING_STAGE`-pinned 镜像重启并重开入口，归档检查点。 |
+| **`RP-4`（迁移 DDL 已到 `TARGET_STAGE`、尚未开服或预写 `CUTOVER_ATTEMPTED`）** | `NOT RP-5 AND schema_stage == TARGET_STAGE AND STAGE_P6B_OK AND NOT INGRESS_ACTIVE AND NOT EXTERNAL_WRITERS_ACTIVE AND BACKUP_OK` | **续开服**：按 `non-3-row`（`TARGET_IMAGE_ID` + 回环分阶段烟测 + `boot-guard-status` + `P11b GATE PASS` → `CUTOVER_ATTEMPTED=1` → `expose.sh open` → `CUTOVER_OPENED=1`）或 `live-3-row`（`P8..P16`）完成开服；<br>**切流前中止**：先停 `api`，若 `OPERATION=rollback` 严禁重放前向 DDL，必须按「受控 Git 基线 SQL 建表 + `pg_restore --data-only --single-transaction --disable-triggers --no-owner --no-privileges --exit-on-error`」还原已验 `STARTING_STAGE` `-Fc` 备份（`upgrade` 可按需回滚或还原备份），再恢复原 `STARTING_STAGE` 服务。 |
+| **`RP-3`（中间多步阶段、`PARTIAL_OR_DRIFT`、`P6b` 失配或 `TARGET_STAGE` 残留外部写者）** | `NOT RP-5 AND NOT (RP-1 OR RP-2 OR RP-4)` | 先强制关闭入口并停全部写者（含 `api` 与 `EXTERNAL_WRITERS_ACTIVE`），再按两子态分支：<br>**子态 3A（清晰中间态 `AT_0007..AT_0010` 且阶段对应 `P6b == PASS` 且 `BACKUP_OK`）**：`upgrade` 可继续顺序执行剩余 `forward.sql`（或有序回滚 / 还原备份）；`rollback` 可继续剩余 `rollback.sql`，但若须中止则**严禁重放任何 `forward.sql`**，**必须**按「受控 Git 基线 SQL 建表 + `pg_restore --data-only --single-transaction --disable-triggers`」整库还原 `STARTING_STAGE` 已验 `-Fc` 备份以防丢失非空用户或凭据数据。<br>**子态 3B（`PARTIAL_OR_DRIFT`、`STAGE_P6B_OK == false` 或意外外部写者活动）**：**立即 `HARD STOP`**，仅做只读诊断导出并强制按「受控 Git 基线 SQL 建表 + `pg_restore --data-only --single-transaction --disable-triggers`」从 `STARTING_STAGE` 已验 `-Fc` 备份事务性还原至临时/目标库并重过 `STARTING_STAGE` `P6b` 后再决策。 |
+
+- **正式结论**：`SD-R8-OPEN-Major-M1: CLOSED`（以通过全部 ops 守卫门禁、行为实测与本 PR L3 独立评审并合入为准）— 签发 **「生产 NAS / Cloud 升级与切流许可」**。
 
 **第二步，起数据库**：
 
@@ -810,20 +1027,21 @@ ssh $NAS "grep -c ERROR /tmp/schema-load.log; echo GREP_DONE"
 ssh $NAS "cd $DIR && env -i PATH=\"\$PATH\" DOCKER_HOST=\"unix:///var/run/docker.sock\" docker compose --project-name kline-trainer --project-directory \"$DIR\" -f \"$DIR/docker-compose.yml\" --env-file \"$DIR/.env\" exec -T -e PGOPTIONS=\"-c search_path=public\" db psql -U kline -d kline_trainer -f - < sql/2026-08-24-qmt-nas-p6b-schema-shape-check.sql"
 ```
 
-- ✅ 通过：命令**只打印不合格项**，所以健康库上表格是 `(0 rows)`，末尾出现 `NOTICE: P6b GATE PASS: 46 列 + 22 约束（含主键/外键）+ 13 索引，逐条吻合且无多余项`
+- ✅ 通过：命令**只打印不合格项**，所以健康库上表格是 `(0 rows)`，末尾出现 `NOTICE: P6b GATE PASS: 165 列 + 119 约束（含主键/外键）+ 48 索引，逐条吻合且无多余项`（共 `332/332 PASS`，对应 HEAD `0011` 17 张应用表 + 5 个序列〔含 `0009..0011` 新增 `3` 个序列〕、`schema.sql` md5 `cf73b3d7b73bb693eff7a17f6a96adc2`、HEAD `p6b` md5 `2f18793daf9c9573cb5e78541c5ad43c`）。
+- 📌 **中间阶段校验规则**：升级或回滚停留于中间阶段时，必须使用对应提交的历史 `p6b`（`git show <sha>:docs/runbooks/2026-08-24-qmt-nas-p6b-schema-shape-check.sql`），严禁拿 HEAD `332` 项脚本校验中间阶段：`0006` (`506f9c80`, `63/63`) / `0007` (`9c6069c9`, `81/81`) / `0008` (`a145a51e`, `116/116`) / `0009` (`649d7efc`, `179/179`) / `0010` (`025e4fc8`, `277/277`) / `0011` (`a8e5f119`, `332/332`)。
 - ❌ 有任何一行被打出来：命令会以**非零码**退出并打印 `P6b GATE FAIL`。**严禁直接默认跳 `P6-RESET`**：
   - 若为**全新空卷**或已获独立销毁授权的重建：停下核查 `schema.sql` 与快照是否对齐或走授权 `P6-RESET`；
   - 若为**半成品新卷**：转回 P5-pre **F1** 核查（`CREATE TABLE IF NOT EXISTS` 仅覆盖缺失表；错表结构需停机授权 `P6-RESET`）；
-  - 若为**已有生产卷**（⛔ **严禁走 `P6-RESET` 销毁**）：先比对 NAS 上 `sql/2026-08-24-qmt-nas-p6b-schema-shape-check.sql` 与仓库 HEAD 的 `diff -q` 排查快照过期，若快照最新再按失败标签参照 `0005/README.md`、`0006/README.md`、`0007/README.md` 与 `0006/triage.sql` 走非破坏性迁移恢复。
+  - 若为**已有生产卷**（⛔ **严禁走 `P6-RESET` 销毁**）：先比对 NAS 上 `sql/2026-08-24-qmt-nas-p6b-schema-shape-check.sql` 与仓库 HEAD 的 `diff -q` 排查快照过期，若快照最新再按失败标签参照 `0005/README.md`、`0006/README.md`、`0007..0011/README.md` 与 `P6` 只读目录探针 / `0006/triage.sql` 走非破坏性迁移恢复。
   **不得**在 P6b 红灯时继续往下插数据或启动 `api`。
 
 **它查的是「完整形状契约」，三类各自双向比对**（缺、多、改都会红）：
 
 | 类别 | 查什么 |
 |---|---|
-| 列（46 个） | 每张表每一列的**类型**（含长度精度）、**能不能为空**、**默认值** |
-| 约束（22 条） | **主键 / 外键 / 唯一 / CHECK 全四类**，按「所属表 + 名字」匹配，比对**完整定义原文** |
-| 索引（13 条） | 完整索引定义，**含部分索引的 `WHERE` 条件与列的顺序** |
+| 列（165 个） | 每张表每一列的**类型**（含长度精度）、**能不能为空**、**默认值** |
+| 约束（119 条） | **主键 / 外键 / 唯一 / CHECK 全四类**，按「所属表 + 名字」匹配，比对**完整定义原文** |
+| 索引（48 条） | 完整索引定义，**含部分索引的 `WHERE` 条件与列的顺序** |
 
 六种失败标签各自的含义：
 
@@ -838,7 +1056,7 @@ ssh $NAS "cd $DIR && env -i PATH=\"\$PATH\" DOCKER_HOST=\"unix:///var/run/docker
 
 ⚠️ **如果是在一个全新空卷上本门也红**：那说明 `backend/sql/schema.sql` 改过了，而这份闸门文件是它的形状快照（文件头记着 schema.sql 的 md5）。这时要**重新生成闸门文件**，不是怀疑部署。
 
-⚠️ **说明**：若从旧库按受控迁移序列（`0005/forward.sql` → `p11c` → `0006/forward.sql` → `0007/forward.sql`）完成升级，新约束 `ck_training_sets_file_path_relative`、`public.user_training_sets` 与列元数据与 HEAD `schema.sql` 完全一致，应直接通过 HEAD `81/81` 项 P6b 硬门。仅当曾出现未迁移的旧 `ALTER COLUMN ... TYPE` 重渲染或未受控形状漂移时才会报 `FAIL-definition-drift`——此时**已有生产卷仍严禁擅自 `P6-RESET`**，须先停机做 `0006/triage.sql` 只读排查并由人明确裁决；只有确认全新空卷意外旧形状或独立授权重建时才走 `P6-RESET`。
+⚠️ **说明**：若从旧库按受控迁移序列（`0005/forward.sql` → `p11c` → `0006/forward.sql` → `0007..0011/forward.sql`）完成升级，新约束、表、序列、函数与列元数据与 HEAD `schema.sql` 完全一致，应直接通过 HEAD `332/332` 项 P6b 硬门。仅当曾出现未迁移的旧 `ALTER COLUMN ... TYPE` 重渲染或未受控形状漂移时才会报 `FAIL-definition-drift`——此时**已有生产卷仍严禁擅自 `P6-RESET`**，须先停机做只读目录探针（或 `live-3-row` `0006/triage.sql`）排查并由人明确裁决；只有确认全新空卷意外旧形状或独立授权重建时才走 `P6-RESET`。
 
 **判别力已逐档实测**（2026-08-24，本机真 PostgreSQL 15.12。⚠️ **每一档都在一个全新建的库上跑**，不用「就地复原」—— 因为 `ALTER COLUMN TYPE` 会顺带改写约束文字，就地复原会把后面几档的结果污染成假的）：
 
@@ -1237,8 +1455,9 @@ ssh $NAS "cd $DIR && env -i PATH=\"\$PATH\" DOCKER_HOST=\"unix:///var/run/docker
    - 若 `total_rows <> 3`（即使多出的第 4 行已为 `'sent'`）：**立即停机排查**（否则 P14 G3 与严格 3 行 P15 均会失败）；
    - 若 `total_rows = 3` 且 `reservable_rows < 3`（旧验收遗留 `'sent'` 或未过期 `'reserved'` 行）：必须保持对外入口关闭停下，完成经授权的 **`P15` 复位 + 手机删 App 重装**后再复核 `total_rows = 3 AND reservable_rows = 3`；
 5. **写入者静默直到收官**：在任何 exact-3-row `P14` / `P15` 真机验收窗口完全收官并执行 `P16 close` 之前，**严禁解封或启动 B2 生成器 CLI 与 B4 `scheduler`**（防止提前产出第 4+ 行破坏 P14 G3 与 strict-3-row P15 契约）。
+6. **`live-3-row` vs `non-3-row` 开服分流与检查点纪律**：上述 `#2`/`#4`（`total_rows = 3`）及后文 `P15` **仅适用于 `live-3-row` 历史 3 样本演练**；若为 `non-3-row` 全市场生产卷，**严禁调用 `P15`**，必须严格按 `## P6`「`non-3-row` 全市场开服 / 重开唯一步序」完成开服与重开。无论哪条基线，调用 `expose.sh open` 前均须核实不可变 `TARGET_IMAGE_ID` + `boot-guard-status`（`BOOT_GUARD_OK`）+ `P11b GATE PASS` 并原子持久化 `CUTOVER_ATTEMPTED=1`，`EXPOSE_OK` 且 HTTPS 探测通过后再写入 `CUTOVER_OPENED=1`（若开服/切流期间中断，立即依 `RP-5` 收口保全）。
 
-确认上述 5 项全绿后执行：
+确认上述全部门禁全绿并写入 `CUTOVER_ATTEMPTED=1` 后执行：
 
 ```
 ssh $NAS "$DIR/2026-08-24-qmt-nas-expose.sh open 7200"
@@ -1354,7 +1573,9 @@ ssh $NAS "cd $DIR && env -i PATH=\"\$PATH\" DOCKER_HOST=\"unix:///var/run/docker
 
 ---
 
-## P15 · （仅在失败重跑时）复位
+## P15 · （仅在 `live-3-row` 失败重跑且入口已由 `RP-5A` 隔离并获授权时）复位
+
+> ⛔ **全市场卷与 `RP-5B-1` 禁令**：`P15` 仅用于历史 `live-3-row` 3 样本演练的显式授权重测；**严禁**对 `non-3-row` 全市场生产卷运行 `P15`，且**严禁**在写保护 `RP-5B-1` 恢复流程中自动运行 `P15`。
 
 **执行者：库侧 Claude / 设备侧 你**
 
@@ -1446,7 +1667,8 @@ ssh $NAS "$DIR/2026-08-24-qmt-nas-expose.sh boot-guard-status"
 
 ## 本次交付**不**代表的事与当前阶段状态（措辞纪律，spec §1 + §13.0 + 切片一 P4-3）
 
-- **当前切片一 P4-3 状态**：NAS 3 个产物与 `training_sets` 已重建切换至第 2 代（见 `2026-08-14-qmt-nas-deployment-design.md §2.5-e`），`kline-trainer-api-1`、`scheduler`、生成器 CLI 与 Tailscale 对外入口 **P8/P12 当前全部保持停止关闭**（`No serve config`），直到切片二落地并完成真机验收。下文提及的「debug-only 通道」「手机端链路验收」均指 **2026-08 历史基线或切片二待解锁步骤**，不代表当前已对外开放或手机端可用。
+- **WP-B5 生产隔离与 `0011` / `1.24` 运维基线更新（`SD-R8-OPEN-Major-M1: CLOSED`）**：`backend/docker-compose.prod.yml` 与运维手册已全部对齐 `0011`（17 张应用表 + 5 个序列〔含 `0009..0011` 新增 `3` 个序列〕、`CONTRACT_VERSION = "1.24"`、OpenAPI `1.9`、HEAD P6b `332/332 PASS`），完成 `non-3-row` / `live-3-row` 双基线隔离、统一 stage-aware 备份核验与五态互斥断点恢复（`Pre-Check 0 -> RP-5 -> RP-1 -> RP-2 -> RP-4 -> RP-3`），**正式关闭 `SD-R8-OPEN-Major-M1` 并签发「生产 NAS / Cloud 升级与切流许可」**；本包严格遵守零花费原则，真实云部署留待 `WP-L1`。
+- **当前切片一 P4-3 历史记录说明**：下文历史基线曾记录第 2 代 3 样本迁移节点；现已由下方 `2026-12-05` 100 股实源验收与本次 `WP-B5` `0011` 运维门禁接续覆盖，真机或全市场升级前一切以 `P6` 只读探针与 `RP-1..RP-5` 实测为准。
 - **不得**说「pilot 已完成」「100 股已出货」「真实数据接入完成」「手机已经能用了」—— P4-3 仅收官第 2 代产物与时间戳语义重建。
 - **不得**说「PR11-R1 已关闭」「生产后端地址已接通」「backendBaseURL 已可配置」（不带限定）—— Release 构建**仍然**是硬编码占位地址，上架阻塞依然存在；历史 v1 验收所用通道亦仅限 debug-only（且目前未对第 2 代开放）。
 - 这 3 组数据是在**本地副本上做了临时转换**后生成的、**不是**走生产流水线产出的（历史 3 样本阶段，当时残留 `W1-R2` 只能标「部分满足」）。

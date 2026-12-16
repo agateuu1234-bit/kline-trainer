@@ -1,6 +1,6 @@
-# backend/docker-compose.prod.yml —— 公网生产多租户部署模板（Spec §7.3）
+# backend/docker-compose.prod.yml —— 公网生产多租户部署模板（WP-B5 / 0011 / Contract 1.24）
 #
-# ⚠️ 声明：本文件仅供 P0-4 按正式审批流程上线参考，不构成任何云资源采购或真实生产部署授权。
+# ⚠️ 零花费声明：本文件仅作为生产容器隔离模板与静态/本地 Docker 门禁参考，不构成任何云资源采购或真实公网部署授权。
 #
 # 安全与供应链边界：
 #   - 显式项目名 kline-trainer-prod（无 version: 键）；
@@ -9,17 +9,27 @@
 #     - caddy:2.9.1-alpine: sha256:b4e3952384eb9524a887633ce65c752dd7c71314d2c2acf98cd5c715aaa534f0
 #     - coollabsio/minio:RELEASE.2025-04-22T22-12-26Z: sha256:a4938f37f1be1841b8e7b627ad0207b265345fd0d063e42d7410c78af0e63e68
 #       （注：官方 minio/minio 已自 Docker Hub 下线，采用经多架构 index 校验的不可变 RELEASE 镜像）
-#   - db / api / scheduler 仅挂于 internal 网络且零宿主 ports 暴露；仅 caddy 开放 80/443；
+#   - 最小权限网络拓扑与出网隔离（WP-B5）：
+#     - db 严格仅挂于 internal 网络（internal: true + gateway_mode_ipv4: isolated，硬前置要求 Docker Engine >= 28.0），
+#       无宿主 ports、无外部出网、无宿主网桥网关可达性，仅显式接收 POSTGRES_*（严禁整份 .env 泄漏进 db）；
+#     - api 与 scheduler 同时挂于 internal（访问 db）与 egress（出站访问 https://appleid.apple.com 及 HTTPS S3/R2），
+#       保持零宿主机入站端口暴露；
+#     - 仅 caddy 挂于 public + internal 并开放 80/443（不得挂 egress，不注入业务/DB/Apple/JWT/S3 密钥）；
 #   - api 与 scheduler 硬编码 fail-closed 严格模式，禁止被 .env 降级为 legacy_compat 或关闭限流/HTTPS；
-#   - api 显式以单 worker（--workers 1）启动以匹配单进程内存滑动窗口限流器。
+#   - api 显式以单 worker（--workers 1）启动以匹配单进程内存滑动窗口限流器；
+#   - scheduler 仅接收 DATABASE_URL、SCHEDULER/STORAGE 与 APPLE_* 参数（严禁注入 AUTH_JWT_SECRET / S3_* / SYNC_*）。
 name: kline-trainer-prod
 
 networks:
   public:
     driver: bridge
+  egress:
+    driver: bridge
   internal:
     driver: bridge
     internal: true
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
     ipam:
       config:
         - subnet: 172.30.240.0/24
@@ -60,12 +70,52 @@ services:
       S3_ALLOW_INSECURE_HTTP: "false"
       RATE_LIMIT_ENABLED: "true"
       RATE_LIMIT_TRUSTED_PROXIES: "172.30.240.0/24"
-      # ── 租户与 JWT 校验 ──
+      # ── 租户、JWT 与 0008 Auth Core 参数 ──
       DEFAULT_TENANT_ID: ${DEFAULT_TENANT_ID:-anonymous_default}
       AUTH_JWT_SECRET: ${AUTH_JWT_SECRET:?AUTH_JWT_SECRET 未设或为空 —— strict 模式强制要求 >= 32 字节密钥}
       AUTH_JWT_ISSUER: ${AUTH_JWT_ISSUER:-}
       AUTH_JWT_AUDIENCE: ${AUTH_JWT_AUDIENCE:-}
       AUTH_JWT_LEEWAY_SECONDS: ${AUTH_JWT_LEEWAY_SECONDS:-30}
+      AUTH_ACCESS_TOKEN_TTL_SECONDS: ${AUTH_ACCESS_TOKEN_TTL_SECONDS:-900}
+      AUTH_REFRESH_TOKEN_TTL_SECONDS: ${AUTH_REFRESH_TOKEN_TTL_SECONDS:-2592000}
+      AUTH_DELETE_REAUTH_MAX_AGE_SECONDS: ${AUTH_DELETE_REAUTH_MAX_AGE_SECONDS:-300}
+      AUTH_SCRYPT_MAX_WORKERS: ${AUTH_SCRYPT_MAX_WORKERS:-2}
+      AUTH_SCRYPT_MAX_INFLIGHT: ${AUTH_SCRYPT_MAX_INFLIGHT:-8}
+      AUTH_RATE_LIMIT_IP_MAX_REQUESTS: ${AUTH_RATE_LIMIT_IP_MAX_REQUESTS:-20}
+      AUTH_RATE_LIMIT_EMAIL_MAX_REQUESTS: ${AUTH_RATE_LIMIT_EMAIL_MAX_REQUESTS:-10}
+      # ── 0009 Sign in with Apple 与加密吊销 Outbox（默认关闭；启用后由 config.py fail-closed 校验全部必需字段与独立密钥环）──
+      APPLE_AUTH_ENABLED: ${APPLE_AUTH_ENABLED:-false}
+      APPLE_ISSUER: ${APPLE_ISSUER:-https://appleid.apple.com}
+      APPLE_ALLOWED_AUDIENCES: ${APPLE_ALLOWED_AUDIENCES:-}
+      APPLE_ALLOWED_ORIGIN: ${APPLE_ALLOWED_ORIGIN:-https://appleid.apple.com}
+      APPLE_JWKS_URL: ${APPLE_JWKS_URL:-https://appleid.apple.com/auth/keys}
+      APPLE_TOKEN_URL: ${APPLE_TOKEN_URL:-https://appleid.apple.com/auth/token}
+      APPLE_REVOKE_URL: ${APPLE_REVOKE_URL:-https://appleid.apple.com/auth/revoke}
+      APPLE_TEAM_ID: ${APPLE_TEAM_ID:-}
+      APPLE_KEY_ID: ${APPLE_KEY_ID:-}
+      APPLE_PRIVATE_KEY_PEM: ${APPLE_PRIVATE_KEY_PEM:-}
+      APPLE_TOKEN_ENCRYPTION_KEYS: ${APPLE_TOKEN_ENCRYPTION_KEYS:-}
+      APPLE_TOKEN_ENCRYPTION_ACTIVE_KEY_ID: ${APPLE_TOKEN_ENCRYPTION_ACTIVE_KEY_ID:-}
+      APPLE_CHALLENGE_TTL_SECONDS: ${APPLE_CHALLENGE_TTL_SECONDS:-300}
+      APPLE_JWKS_CACHE_TTL_SECONDS: ${APPLE_JWKS_CACHE_TTL_SECONDS:-300}
+      APPLE_HTTP_TIMEOUT_SECONDS: ${APPLE_HTTP_TIMEOUT_SECONDS:-10}
+      APPLE_HTTP_MAX_INFLIGHT: ${APPLE_HTTP_MAX_INFLIGHT:-8}
+      APPLE_REVOCATION_POLL_INTERVAL_SECONDS: ${APPLE_REVOCATION_POLL_INTERVAL_SECONDS:-15}
+      APPLE_REVOCATION_LEASE_SECONDS: ${APPLE_REVOCATION_LEASE_SECONDS:-60}
+      APPLE_REVOCATION_MAX_ATTEMPTS: ${APPLE_REVOCATION_MAX_ATTEMPTS:-8}
+      # ── 0010/0011 跨设备同步 A/B 路配额与游标签名 ──
+      SYNC_MAX_OPS_PER_PUSH: ${SYNC_MAX_OPS_PER_PUSH:-200}
+      SYNC_MAX_OPS_PER_RECORD: ${SYNC_MAX_OPS_PER_RECORD:-2000}
+      SYNC_MAX_PULL_LIMIT: ${SYNC_MAX_PULL_LIMIT:-500}
+      SYNC_MAX_PULL_TRADE_OPS: ${SYNC_MAX_PULL_TRADE_OPS:-5000}
+      SYNC_MAX_PAYLOAD_BYTES: ${SYNC_MAX_PAYLOAD_BYTES:-33554432}
+      SYNC_MAX_LIVE_EPOCHS: ${SYNC_MAX_LIVE_EPOCHS:-1000}
+      SYNC_MAX_LIVE_RECORDS: ${SYNC_MAX_LIVE_RECORDS:-20000}
+      SYNC_MAX_LIVE_TRADE_OPS: ${SYNC_MAX_LIVE_TRADE_OPS:-200000}
+      SYNC_STATE_MAX_ROW_BYTES: ${SYNC_STATE_MAX_ROW_BYTES:-524288}
+      SYNC_MAX_LIVE_REVIEW_ARCHIVES: ${SYNC_MAX_LIVE_REVIEW_ARCHIVES:-20000}
+      SYNC_MAX_TOTAL_REVIEW_ARCHIVES: ${SYNC_MAX_TOTAL_REVIEW_ARCHIVES:-50000}
+      SYNC_CURSOR_HMAC_SECRET: ${SYNC_CURSOR_HMAC_SECRET:-}
       # ── S3 只读预签名对象存储 ──
       TRAINING_SET_CACHE_POLICY: ${TRAINING_SET_CACHE_POLICY:-standard-v1}
       S3_ENDPOINT_URL: ${S3_ENDPOINT_URL:?S3_ENDPOINT_URL 未设或为空 —— 生产环境必须配置 HTTPS 对象存储端点}
@@ -92,6 +142,7 @@ services:
       start_period: 10s
     networks:
       - internal
+      - egress
 
   scheduler:
     build:
@@ -101,15 +152,36 @@ services:
     command: ["python", "-m", "app.scheduler_main"]
     environment:
       DATABASE_URL: ${DATABASE_URL:?DATABASE_URL 未设或为空 —— scheduler 必须配置 PostgreSQL DSN}
-      # ── S3 模式强制仅运行过期租约回收（不依赖 TRAINING_SETS_DIR、不产题） ──
+      # ── S3 模式强制仅运行过期租约回收（不依赖 TRAINING_SETS_DIR、不产题），并可按需执行 Apple 吊销 outbox ──
       STORAGE_BACKEND: "s3"
       SCHEDULER_MODE: "reclaim_only"
       LEASE_RECLAIM_INTERVAL_SECONDS: ${LEASE_RECLAIM_INTERVAL_SECONDS:-60}
+      # ── 0009 Sign in with Apple Outbox Worker 接线（不透传 AUTH_JWT_SECRET / S3_* / SYNC_*）──
+      APPLE_AUTH_ENABLED: ${APPLE_AUTH_ENABLED:-false}
+      APPLE_ISSUER: ${APPLE_ISSUER:-https://appleid.apple.com}
+      APPLE_ALLOWED_AUDIENCES: ${APPLE_ALLOWED_AUDIENCES:-}
+      APPLE_ALLOWED_ORIGIN: ${APPLE_ALLOWED_ORIGIN:-https://appleid.apple.com}
+      APPLE_JWKS_URL: ${APPLE_JWKS_URL:-https://appleid.apple.com/auth/keys}
+      APPLE_TOKEN_URL: ${APPLE_TOKEN_URL:-https://appleid.apple.com/auth/token}
+      APPLE_REVOKE_URL: ${APPLE_REVOKE_URL:-https://appleid.apple.com/auth/revoke}
+      APPLE_TEAM_ID: ${APPLE_TEAM_ID:-}
+      APPLE_KEY_ID: ${APPLE_KEY_ID:-}
+      APPLE_PRIVATE_KEY_PEM: ${APPLE_PRIVATE_KEY_PEM:-}
+      APPLE_TOKEN_ENCRYPTION_KEYS: ${APPLE_TOKEN_ENCRYPTION_KEYS:-}
+      APPLE_TOKEN_ENCRYPTION_ACTIVE_KEY_ID: ${APPLE_TOKEN_ENCRYPTION_ACTIVE_KEY_ID:-}
+      APPLE_CHALLENGE_TTL_SECONDS: ${APPLE_CHALLENGE_TTL_SECONDS:-300}
+      APPLE_JWKS_CACHE_TTL_SECONDS: ${APPLE_JWKS_CACHE_TTL_SECONDS:-300}
+      APPLE_HTTP_TIMEOUT_SECONDS: ${APPLE_HTTP_TIMEOUT_SECONDS:-10}
+      APPLE_HTTP_MAX_INFLIGHT: ${APPLE_HTTP_MAX_INFLIGHT:-8}
+      APPLE_REVOCATION_POLL_INTERVAL_SECONDS: ${APPLE_REVOCATION_POLL_INTERVAL_SECONDS:-15}
+      APPLE_REVOCATION_LEASE_SECONDS: ${APPLE_REVOCATION_LEASE_SECONDS:-60}
+      APPLE_REVOCATION_MAX_ATTEMPTS: ${APPLE_REVOCATION_MAX_ATTEMPTS:-8}
     depends_on:
       db:
         condition: service_healthy
     networks:
       - internal
+      - egress
 
   caddy:
     image: caddy:2.9.1-alpine@sha256:b4e3952384eb9524a887633ce65c752dd7c71314d2c2acf98cd5c715aaa534f0
