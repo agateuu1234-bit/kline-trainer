@@ -142,11 +142,12 @@ public extension DrawingStylePanelLayout {
     }
 }
 
-/// Portrait multi-grid style panel dock placement pinned to a target row boundary.
+/// Portrait multi-grid style panel dock placement pinned to a target row boundary or vertical center.
 public struct MultiGridVerticalDockPlacement: Equatable, Hashable, Sendable {
     public enum Edge: Equatable, Hashable, Sendable {
         case bottomOfRow
         case topOfRow
+        case centerOfRow
     }
 
     public let targetRow: Int
@@ -161,7 +162,7 @@ public struct MultiGridVerticalDockPlacement: Equatable, Hashable, Sendable {
 extension DrawingStylePanelLayout {
     /// Resolves portrait multi-grid row dodging placement based on the row being touched:
     /// - 2 rows: bottom row (1) -> row 0 bottom; top row (0) -> row 1 top.
-    /// - 3 rows: row 2 -> row 1 bottom; row 1 -> row 0 bottom; row 0 -> row 1 top.
+    /// - 3 rows: row 0 or row 2 -> row 1 vertical center; row 1 -> row 0 bottom.
     /// Returns `nil` when `template.rows < 2`.
     public static func resolvedPortraitMultiGridDock(
         template: MultiGridTemplate,
@@ -175,14 +176,10 @@ extension DrawingStylePanelLayout {
                 ? MultiGridVerticalDockPlacement(targetRow: 1, edge: .topOfRow)
                 : MultiGridVerticalDockPlacement(targetRow: 0, edge: .bottomOfRow)
         }
-        switch row {
-        case 0:
-            return MultiGridVerticalDockPlacement(targetRow: 1, edge: .topOfRow)
-        case 1:
+        if row == 1 {
             return MultiGridVerticalDockPlacement(targetRow: 0, edge: .bottomOfRow)
-        default:
-            return MultiGridVerticalDockPlacement(targetRow: 1, edge: .bottomOfRow)
         }
+        return MultiGridVerticalDockPlacement(targetRow: 1, edge: .centerOfRow)
     }
 
     /// Manual toggle cycle for portrait multi-grid dock placements.
@@ -195,24 +192,18 @@ extension DrawingStylePanelLayout {
                 ? MultiGridVerticalDockPlacement(targetRow: 1, edge: .topOfRow)
                 : MultiGridVerticalDockPlacement(targetRow: 0, edge: .bottomOfRow)
         }
-        let ordered3RowPlacements: [MultiGridVerticalDockPlacement] = [
-            MultiGridVerticalDockPlacement(targetRow: 0, edge: .bottomOfRow),
-            MultiGridVerticalDockPlacement(targetRow: 1, edge: .topOfRow),
-            MultiGridVerticalDockPlacement(targetRow: 1, edge: .bottomOfRow)
-        ]
-        if let idx = ordered3RowPlacements.firstIndex(of: current) {
-            return ordered3RowPlacements[(idx + 1) % ordered3RowPlacements.count]
-        }
-        return ordered3RowPlacements[0]
+        return current == MultiGridVerticalDockPlacement(targetRow: 0, edge: .bottomOfRow)
+            ? MultiGridVerticalDockPlacement(targetRow: 1, edge: .centerOfRow)
+            : MultiGridVerticalDockPlacement(targetRow: 0, edge: .bottomOfRow)
     }
 
-    /// Computes vertical anchor offset inside the chart panels container for a row-docked card.
+    /// Computes vertical anchor offset and row bounds inside the chart panels container for a row-docked card.
     public static func portraitMultiGridDockOffset(
         template: MultiGridTemplate,
         placement: MultiGridVerticalDockPlacement,
         containerHeight: CGFloat,
         dividerThickness: CGFloat = 1
-    ) -> (edge: MultiGridVerticalDockPlacement.Edge, anchorY: CGFloat)? {
+    ) -> (edge: MultiGridVerticalDockPlacement.Edge, anchorY: CGFloat, rowTopY: CGFloat, rowHeight: CGFloat)? {
         guard template.rows >= 2,
               containerHeight > 0,
               (0..<template.rows).contains(placement.targetRow) else {
@@ -224,9 +215,11 @@ extension DrawingStylePanelLayout {
         let rowTopY = CGFloat(placement.targetRow) * (rowHeight + dividerThickness)
         switch placement.edge {
         case .topOfRow:
-            return (.topOfRow, rowTopY)
+            return (.topOfRow, rowTopY, rowTopY, rowHeight)
         case .bottomOfRow:
-            return (.bottomOfRow, rowTopY + rowHeight)
+            return (.bottomOfRow, rowTopY + rowHeight, rowTopY, rowHeight)
+        case .centerOfRow:
+            return (.centerOfRow, rowTopY + rowHeight * 0.5, rowTopY, rowHeight)
         }
     }
 }

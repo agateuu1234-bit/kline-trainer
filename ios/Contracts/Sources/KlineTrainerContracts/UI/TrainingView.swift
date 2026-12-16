@@ -430,7 +430,7 @@ public struct TrainingView: View {
                     || (current.targetRow == 1 && current.edge == .topOfRow)
             }
             return (current.targetRow == 0 && current.edge == .bottomOfRow)
-                || (current.targetRow == 1 && (current.edge == .topOfRow || current.edge == .bottomOfRow))
+                || (current.targetRow == 1 && current.edge == .centerOfRow)
         }()
         if !isCurrentValid {
             multiGridVerticalDock = DrawingStylePanelLayout.resolvedPortraitMultiGridDock(
@@ -2032,7 +2032,7 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
                 sourcePanel: engine.activePanel
             )
             ?? MultiGridVerticalDockPlacement(targetRow: 0, edge: .bottomOfRow)
-        return placement.edge == .topOfRow ? .bottom : .top
+        return placement.edge == .bottomOfRow ? .top : .bottom
     }
 
     @ViewBuilder
@@ -2330,6 +2330,7 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
         let sideAlignment: HorizontalAlignment = isLeading ? .leading : .trailing
         let bottomEdgeAlignment: Alignment = isLeading ? .bottomLeading : .bottomTrailing
         let topEdgeAlignment: Alignment = isLeading ? .topLeading : .topTrailing
+        let centerEdgeAlignment: Alignment = isLeading ? .leading : .trailing
         GeometryReader { geo in
             if let anchor = DrawingStylePanelLayout.portraitMultiGridDockOffset(
                 template: template,
@@ -2337,7 +2338,8 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
                 containerHeight: geo.size.height
             ) {
                 VStack(alignment: sideAlignment, spacing: 0) {
-                    if anchor.edge == .bottomOfRow {
+                    switch anchor.edge {
+                    case .bottomOfRow:
                         VStack(alignment: sideAlignment, spacing: 0) {
                             Spacer(minLength: 0)
                             stylePanelCard
@@ -2345,11 +2347,19 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
                         .frame(height: anchor.anchorY, alignment: bottomEdgeAlignment)
                         .frame(maxWidth: .infinity, alignment: bottomEdgeAlignment)
                         Spacer(minLength: 0)
-                    } else {
+                    case .topOfRow:
                         Color.clear
                             .frame(height: anchor.anchorY)
                             .allowsHitTesting(false)
                         stylePanelCard
+                        Spacer(minLength: 0)
+                    case .centerOfRow:
+                        Color.clear
+                            .frame(height: anchor.rowTopY)
+                            .allowsHitTesting(false)
+                        stylePanelCard
+                            .frame(height: anchor.rowHeight, alignment: centerEdgeAlignment)
+                            .frame(maxWidth: .infinity, alignment: centerEdgeAlignment)
                         Spacer(minLength: 0)
                     }
                 }

@@ -28,7 +28,7 @@ struct DrawingStylePanelMultiGridDockTests {
         }
     }
 
-    @Test("3-row templates dodge: row 2 -> row 1 bottom, row 1 -> row 0 bottom, row 0 -> row 1 top")
+    @Test("3-row templates dodge: row 0 & row 2 -> row 1 vertical center, row 1 -> row 0 bottom")
     func threeRowTemplatesDodgeAboveOrBelow() {
         for template in [MultiGridTemplate.grid3x2, .grid3x3] {
             for col in 0..<template.columns {
@@ -40,7 +40,7 @@ struct DrawingStylePanelMultiGridDockTests {
                     DrawingStylePanelLayout.resolvedPortraitMultiGridDock(
                         template: template,
                         sourcePanel: row0Panel
-                    ) == MultiGridVerticalDockPlacement(targetRow: 1, edge: .topOfRow)
+                    ) == MultiGridVerticalDockPlacement(targetRow: 1, edge: .centerOfRow)
                 )
                 #expect(
                     DrawingStylePanelLayout.resolvedPortraitMultiGridDock(
@@ -52,7 +52,7 @@ struct DrawingStylePanelMultiGridDockTests {
                     DrawingStylePanelLayout.resolvedPortraitMultiGridDock(
                         template: template,
                         sourcePanel: row2Panel
-                    ) == MultiGridVerticalDockPlacement(targetRow: 1, edge: .bottomOfRow)
+                    ) == MultiGridVerticalDockPlacement(targetRow: 1, edge: .centerOfRow)
                 )
             }
         }
@@ -89,32 +89,30 @@ struct DrawingStylePanelMultiGridDockTests {
         #expect(a21.edge == .topOfRow)
         #expect(abs(a21.anchorY - 401) < 1e-9)
 
-        // 3-row toggle (3 deterministic placements) & exact anchor math (height 902 -> 300pt rows + two 1pt dividers)
+        // 3-row toggle (2 deterministic placements: row 0 bottom <-> row 1 vertical center) & exact anchor math
+        // height 902 -> 300pt rows + two 1pt dividers
         let p0 = MultiGridVerticalDockPlacement(targetRow: 0, edge: .bottomOfRow)
         let p1 = DrawingStylePanelLayout.toggledPortraitMultiGridDock(template: .grid3x3, current: p0)
         let p2 = DrawingStylePanelLayout.toggledPortraitMultiGridDock(template: .grid3x3, current: p1)
-        let p3 = DrawingStylePanelLayout.toggledPortraitMultiGridDock(template: .grid3x3, current: p2)
-        #expect(Set([p0, p1, p2]).count == 3)
-        #expect(p3 == p0)
+        #expect(p1 == MultiGridVerticalDockPlacement(targetRow: 1, edge: .centerOfRow))
+        #expect(p2 == p0)
 
         let oRow0Bottom = try #require(DrawingStylePanelLayout.portraitMultiGridDockOffset(
             template: .grid3x3,
             placement: MultiGridVerticalDockPlacement(targetRow: 0, edge: .bottomOfRow),
             containerHeight: 902
         ))
-        let oRow1Top = try #require(DrawingStylePanelLayout.portraitMultiGridDockOffset(
+        let oRow1Center = try #require(DrawingStylePanelLayout.portraitMultiGridDockOffset(
             template: .grid3x3,
-            placement: MultiGridVerticalDockPlacement(targetRow: 1, edge: .topOfRow),
+            placement: MultiGridVerticalDockPlacement(targetRow: 1, edge: .centerOfRow),
             containerHeight: 902
         ))
-        let oRow1Bottom = try #require(DrawingStylePanelLayout.portraitMultiGridDockOffset(
-            template: .grid3x3,
-            placement: MultiGridVerticalDockPlacement(targetRow: 1, edge: .bottomOfRow),
-            containerHeight: 902
-        ))
+        #expect(oRow0Bottom.edge == .bottomOfRow)
         #expect(abs(oRow0Bottom.anchorY - 300) < 1e-9)
-        #expect(abs(oRow1Top.anchorY - 301) < 1e-9)
-        #expect(abs(oRow1Bottom.anchorY - 601) < 1e-9)
+        #expect(oRow1Center.edge == .centerOfRow)
+        #expect(abs(oRow1Center.rowTopY - 301) < 1e-9)
+        #expect(abs(oRow1Center.rowHeight - 300) < 1e-9)
+        #expect(abs(oRow1Center.anchorY - 451) < 1e-9)
 
         // Fail-closed invalid inputs
         #expect(DrawingStylePanelLayout.portraitMultiGridDockOffset(
