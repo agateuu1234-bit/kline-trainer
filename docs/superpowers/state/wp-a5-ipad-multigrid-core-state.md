@@ -7,7 +7,8 @@
 - **Base Commit (`origin/main`)**: `1bf67157` (includes PR #293 `WP-A4` and PR #294 `WP-B3`, `CONTRACT_VERSION = "1.23"`)
 - **Workflow Level**: `W3 — Full` (`workflow-routing` V1.1.1)
 - **Review Tier**: `L2 — Deep` (`review-routing` V1.8.2; 3 soft / 6 hard default, user-authorized +2 extension to max 8 rounds for Pre-PR gate)
-- **Current Stage**: `pr_opened`
+- **Current Stage**: `pr_updated_ready_for_device_retest`
+- **Post-Device Bugfix Head Commit**: `3a6bbb175697e0c0d0b32b83e3f7081d92ce1a59` (`3a6bbb17`)
 - **Authoritative Spec**: `docs/superpowers/specs/2026-12-15-wp-a5-ipad-multigrid-core-design.md` (v5 — `PASS` R5)
 - **Authoritative Plan**: `docs/superpowers/plans/2026-12-15-wp-a5-ipad-multigrid-core.md` (v2 — `PASS` R2)
 
@@ -197,3 +198,44 @@
   - Rounds: `8 / 8 / 8`
   - Failed invocations / Fallback: `0` / `none`
   - Unresolved blockers: `none`
+
+### 4.4 Post-PR Real-Device Bugfix Review (`PR #296`, `db1bf24b..3a6bbb17`)
+- Status: `PASS` (Round 2 closed cleanly; reviewed commit `3a6bbb17`)
+- Scope:
+  1. Dark-mode gray haze behind transparent multi-grid `KLineView` cells (`MultiGridChartContainer.swift`: `GeometryReader` explicit per-cell frame + sibling `1pt` divider strips instead of `.background(dividerColor)` behind `VStack`/`HStack`).
+  2. iPad portrait top/bottom bar horizontal overflow & unequal per-row column widths (`TrainingLayoutMetrics.swift`: pad/desktop `isWideTopBar` threshold `>= 960` and `.zero` -> `false`; `TrainingView.swift`: `Color.clear` + `.background` + `.overlay` root layout + wrapping/truncating `stockNameDisplay`).
+  3. Resuming an unfinished session ("继续训练") adopts updated Homepage Settings (`periodPaneConfig` / `multiGridLayoutConfig`), while preserving in-session quick-sheet customization (`SessionPeriodState.swift`, `TrainingEngine.swift`, Coordinator call sites, `TrainingPeriodQuickSheet.swift`).
+- Verification Evidence (executed after final edit `3a6bbb17`):
+  - Host SwiftPM (`swift test --package-path ios/Contracts --disable-sandbox`): `2759 tests in 335 suites` + `KlineTrainerPersistenceTests` passed (`0` failures).
+  - Cold Mac Catalyst (`xcodebuild test` `macOS,variant=Mac Catalyst`): `3026 tests in 369 suites` passed (`0` warnings in `ios/Contracts/Sources/`).
+  - Catalyst Gate: `catalyst-gate.test.sh` `58/58` pass (`UIKit` baseline `268`), `catalyst-gate.sh` `GATE PASS` (`3026`).
+  - Quality Check: `scripts/quality-check.sh --incremental --swift --base origin/main --enforce-mode lint` -> `blocking=0`.
+  - iOS/iPadOS Simulator Universal Build (`generic/platform=iOS Simulator`): both `KlineTrainerContracts-Package` and `KlineTrainer.xcodeproj` `** BUILD SUCCEEDED **` with `0` warnings in `ios/Contracts/Sources/` (note: local CoreSimulator daemon version mismatch `1174.21.0` vs Xcode `1215.3.0` prevents named Simulator boot via `simctl`).
+- Round 1 (`12cf76de`):
+  - Review: Focused L2 Review R1 (`db1bf24b..12cf76de`)
+  - Tier: `L2 — Deep`
+  - Reviewer requested: `omp / opencode-go / glm-5.3 / high` -> fallback `omp / kimi-code / k3.1-pro / high`
+  - Runtime observed: `providers=['kimi-code']`, `models=['k3.1-pro']`, 78 read-only tool calls (`grep`, `read`), exit 0, 5m16s, `stopReason='stop'`
+  - Outcome: `CHANGES_REQUIRED` (`0 Critical, 2 Major, 0 Minor`)
+  - Failed invocations / Fallback: `1` (`opencode-go/glm-5.3` HTTP 402 limit used up -> fallback to `kimi-code/k3.1-pro`)
+  - Findings fixed in `3a6bbb17`: (1) explicit `1×1` / natural 2-cell -> homepage `.default` reset missed when `saved.paneMode` wasn't `.multiGrid`; (2) simultaneous homepage grid + period change could overwrite customized in-session period order.
+- Round 2 (`3a6bbb17`):
+  - Review: Focused L2 Corrective Review R2 (`12cf76de..3a6bbb17`)
+  - Tier: `L2 — Deep`
+  - Reviewer requested / observed: `kimi-code / k3.1-pro / high`, 6 read-only tool calls (`grep`, `read`), exit 0, 53s, `stopReason='stop'`
+  - Outcome: **`PASS`** (`VERDICT: PASS` — both R1 Majors verified resolved, regression tests verified substantive, 0 Critical/Major/Minor)
+  - Failed invocations / Fallback: `0` / `none`
+
+## 5. WP-A6 Carry-Over Decisions (User-Confirmed)
+The following 3 enhancements were explicitly deferred out of `WP-A5` (`PR #296`) and confirmed by the user for **`WP-A6` (`D2b-2`)**:
+1. **Per-Cell Temporary `1×1` Zoom & Restore**: Every cell in multi-grid supports tapping to temporarily zoom into `1×1` single-pane view and tapping again (`onTogglePane`) to restore the original multi-grid layout.
+2. **User-Configurable Per-Orientation × Row-Count Sub-Chart Capacity**: Grouped setting matrix covering `横屏 / 竖屏 × 行数（1行 / 2行 / 3行）`, with options per group: `自动 / 0 / 1 / 2 / 3 / 4` (replacing fixed automatic-only clamping on 3-row landscape/portrait grids when user explicitly overrides).
+3. **Multi-Grid Drawing Snap Loupe (`DrawingLoupeHostView` / `DrawingLoupeLayout`)**:
+   - **Landscape (by column count)**:
+     - `1` col -> `1/3` screen width.
+     - `2` cols -> opposite `1/2` screen width, full height.
+     - `3` cols -> `1/3` screen width, full height, handedness-aware: drawing in left col -> loupe in center col; drawing in right col -> loupe in center col; drawing in center col -> right-handed (`右手`, trade actions bottom-right) shows loupe in leftmost col, left-handed (`左手`, trade actions bottom-left) shows loupe in rightmost col.
+   - **Portrait (by row count; ignores handedness)**:
+     - `1` row -> `1/3` height, full width.
+     - `2` rows -> opposite `1/2` height, full width.
+     - `3` rows -> `1/3` height, full width: drawing in bottom row -> loupe in center row; center row -> loupe in top row; top row -> loupe in center row.
