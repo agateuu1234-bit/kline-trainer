@@ -301,17 +301,16 @@ public enum SessionPeriodPlanner {
 
         let periodChangedInGlobal: Bool
         if let baseOrder = saved.globalPeriodOrderBaseline {
-            periodChangedInGlobal = (baseOrder != globalEnabledOrder)
-                && (multiGridChangedInGlobal || !savedSessionPeriodOrderCustomized)
+            periodChangedInGlobal = (baseOrder != globalEnabledOrder) && !savedSessionPeriodOrderCustomized
         } else {
             periodChangedInGlobal = multiGridChangedInGlobal
                 || (globalEnabledOrder != PeriodPaneConfig.default.enabledOrder && configAvailable != available)
         }
 
-        let resolvedPeriodBaseline = (multiGridChangedInGlobal || periodChangedInGlobal)
+        let resolvedPeriodBaseline = periodChangedInGlobal
             ? globalEnabledOrder
             : saved.globalPeriodOrderBaseline
-        let resolvedMultiGridBaseline = (multiGridChangedInGlobal || periodChangedInGlobal)
+        let resolvedMultiGridBaseline = multiGridChangedInGlobal
             ? (deviceFamily == .padOrDesktop ? globalMultiGrid : saved.globalMultiGridConfigBaseline)
             : saved.globalMultiGridConfigBaseline
 
@@ -346,13 +345,21 @@ public enum SessionPeriodPlanner {
 
         if multiGridChangedInGlobal,
            globalMultiGrid == .default,
-           case .multiGrid(let savedTemplate) = saved.paneMode {
-            let activeSavedPeriod = resolvedSlotPeriods(
-                template: savedTemplate,
-                availableOrder: available,
-                windowStartIndex: saved.multiGridWindowStartIndex ?? 0,
-                fallbackPeriod: upperValid
-            )[saved.activePanel] ?? upperValid
+           saved.paneMode.isMultiGrid || saved.multiGridConfig != nil {
+            let activeSavedPeriod: Period
+            switch saved.paneMode {
+            case .multiGrid(let savedTemplate):
+                activeSavedPeriod = resolvedSlotPeriods(
+                    template: savedTemplate,
+                    availableOrder: available,
+                    windowStartIndex: saved.multiGridWindowStartIndex ?? 0,
+                    fallbackPeriod: upperValid
+                )[saved.activePanel] ?? upperValid
+            case .single(let side):
+                activeSavedPeriod = (side == .lower) ? lowerValid : upperValid
+            case .dual:
+                activeSavedPeriod = (saved.activePanel == .upper) ? upperValid : lowerValid
+            }
             let targetMode: PaneDisplayMode = (normalizedConfig.defaultPaneMode == .single || targetOrder.count < 2)
                 ? .single(.upper)
                 : .dual

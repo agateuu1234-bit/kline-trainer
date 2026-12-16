@@ -902,6 +902,225 @@ struct TrainingEngineMultiGridTests {
         #expect(resumed.period(of: .cell2) == expectedPeriod)
     }
 
+    @Test("Explicit 1x1 and natural 2-cell configs revert to homepage default mode on resume when grid resets to default")
+    func explicit1x1AndNaturalTwoCellRevertToHomepageDefaultOnResume() async throws {
+        let bundle = Self.makeValidV3CoordinatorCandles()
+
+        // Subcase A: explicit 1x1 (.single(.upper)) -> homepage reset to .default (dual)
+        let explicit1x1 = MultiGridLayoutConfig(portraitTemplate: .grid1x1, landscapeTemplate: .grid1x1)
+        let dualHomepageConfig = PeriodPaneConfig(
+            enabledOrder: PeriodPaneConfig.default.resetAllNine().enabledOrder,
+            defaultPaneMode: .dual,
+            defaultDualPair: PeriodPair(upper: .daily, lower: .m60),
+            defaultSinglePeriod: .daily
+        )
+        let (coordA1, pendingRepoA, _) = try await makeNormalCoordinatorHarness(
+            candles: bundle.candles,
+            meta: bundle.meta,
+            deviceFamily: .padOrDesktop
+        ) { settings in
+            settings.periodPaneConfig = dualHomepageConfig
+            settings.multiGridLayoutConfig = explicit1x1
+        }
+        let engineA1 = try await coordA1.startNewNormalSession()
+        engineA1.applyPadGridLayout(
+            MultiGridLayoutResolver.resolve(
+                deviceFamily: .padOrDesktop,
+                containerSize: CGSize(width: 768, height: 1024),
+                isCompactHorizontalSizeClass: false,
+                config: explicit1x1,
+                availableOrder: engineA1.availableSessionPeriodOrder,
+                fallbackPaneMode: .dual
+            )
+        )
+        #expect(engineA1.paneMode == .single(.upper))
+        let savedActivePeriodA = engineA1.period(of: engineA1.activePanel)
+        try await coordA1.saveProgress(engine: engineA1)
+        await coordA1.endSession()
+
+        let ledgerA2 = InMemoryAppLedger(initialCapital: 100_000)
+        let recordsA2 = InMemoryRecordRepository(ledger: ledgerA2)
+        let portA2 = InMemorySessionFinalizationPort(ledger: ledgerA2, records: recordsA2, pending: pendingRepoA)
+        let cacheA2 = InMemoryCacheManager()
+        cacheA2._seedForTesting([
+            TrainingSetFile(
+                id: 2,
+                filename: "set.sqlite",
+                localURL: URL(fileURLWithPath: "/tmp/set.sqlite"),
+                schemaVersion: 3,
+                lastAccessedAt: 1,
+                downloadedAt: 1
+            )
+        ])
+        let daoA2 = CoordinatorTestHarness.CapitalDAO(capital: 100_000)
+        let storeA2 = SettingsStore(settingsDAO: daoA2)
+        try await storeA2.update {
+            $0.periodPaneConfig = dualHomepageConfig
+            $0.multiGridLayoutConfig = .default
+        }
+        let coordA2 = TrainingSessionCoordinator(
+            dbFactory: PreviewTrainingSetDBFactory(meta: bundle.meta, candles: bundle.candles, schemaVersion: 3),
+            recordRepo: recordsA2,
+            pendingRepo: pendingRepoA,
+            pendingReplayRepo: InMemoryPendingReplayRepository(),
+            reviewArchiveRepo: InMemoryReviewArchiveRepository(),
+            finalization: portA2,
+            settingsDAO: daoA2,
+            cache: cacheA2,
+            settings: storeA2
+        )
+        coordA2.deviceFamily = .padOrDesktop
+
+        let resumedA = try #require(try await coordA2.resumePending())
+        #expect(resumedA.sessionMultiGridConfig == .default)
+        #expect(resumedA.paneMode == .dual)
+        #expect(resumedA.period(of: resumedA.activePanel) == savedActivePeriodA)
+
+        // Subcase B: natural two-cell (1x2 / 2x1, .dual) -> homepage reset to .default (.single)
+        let naturalTwoCell = MultiGridLayoutConfig(portraitTemplate: .grid2x1, landscapeTemplate: .grid1x2)
+        let singleHomepageConfig = PeriodPaneConfig(
+            enabledOrder: PeriodPaneConfig.default.resetAllNine().enabledOrder,
+            defaultPaneMode: .single,
+            defaultDualPair: PeriodPair(upper: .daily, lower: .m60),
+            defaultSinglePeriod: .daily
+        )
+        let (coordB1, pendingRepoB, _) = try await makeNormalCoordinatorHarness(
+            candles: bundle.candles,
+            meta: bundle.meta,
+            deviceFamily: .padOrDesktop
+        ) { settings in
+            settings.periodPaneConfig = singleHomepageConfig
+            settings.multiGridLayoutConfig = naturalTwoCell
+        }
+        let engineB1 = try await coordB1.startNewNormalSession()
+        engineB1.applyPadGridLayout(
+            MultiGridLayoutResolver.resolve(
+                deviceFamily: .padOrDesktop,
+                containerSize: CGSize(width: 1194, height: 834),
+                isCompactHorizontalSizeClass: false,
+                config: naturalTwoCell,
+                availableOrder: engineB1.availableSessionPeriodOrder,
+                fallbackPaneMode: .single
+            )
+        )
+        #expect(engineB1.paneMode == .dual)
+        engineB1.setActivePanel(.upper)
+        let savedActivePeriodB = engineB1.period(of: .upper)
+        try await coordB1.saveProgress(engine: engineB1)
+        await coordB1.endSession()
+
+        let ledgerB2 = InMemoryAppLedger(initialCapital: 100_000)
+        let recordsB2 = InMemoryRecordRepository(ledger: ledgerB2)
+        let portB2 = InMemorySessionFinalizationPort(ledger: ledgerB2, records: recordsB2, pending: pendingRepoB)
+        let cacheB2 = InMemoryCacheManager()
+        cacheB2._seedForTesting([
+            TrainingSetFile(
+                id: 3,
+                filename: "set.sqlite",
+                localURL: URL(fileURLWithPath: "/tmp/set.sqlite"),
+                schemaVersion: 3,
+                lastAccessedAt: 1,
+                downloadedAt: 1
+            )
+        ])
+        let daoB2 = CoordinatorTestHarness.CapitalDAO(capital: 100_000)
+        let storeB2 = SettingsStore(settingsDAO: daoB2)
+        try await storeB2.update {
+            $0.periodPaneConfig = singleHomepageConfig
+            $0.multiGridLayoutConfig = .default
+        }
+        let coordB2 = TrainingSessionCoordinator(
+            dbFactory: PreviewTrainingSetDBFactory(meta: bundle.meta, candles: bundle.candles, schemaVersion: 3),
+            recordRepo: recordsB2,
+            pendingRepo: pendingRepoB,
+            pendingReplayRepo: InMemoryPendingReplayRepository(),
+            reviewArchiveRepo: InMemoryReviewArchiveRepository(),
+            finalization: portB2,
+            settingsDAO: daoB2,
+            cache: cacheB2,
+            settings: storeB2
+        )
+        coordB2.deviceFamily = .padOrDesktop
+
+        let resumedB = try #require(try await coordB2.resumePending())
+        #expect(resumedB.sessionMultiGridConfig == .default)
+        #expect(resumedB.paneMode == .single(.upper))
+        #expect(resumedB.period(of: resumedB.activePanel) == savedActivePeriodB)
+    }
+
+    @Test("Simultaneous homepage grid and period order change adopts grid while preserving customized session period order")
+    func combinedHomepageGridAndOrderChangePreservesCustomizedSessionPeriodOrder() async throws {
+        let bundle = Self.makeValidV3CoordinatorCandles()
+        let grid2x2 = MultiGridLayoutConfig(portraitTemplate: .grid2x2, landscapeTemplate: .grid2x2)
+        let (coord1, pendingRepo, _) = try await makeNormalCoordinatorHarness(
+            candles: bundle.candles,
+            meta: bundle.meta,
+            deviceFamily: .padOrDesktop
+        ) { settings in
+            settings.periodPaneConfig = .default.resetAllNine()
+            settings.multiGridLayoutConfig = grid2x2
+        }
+        let engine1 = try await coord1.startNewNormalSession()
+        engine1.applyPadGridLayout(
+            MultiGridLayoutResolver.resolve(
+                deviceFamily: .padOrDesktop,
+                containerSize: CGSize(width: 768, height: 1024),
+                isCompactHorizontalSizeClass: false,
+                config: grid2x2,
+                availableOrder: engine1.availableSessionPeriodOrder,
+                fallbackPaneMode: .dual
+            )
+        )
+        let customSessionOrder: [Period] = [.monthly, .weekly, .daily, .m60, .m30, .m15]
+        engine1.applySessionPeriodOrder(customSessionOrder)
+        try await coord1.saveProgress(engine: engine1)
+        await coord1.endSession()
+
+        let grid3x3 = MultiGridLayoutConfig(portraitTemplate: .grid3x3, landscapeTemplate: .grid3x3)
+        let changedHomepagePeriods = PeriodPaneConfig(
+            enabledOrder: [.m1, .m3, .m5, .m15, .m30, .m60, .daily],
+            defaultPaneMode: .dual,
+            defaultDualPair: PeriodPair(upper: .m60, lower: .daily),
+            defaultSinglePeriod: .daily
+        )
+        let ledger2 = InMemoryAppLedger(initialCapital: 100_000)
+        let records2 = InMemoryRecordRepository(ledger: ledger2)
+        let port2 = InMemorySessionFinalizationPort(ledger: ledger2, records: records2, pending: pendingRepo)
+        let cache2 = InMemoryCacheManager()
+        cache2._seedForTesting([
+            TrainingSetFile(
+                id: 2,
+                filename: "set.sqlite",
+                localURL: URL(fileURLWithPath: "/tmp/set.sqlite"),
+                schemaVersion: 3,
+                lastAccessedAt: 1,
+                downloadedAt: 1
+            )
+        ])
+        let settingsDAO2 = CoordinatorTestHarness.CapitalDAO(capital: 100_000)
+        let store2 = SettingsStore(settingsDAO: settingsDAO2)
+        try await store2.update {
+            $0.periodPaneConfig = changedHomepagePeriods
+            $0.multiGridLayoutConfig = grid3x3
+        }
+        let coord2 = TrainingSessionCoordinator(
+            dbFactory: PreviewTrainingSetDBFactory(meta: bundle.meta, candles: bundle.candles, schemaVersion: 3),
+            recordRepo: records2,
+            pendingRepo: pendingRepo,
+            pendingReplayRepo: InMemoryPendingReplayRepository(),
+            reviewArchiveRepo: InMemoryReviewArchiveRepository(),
+            finalization: port2,
+            settingsDAO: settingsDAO2,
+            cache: cache2,
+            settings: store2
+        )
+        coord2.deviceFamily = .padOrDesktop
+
+        let resumed = try #require(try await coord2.resumePending())
+        #expect(resumed.availableSessionPeriodOrder == customSessionOrder)
+        #expect(resumed.sessionMultiGridConfig == grid3x3)
+    }
+
     @Test("Coordinator normal-session save -> resume preserves multiGridConfig, activePanel, nonzero windowOffset & recovers on widen")
     func coordinatorNormalResumePreservesMultiGridAndWidenRecovery() async throws {
         let customConfig = MultiGridLayoutConfig(portraitTemplate: .grid2x2, landscapeTemplate: .grid2x3)
