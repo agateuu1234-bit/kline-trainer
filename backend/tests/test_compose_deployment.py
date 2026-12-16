@@ -44,6 +44,7 @@ _COMPOSE_SCRUB_PREFIXES = (
     "ALLOW_LEGACY_",
     "POSTGRES_",
     "S3_",
+    "SYNC_",
     "RATE_LIMIT_",
     "TRAINING_SETS_",
     "MINIO_",
@@ -452,9 +453,14 @@ def test_prod_compose_internal_subnet_matches_api_trusted_proxies():
     """内部代理网段 CIDR 必须显式配置并与 api RATE_LIMIT_TRUSTED_PROXIES 精确一致。"""
     doc = _compose(PROD_COMPOSE_PATH)
     networks = doc.get("networks") or {}
-    assert "internal" in networks and "public" in networks
+    assert "internal" in networks and "public" in networks and "egress" in networks
     internal_net = networks["internal"]
     assert internal_net.get("driver") == "bridge"
+    assert internal_net.get("internal") is True
+    assert (internal_net.get("driver_opts") or {}).get("com.docker.network.bridge.gateway_mode_ipv4") == "isolated"
+    egress_net = networks["egress"]
+    assert egress_net.get("driver") == "bridge"
+    assert egress_net.get("internal") is not True
     ipam_cfg = (internal_net.get("ipam") or {}).get("config") or []
     assert len(ipam_cfg) == 1 and "subnet" in ipam_cfg[0]
     subnet = str(ipam_cfg[0]["subnet"])
@@ -462,10 +468,16 @@ def test_prod_compose_internal_subnet_matches_api_trusted_proxies():
     ipaddress.ip_network(subnet, strict=True)
 
     services = _services(PROD_COMPOSE_PATH)
-    for svc_name in ("db", "api", "scheduler"):
-        assert list(services[svc_name].get("networks") or []) == ["internal"], (
-            f"{svc_name} 只能挂载 internal 网络，实际: {services[svc_name].get('networks')!r}"
+    assert list(services["db"].get("networks") or []) == ["internal"], (
+        f"db 只能挂载 internal 网络，实际: {services['db'].get('networks')!r}"
+    )
+    for svc_name in ("api", "scheduler"):
+        assert set(services[svc_name].get("networks") or []) == {"internal", "egress"}, (
+            f"{svc_name} 只能挂载 internal 与 egress 网络，实际: {services[svc_name].get('networks')!r}"
         )
+    assert set(services["caddy"].get("networks") or []) == {"public", "internal"}, (
+        f"caddy 只能挂载 public 与 internal 网络，实际: {services['caddy'].get('networks')!r}"
+    )
     assert set(services["caddy"].get("networks") or []) == {"public", "internal"}
 
     trusted = str(services["api"]["environment"].get("RATE_LIMIT_TRUSTED_PROXIES", ""))
@@ -849,7 +861,7 @@ def test_deploy_cloud_covers_403_404_consistency_and_both_target_db_cutover_path
     with pytest.raises(SystemExit, match="AUDIT_MODE"):
         exec(compile(audit_src, "DEPLOY_CLOUD.md#sec32-bad-mode", "exec"), {"__name__": "__main__"})
 
-    sec7 = re.search(r"## 7\. [\s\S]*\Z", text)
+    sec7 = re.search(r"## 7\. [\s\S]*?(?=\n## 8\.)", text)
     assert sec7, "DEPLOY_CLOUD.md 缺少 §7 Cutover Checklist 章节"
     s7_text = sec7.group(0)
 
@@ -862,8 +874,14 @@ def test_deploy_cloud_covers_403_404_consistency_and_both_target_db_cutover_path
     assert "路径 B" in s7_text and "pgdata_prod" in s7_text
     assert "pg_dump" in s7_text
     assert "0007_multi_tenant_user_training_sets/forward.sql" in s7_text
-    assert "81/81" in s7_text
+    assert "332/332" in s7_text
     assert "docker compose -f backend/docker-compose.prod.yml config --quiet" in s7_text
+
+    # §7.0 共享三阶段闭环启动顺序：api -> scheduler -> caddy
+    pos_stage_api = s7_text.find("up -d --wait api")
+    pos_stage_sched = s7_text.find("up -d scheduler")
+    pos_stage_caddy = s7_text.find("up -d caddy")
+    assert 0 <= pos_stage_api < pos_stage_sched < pos_stage_caddy
 
     # 顺序与拓扑校验
     path_a_m = re.search(r"### 路径 A[\s\S]*?(?=\n### 路径 B)", s7_text)
@@ -945,7 +963,7 @@ def test_deploy_cloud_covers_403_404_consistency_and_both_target_db_cutover_path
     pos_s32_post = path_a.find("第 3.2 节对账脚本", pos_cat_second)
     pos_chk_a = path_a.find("AUDIT_MODE=checksum", pos_cat_second)
     pos_src_a = path_a.find("SOURCE_ZIP_DIR=", pos_cat_second)
-    pos_up_a = path_a.find("up -d api scheduler caddy")
+    pos_up_a = path_a.find("§7.0 三阶段闭环启动")
     assert -1 not in (
         pos_schema,
         pos_p6b_a,
@@ -966,7 +984,7 @@ def test_deploy_cloud_covers_403_404_consistency_and_both_target_db_cutover_path
     assert "Step 1" in followup_a and "0" in followup_a and "CATALOG_FILE" in followup_a
     assert required_gate_expr in followup_a
 
-    # 路径 B 必须显式限定内置 db / pgdata_prod 拓扑、加载 .env、绑定 LEGACY_TENANT 进 kline.legacy_tenant、校验 DISTINCT user_id（接受 0 行全 unsent 或仅 LEGACY_TENANT 一行）、compose exec 导出 + checksum 对账，再起 api/scheduler/caddy
+    # 路径 B 必须显式限定内置 db / pgdata_prod 拓扑、加载 .env、绑定 LEGACY_TENANT 进 kline.legacy_tenant、校验 DISTINCT user_id（接受 0 行全 unsent 或仅 LEGACY_TENANT 一行）、compose exec 导出 + checksum 对账，再起 api -> scheduler -> caddy
     path_b_heading = path_b.splitlines()[0]
     assert "内置" in path_b_heading and "pgdata_prod" in path_b_heading
     assert "外部托管 PG" not in path_b_heading
@@ -984,29 +1002,29 @@ def test_deploy_cloud_covers_403_404_consistency_and_both_target_db_cutover_path
     assert "AUDIT_MODE=checksum" in path_b
     assert "SOURCE_ZIP_DIR=" in path_b
     assert "CHECKSUM_MISMATCHES: []" in path_b
-    pos_cfg_b = path_b.find("docker compose -f backend/docker-compose.prod.yml config --quiet")
+    pos_cfg_b = path_b.find("docker compose -f backend/docker-compose.prod.yml config --format json")
     pos_env_b = path_b.find("set -a && source backend/.env && set +a")
     pos_leg_b = path_b.find('LEGACY_TENANT="${DEFAULT_TENANT_ID:-anonymous_default}"')
     pos_db_b = path_b.find("up -d --wait db")
     pos_0007_b = path_b.find("0007_multi_tenant_user_training_sets/forward.sql")
-    pos_p6b_b = path_b.find("docs/runbooks/2026-08-24-qmt-nas-p6b-schema-shape-check.sql")
     pos_chk_b = path_b.find("SELECT DISTINCT user_id FROM public.user_training_sets")
-    pos_export_b = path_b.find('exec -T -e PGOPTIONS="-c search_path=public" db', pos_chk_b)
-    pos_audit_b = path_b.find("AUDIT_MODE=checksum", pos_chk_b)
-    pos_up_b = path_b.find("up -d api scheduler caddy")
+    pos_p6b_b = path_b.find("docs/runbooks/2026-08-24-qmt-nas-p6b-schema-shape-check.sql", pos_chk_b)
+    pos_export_b = path_b.find('exec -T -e PGOPTIONS="-c search_path=public" db', pos_p6b_b)
+    pos_audit_b = path_b.find("AUDIT_MODE=checksum", pos_export_b)
+    pos_up_b = path_b.find("§7.0 三阶段闭环启动", pos_audit_b)
     assert -1 not in (
         pos_cfg_b,
         pos_env_b,
         pos_leg_b,
         pos_db_b,
         pos_0007_b,
-        pos_p6b_b,
         pos_chk_b,
+        pos_p6b_b,
         pos_export_b,
         pos_audit_b,
         pos_up_b,
     )
-    assert pos_cfg_b < pos_db_b < pos_0007_b < pos_p6b_b < pos_chk_b < pos_export_b < pos_audit_b < pos_up_b
+    assert pos_cfg_b < pos_db_b < pos_0007_b < pos_chk_b < pos_p6b_b < pos_export_b < pos_audit_b < pos_up_b
     assert pos_env_b < pos_leg_b < pos_0007_b
     followup_b = path_b[pos_export_b:pos_up_b]
     assert "Step 1" in followup_b and "0" in followup_b and "CATALOG_FILE" in followup_b
