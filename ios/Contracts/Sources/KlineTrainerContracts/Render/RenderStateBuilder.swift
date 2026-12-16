@@ -24,17 +24,20 @@ struct RenderBuildOptions {
     let maxVisibleSubCharts: Int?
     let panelStateOverride: PanelViewState?
     let previewPanelPeriods: (upper: Period, lower: Period)?
+    let previewSlotPeriods: [PanelId: Period]?
 
     init(
         topBarStyle: MainLegendTopBarStyle = .legacyTrailingPeriod,
         maxVisibleSubCharts: Int? = nil,
         panelStateOverride: PanelViewState? = nil,
-        previewPanelPeriods: (upper: Period, lower: Period)? = nil
+        previewPanelPeriods: (upper: Period, lower: Period)? = nil,
+        previewSlotPeriods: [PanelId: Period]? = nil
     ) {
         self.topBarStyle = topBarStyle
         self.maxVisibleSubCharts = maxVisibleSubCharts
         self.panelStateOverride = panelStateOverride
         self.previewPanelPeriods = previewPanelPeriods
+        self.previewSlotPeriods = previewSlotPeriods
     }
 }
 
@@ -120,13 +123,15 @@ public enum RenderStateBuilder {
         let atomic = TrainingSetPeriodSemantics.resolveAtomicCandles(in: engine.allCandles)?.candles
         guard let currentIdx = effectiveCurrentCandleIndex(candles: candles, tick: tick, atomic: atomic) else { return .empty }
         let config = engine.effectiveChartIndicatorConfig
+        let usesPadCapacity = engine.paneMode.isMultiGrid || engine.isTemporarilyZoomedFromMultiGrid
         let inferredFormFactor: SubChartCapacityPolicy.ScreenFormFactor =
-            engine.paneMode.isMultiGrid ? .largeTabletOrDesktop : .compactPhone
+            usesPadCapacity ? .largeTabletOrDesktop : .compactPhone
         let capacityLimit = options.maxVisibleSubCharts ?? SubChartCapacityPolicy.maxVisibleSubCharts(
             paneMode: engine.paneMode,
             orientation: SubChartCapacityPolicy.orientation(boundsSize: bounds.size),
             formFactor: inferredFormFactor,
-            panelHeight: engine.paneMode.isMultiGrid ? bounds.height : nil
+            panelHeight: usesPadCapacity ? bounds.height : nil,
+            customConfig: usesPadCapacity ? engine.padSubChartCapacityConfig : .default
         )
         let frames = ChartPanelFrames.split(in: bounds, subChartCount: min(config.subChartCount, max(0, capacityLimit)))
         let isPreview = options.panelStateOverride != nil
@@ -245,15 +250,18 @@ public enum RenderStateBuilder {
         tick: Int,
         revealingHiddenOriginals: Bool = false,
         upperPeriodOverride: Period? = nil,
-        lowerPeriodOverride: Period? = nil
+        lowerPeriodOverride: Period? = nil,
+        slotPeriodOverrides: [PanelId: Period]? = nil
     ) -> (entries: [(drawing: DrawingObject, layer: DrawingLayer)], ghostDrawingIDs: Set<DrawingID>) {
         let isReview = (engine.flow.mode == .review)
         let hiddenOriginals: Set<DrawingID> = isReview ? Set(engine.loadedReviewHiddenIds) : []
         var ghostIDs: Set<DrawingID> = []
-        let resolvedUpper = upperPeriodOverride ?? engine.upperPanel.period
-        let resolvedLower = lowerPeriodOverride ?? engine.lowerPanel.period
+        let resolvedUpper = slotPeriodOverrides?[.upper] ?? upperPeriodOverride ?? engine.upperPanel.period
+        let resolvedLower = slotPeriodOverrides?[.lower] ?? lowerPeriodOverride ?? engine.lowerPanel.period
         let targetPanelPeriod: Period
-        if panel == .upper {
+        if let explicitOverride = slotPeriodOverrides?[panel] {
+            targetPanelPeriod = explicitOverride
+        } else if panel == .upper {
             targetPanelPeriod = resolvedUpper
         } else if panel == .lower {
             targetPanelPeriod = resolvedLower
@@ -264,6 +272,7 @@ public enum RenderStateBuilder {
             engine.paneMode.visiblePanels
                 .filter { $0 != panel }
                 .map { slot -> Period in
+                    if let explicitOverride = slotPeriodOverrides?[slot] { return explicitOverride }
                     if slot == .upper { return resolvedUpper }
                     if slot == .lower { return resolvedLower }
                     return engine.panelState(for: slot).period

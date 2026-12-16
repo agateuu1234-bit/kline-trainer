@@ -1033,7 +1033,7 @@ public final class PeriodSwipeTransitionController {
                 allCandles: engine.allCandles
             ) != nil
         case .single(let visible):
-            let current = (visible == .upper) ? engine.upperPanel.period : engine.lowerPanel.period
+            let current = engine.period(of: visible)
             return SessionPeriodPlanner.stepSingle(
                 current: current,
                 direction: direction,
@@ -1083,9 +1083,13 @@ public final class PeriodSwipeTransitionController {
         }
 
         let exitingSnap = captureExitingSnapshot(mode: mode, swipe: swipe)
-        let before = (engine.upperPanel.period, engine.lowerPanel.period)
+        let beforePeriods = mode.visiblePanels.map { engine.period(of: $0) }
+        let beforeWindowStart = engine.multiGridWindowStartIndex
         engine.switchPeriodCombo(direction: dir)
-        let changed = (engine.upperPanel.period, engine.lowerPanel.period) != before
+        let afterPeriods = engine.paneMode.visiblePanels.map { engine.period(of: $0) }
+        let changed = (engine.paneMode != mode)
+            || (afterPeriods != beforePeriods)
+            || (engine.multiGridWindowStartIndex != beforeWindowStart)
         guard changed, let exitingSnap else {
             cancelTransition()
             return
@@ -1341,11 +1345,17 @@ public final class PeriodSwipeTransitionController {
                 return
             }
             images = [.currentSingle: singleSnap.image]
-            upperHeight = (visible == .upper) ? singleSnap.size.height : 0
+            upperHeight = (visible == .lower) ? 0 : singleSnap.size.height
             lowerHeight = (visible == .lower) ? singleSnap.size.height : 0
-        case .multiGrid:
-            cancelTransition()
-            return
+        case .multiGrid(let template):
+            guard let slotSnaps = collectMultiGridSnapshots(template: template, from: preSwitchProviders),
+                  let gridSnap = composeMultiGridSnapshot(template: template, snapshots: slotSnaps) else {
+                cancelTransition()
+                return
+            }
+            images = [.currentSingle: gridSnap.image]
+            upperHeight = gridSnap.size.height
+            lowerHeight = 0
         }
 
         let dividerHeight = resolvedDividerHeight(
@@ -1391,8 +1401,11 @@ public final class PeriodSwipeTransitionController {
             return preSwitchProviders[.lower]?.provider()
         case (.single(let visible), _):
             return preSwitchProviders[visible]?.provider()
-        case (.multiGrid(_), _):
-            return nil
+        case (.multiGrid(let template), _):
+            guard let slotSnaps = collectMultiGridSnapshots(template: template, from: preSwitchProviders) else {
+                return nil
+            }
+            return composeMultiGridSnapshot(template: template, snapshots: slotSnaps)
         }
     }
 
@@ -1405,7 +1418,7 @@ public final class PeriodSwipeTransitionController {
         }
         let region: CGRect
         switch (mode, swipe) {
-        case (.single(_), _):
+        case (.single(_), _), (.multiGrid(_), _):
             region = CGRect(origin: .zero, size: hostView.bounds.size)
         case (.dual, .up):
             let upperH = activeStripSpec?.slots.first(where: { $0.role == .newUpper })?.height
@@ -1418,8 +1431,6 @@ public final class PeriodSwipeTransitionController {
                 ?? max(1, (hostView.bounds.height - 1) / 2)
             let clampedH = min(hostView.bounds.height, lowerH)
             region = CGRect(x: 0, y: max(0, hostView.bounds.height - clampedH), width: hostView.bounds.width, height: clampedH)
-        case (.multiGrid(_), _):
-            return nil
         }
         return hostView.capturePresentedSnapshot(in: region)
     }
@@ -1472,11 +1483,19 @@ public final class PeriodSwipeTransitionController {
             }
             return (
                 images: [.exitingSingle: exiting.image, .newSingle: newSingle.image],
-                upperHeight: (visible == .upper) ? newSingle.size.height : 0,
+                upperHeight: (visible == .lower) ? 0 : newSingle.size.height,
                 lowerHeight: (visible == .lower) ? newSingle.size.height : 0
             )
-        case .multiGrid:
-            return nil
+        case .multiGrid(let template):
+            guard let slotSnaps = collectMultiGridSnapshots(template: template, from: postSwitchProviders),
+                  let entering = composeMultiGridSnapshot(template: template, snapshots: slotSnaps) else {
+                return nil
+            }
+            return (
+                images: [.exitingSingle: exiting.image, .newSingle: entering.image],
+                upperHeight: entering.size.height,
+                lowerHeight: 0
+            )
         }
     }
 
@@ -1627,8 +1646,13 @@ public final class PeriodSwipeTransitionController {
                 return nil
             }
             result[visible] = s
-        case .multiGrid:
-            return nil
+        case .multiGrid(let template):
+            for slot in template.panelIds {
+                guard let snap = previewProviders[slot]?.provider(direction) else {
+                    return nil
+                }
+                result[slot] = snap
+            }
         }
         return result
     }
@@ -1710,7 +1734,7 @@ public final class PeriodSwipeTransitionController {
             guard let spec = PeriodSwipeTransitionLayout.makeStripSpec(
                 paneMode: .single(visible),
                 swipe: swipe,
-                upperHeight: (visible == .upper) ? oldSingle.size.height : 0,
+                upperHeight: (visible == .lower) ? 0 : oldSingle.size.height,
                 lowerHeight: (visible == .lower) ? oldSingle.size.height : 0,
                 dividerHeight: 0,
                 reduceMotion: false,
@@ -1725,8 +1749,25 @@ public final class PeriodSwipeTransitionController {
             outSlideDeltaY = spec.slideDeltaY
             activeStripSpec = spec
             return hostView?.mountInteractiveStrip(spec: spec, images: images) ?? false
-        case .multiGrid:
-            return false
+        case .multiGrid(let template):
+            guard let oldGrid = composeMultiGridSnapshot(template: template, snapshots: current),
+                  let newGrid = composeMultiGridSnapshot(template: template, snapshots: target),
+                  let spec = PeriodSwipeMultiGridLayout.makeMultiGridStripSpec(
+                    template: template,
+                    swipe: swipe,
+                    containerSize: oldGrid.size,
+                    reduceMotion: false,
+                    animationProfile: profile
+                  ) else {
+                return false
+            }
+            let images: [PeriodConveyorSlotRole: UIImage] = [
+                .exitingSingle: oldGrid.image,
+                .newSingle: newGrid.image
+            ]
+            outSlideDeltaY = spec.slideDeltaY
+            activeStripSpec = spec
+            return hostView?.mountInteractiveStrip(spec: spec, images: images) ?? false
         }
     }
 
@@ -1770,10 +1811,15 @@ public final class PeriodSwipeTransitionController {
         case .single(let visible):
             guard let s = current[visible] else { return false }
             images = [.currentSingle: s.image]
-            upperH = (visible == .upper) ? s.size.height : 0
+            upperH = (visible == .lower) ? 0 : s.size.height
             lowerH = (visible == .lower) ? s.size.height : 0
-        case .multiGrid:
-            return false
+        case .multiGrid(let template):
+            guard let gridSnap = composeMultiGridSnapshot(template: template, snapshots: current) else {
+                return false
+            }
+            images = [.currentSingle: gridSnap.image]
+            upperH = gridSnap.size.height
+            lowerH = 0
         }
         let dividerH = resolvedDividerHeight(paneMode: paneMode, upperHeight: upperH, lowerHeight: lowerH)
         guard let spec = PeriodSwipeTransitionLayout.makeBoundaryBounceSpec(
@@ -1811,10 +1857,74 @@ public final class PeriodSwipeTransitionController {
             return sum > 0 ? sum : 300
         case .single(let visible):
             return max(snapshots[visible]?.size.height ?? 300, 1)
-        case .multiGrid:
-            let fallback = snapshots.values.map(\.size.height).max() ?? 300
-            return max(fallback, 1)
+        case .multiGrid(let template):
+            let fallback = snapshots.values.map(\.size.height).max() ?? 100
+            return max(fallback * CGFloat(template.rows), 1)
         }
+    }
+
+    private func collectMultiGridSnapshots(
+        template: MultiGridTemplate,
+        from providers: [PanelId: OwnedSnapshotProvider]
+    ) -> [PanelId: PanelSnapshot]? {
+        var collected: [PanelId: PanelSnapshot] = [:]
+        collected.reserveCapacity(template.cellCount)
+        for slot in template.panelIds {
+            guard let snap = providers[slot]?.provider() else {
+                return nil
+            }
+            collected[slot] = snap
+        }
+        return collected
+    }
+
+    private func composeMultiGridSnapshot(
+        template: MultiGridTemplate,
+        snapshots: [PanelId: PanelSnapshot]
+    ) -> PanelSnapshot? {
+        let panels = template.panelIds
+        guard panels.allSatisfy({ snapshots[$0] != nil }) else { return nil }
+        let sampleImageScale = panels.lazy.compactMap { snapshots[$0]?.image.scale }.first ?? 2.0
+        let scale = max(1.0, hostView?.traitCollection.displayScale ?? sampleImageScale)
+        let dividerWidth: CGFloat = 1.0 / scale
+        let containerSize: CGSize
+        if let hostView,
+           hostView.bounds.width.isFinite, hostView.bounds.height.isFinite,
+           hostView.bounds.width > 0, hostView.bounds.height > 0 {
+            containerSize = hostView.bounds.size
+        } else {
+            let sample = panels.lazy.compactMap { snapshots[$0]?.size }.first ?? .zero
+            guard sample.width.isFinite, sample.height.isFinite,
+                  sample.width > 0, sample.height > 0 else {
+                return nil
+            }
+            let totalHDivider = CGFloat(max(0, template.columns - 1)) * dividerWidth
+            let totalVDivider = CGFloat(max(0, template.rows - 1)) * dividerWidth
+            containerSize = CGSize(
+                width: sample.width * CGFloat(template.columns) + totalHDivider,
+                height: sample.height * CGFloat(template.rows) + totalVDivider
+            )
+        }
+        let frames = PeriodSwipeMultiGridLayout.cellFrames(
+            template: template,
+            containerSize: containerSize,
+            dividerWidth: dividerWidth
+        )
+        guard !frames.isEmpty else { return nil }
+        let format = UIGraphicsImageRendererFormat()
+        format.opaque = true
+        format.scale = scale
+        let renderer = UIGraphicsImageRenderer(size: containerSize, format: format)
+        let image = renderer.image { ctx in
+            UIColor.separator.setFill()
+            ctx.fill(CGRect(origin: .zero, size: containerSize))
+            for slot in panels {
+                if let snap = snapshots[slot], let rect = frames[slot] {
+                    snap.image.draw(in: rect)
+                }
+            }
+        }
+        return PanelSnapshot(image: image, size: containerSize)
     }
 
     private func emitCommitHaptic(config: PeriodSwipeFeelConfig) {

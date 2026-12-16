@@ -133,13 +133,24 @@ public final class TrainingEngine {
             indicatorCycleState = next
         }
     }
+    @Observable
+    @MainActor
+    final class ObservablePanelSlot {
+        var state: PanelViewState?
+        init(_ state: PanelViewState? = nil) {
+            self.state = state
+        }
+    }
+
     /// 轨道 B2：非观测指标序列缓存（避免同帧/微操滑动重复全量重算）。
     @ObservationIgnored public var indicatorCache = PanelIndicatorCache()
     /// WP-A1：非观测平均 K 线增量缓存（保证 120Hz 滚动/缩放/十字星 O(1) 零分配视觉切片）。
     @ObservationIgnored public var heikinAshiCache = HeikinAshiCache()
     public private(set) var upperPanel: PanelViewState
     public private(set) var lowerPanel: PanelViewState
-    var extraPanelStates: [PanelId: PanelViewState] = [:]
+    @ObservationIgnored let extraPanelSlots: [PanelId: ObservablePanelSlot] = Dictionary(
+        uniqueKeysWithValues: PanelId.allSlots.dropFirst(2).map { ($0, ObservablePanelSlot()) }
+    )
     /// D1: session-scoped period order, pane display mode, active panel, and return-side preference.
     public private(set) var sessionPeriodOrder: [Period]
     public private(set) var paneMode: PaneDisplayMode
@@ -147,6 +158,9 @@ public final class TrainingEngine {
     public private(set) var singlePaneReturnSide: PanelId
     public var sessionMultiGridConfig: MultiGridLayoutConfig
     public private(set) var multiGridWindowStartIndex: Int
+    public private(set) var multiGridZoomRestoreState: MultiGridZoomRestoreState? = nil
+    public var isTemporarilyZoomedFromMultiGrid: Bool { multiGridZoomRestoreState != nil }
+    public var padSubChartCapacityConfig: PadSubChartCapacityConfig = .default
     public var sessionGlobalPeriodOrderBaseline: [Period]?
     public var sessionGlobalMultiGridConfigBaseline: MultiGridLayoutConfig?
     public private(set) var periodStateRevision: Int = 0
@@ -161,6 +175,20 @@ public final class TrainingEngine {
     }
 
     public var sessionPeriodPaneState: SessionPeriodPaneState {
+        if let restore = multiGridZoomRestoreState {
+            let visible = restore.template.panelIds
+            let clampedActive = visible.contains(restore.zoomedPanel) ? restore.zoomedPanel : (visible.first ?? .upper)
+            return SessionPeriodPaneState(
+                periodOrder: sessionPeriodOrder,
+                paneMode: .multiGrid(restore.template),
+                activePanel: clampedActive,
+                singlePaneReturnSide: singlePaneReturnSide,
+                multiGridConfig: sessionMultiGridConfig == .default ? nil : sessionMultiGridConfig,
+                multiGridWindowStartIndex: restore.windowStartIndex,
+                globalPeriodOrderBaseline: sessionGlobalPeriodOrderBaseline,
+                globalMultiGridConfigBaseline: sessionGlobalMultiGridConfigBaseline
+            )
+        }
         let hasMultiGrid = (paneMode.multiGridTemplate != nil) || (sessionMultiGridConfig != .default)
         return SessionPeriodPaneState(
             periodOrder: sessionPeriodOrder,
@@ -376,7 +404,7 @@ public final class TrainingEngine {
             }
             for panel in template.panelIds where panel != .upper && panel != .lower {
                 let p = slotPeriods[panel] ?? initialUpperPeriod
-                self.extraPanelStates[panel] = PanelViewState(
+                self.extraPanelSlots[panel]?.state = PanelViewState(
                     period: p,
                     interactionMode: .autoTracking,
                     visibleCount: RenderStateBuilder.defaultVisibleCount,
@@ -628,9 +656,12 @@ public final class TrainingEngine {
         case .dual:
             return enterSinglePane(panel)
         case .single(let visiblePanel):
+            if let restore = multiGridZoomRestoreState {
+                return restoreFromMultiGridTemporaryZoom(restore, currentVisiblePanel: visiblePanel)
+            }
             return returnToDualPane(from: visiblePanel, available: available)
-        case .multiGrid:
-            return .switched(paneMode)
+        case .multiGrid(let template):
+            return enterMultiGridTemporaryZoom(panel, from: template)
         }
     }
 
@@ -638,6 +669,9 @@ public final class TrainingEngine {
         guard case .single(let visiblePanel) = paneMode else { return false }
         guard availableSessionPeriodOrder.contains(target) else { return false }
         guard !(allCandles[target] ?? []).isEmpty else { return false }
+        if isTemporarilyZoomedFromMultiGrid || (visiblePanel != .upper && visiblePanel != .lower) {
+            return target != period(of: visiblePanel)
+        }
         return resolvedSinglePanePair(visiblePanel: visiblePanel, target: target) != nil
     }
 
@@ -651,13 +685,17 @@ public final class TrainingEngine {
                 allCandles: allCandles
             ) != nil
         }
-        return previewPanelStatesAfterStep(direction) != nil
+        return previewAllVisiblePanelStatesAfterStep(direction) != nil
     }
 
     public func selectSinglePanePeriod(_ target: Period) {
         guard case .single(let visiblePanel) = paneMode else { return }
         guard availableSessionPeriodOrder.contains(target) else { return }
         guard !(allCandles[target] ?? []).isEmpty else { return }
+        if isTemporarilyZoomedFromMultiGrid || (visiblePanel != .upper && visiblePanel != .lower) {
+            commitSingleVisiblePanelPeriodChange(panel: visiblePanel, target: target)
+            return
+        }
         guard let next = resolvedSinglePanePair(visiblePanel: visiblePanel, target: target) else { return }
         commitPeriodPairChange(nextUpper: next.upper, nextLower: next.lower)
     }
@@ -801,23 +839,15 @@ public final class TrainingEngine {
     }
 
     public func applySessionPeriodOrder(_ desiredOrder: [Period]) {
-        let currentState = SessionPeriodPaneState(
-            periodOrder: sessionPeriodOrder,
-            paneMode: paneMode,
-            activePanel: activePanel,
-            singlePaneReturnSide: singlePaneReturnSide,
-            multiGridConfig: sessionMultiGridConfig == .default ? nil : sessionMultiGridConfig,
-            multiGridWindowStartIndex: multiGridWindowStartIndex,
-            globalPeriodOrderBaseline: sessionGlobalPeriodOrderBaseline,
-            globalMultiGridConfigBaseline: sessionGlobalMultiGridConfigBaseline
-        )
+        let baseState = sessionPeriodPaneState
         let resolved = SessionPeriodPlanner.reconcileAfterOrderChange(
             newOrder: desiredOrder,
-            currentState: currentState,
+            currentState: baseState,
             upper: upperPanel.period,
             lower: lowerPanel.period,
             allCandles: allCandles
         )
+        multiGridZoomRestoreState = nil
         applyReconciledPeriodPaneState(resolved)
     }
 
@@ -831,6 +861,7 @@ public final class TrainingEngine {
             fallbackUpper: upperPanel.period,
             fallbackLower: lowerPanel.period
         )
+        multiGridZoomRestoreState = nil
         applyReconciledPeriodPaneState(resolved)
     }
 
@@ -948,6 +979,34 @@ public final class TrainingEngine {
         }
     }
 
+    internal func previewSingleSlotState(for panel: PanelId, nextPeriod: Period) -> PanelViewState {
+        let current = panelState(for: panel)
+        guard nextPeriod != current.period else { return current }
+        var mode = current.interactionMode
+        var offset: CGFloat = current.offset
+        switch mode {
+        case .autoTracking:
+            offset = 0
+        case .freeScrolling:
+            mode = .autoTracking
+            offset = 0
+        case .drawing:
+            offset = 0
+        }
+        var visibleCount = preferredVisibleCountByPeriod[nextPeriod] ?? effectiveVisibleCount(current)
+        if let revealed = revealedCandleCount(for: nextPeriod) {
+            let maxAllowed = PinchZoomModel.effectiveMaxVisibleCount(revealedCount: revealed)
+            visibleCount = min(visibleCount, maxAllowed)
+        }
+        return PanelViewState(
+            period: nextPeriod,
+            interactionMode: mode,
+            visibleCount: visibleCount,
+            offset: offset,
+            revision: current.revision
+        )
+    }
+
     /// 只读计算若沿指定方向切换周期后的面板视图状态副本（零副作用、零领域事件，供交互拖拽预览快照使用）。
     public func previewPanelStatesAfterStep(_ direction: PeriodDirection) -> (upper: PanelViewState, lower: PanelViewState)? {
         let next: (upper: Period, lower: Period)
@@ -975,36 +1034,8 @@ public final class TrainingEngine {
         }
         guard next.upper != upperPanel.period || next.lower != lowerPanel.period else { return nil }
 
-        func previewState(for panel: PanelId, nextPeriod: Period) -> PanelViewState {
-            let current = panelState(panel)
-            guard nextPeriod != current.period else { return current }
-            var mode = current.interactionMode
-            var offset: CGFloat = current.offset
-            switch mode {
-            case .autoTracking:
-                offset = 0
-            case .freeScrolling:
-                mode = .autoTracking
-                offset = 0
-            case .drawing:
-                offset = 0
-            }
-            var visibleCount = preferredVisibleCountByPeriod[nextPeriod] ?? effectiveVisibleCount(current)
-            if let revealed = revealedCandleCount(for: nextPeriod) {
-                let maxAllowed = PinchZoomModel.effectiveMaxVisibleCount(revealedCount: revealed)
-                visibleCount = min(visibleCount, maxAllowed)
-            }
-            return PanelViewState(
-                period: nextPeriod,
-                interactionMode: mode,
-                visibleCount: visibleCount,
-                offset: offset,
-                revision: current.revision
-            )
-        }
-
-        var previewUpper = previewState(for: .upper, nextPeriod: next.upper)
-        var previewLower = previewState(for: .lower, nextPeriod: next.lower)
+        var previewUpper = previewSingleSlotState(for: .upper, nextPeriod: next.upper)
+        var previewLower = previewSingleSlotState(for: .lower, nextPeriod: next.lower)
         if let migration = captureDualSurvivingMigration(nextUpper: next.upper, nextLower: next.lower) {
             let clampedVisible: Int
             if let revealed = revealedCandleCount(for: migration.survivingPeriod) {
@@ -1014,7 +1045,7 @@ public final class TrainingEngine {
             }
             let preserveOffset = migration.wasFreeScrolling || (migration.wasDrawing && migration.offset != 0)
             let destOffset = preserveOffset ? migration.offset : 0
-            let destMode: ChartInteractionMode = preserveOffset ? .freeScrolling : previewState(for: migration.destinationPanel, nextPeriod: migration.survivingPeriod).interactionMode
+            let destMode: ChartInteractionMode = preserveOffset ? .freeScrolling : previewSingleSlotState(for: migration.destinationPanel, nextPeriod: migration.survivingPeriod).interactionMode
             let destState = PanelViewState(
                 period: migration.survivingPeriod,
                 interactionMode: destMode,
@@ -1052,8 +1083,12 @@ public final class TrainingEngine {
                 direction: direction,
                 order: sessionPeriodOrder,
                 allCandles: allCandles
-            ),
-                  let resolved = resolvedSinglePanePair(visiblePanel: visiblePanel, target: target) else { return }
+            ) else { return }
+            if isTemporarilyZoomedFromMultiGrid || (visiblePanel != .upper && visiblePanel != .lower) {
+                commitSingleVisiblePanelPeriodChange(panel: visiblePanel, target: target)
+                return
+            }
+            guard let resolved = resolvedSinglePanePair(visiblePanel: visiblePanel, target: target) else { return }
             next = resolved
         case .multiGrid(let template):
             switchMultiGridWindowCombo(template: template, direction: direction)
@@ -1487,8 +1522,26 @@ extension TrainingEngine {
         default:
             var s = panelState(for: panel)
             s.period = period
-            extraPanelStates[panel] = s
+            extraPanelSlots[panel]?.state = s
         }
+    }
+
+    func setMultiGridZoomRestoreStateValue(_ state: MultiGridZoomRestoreState?) {
+        multiGridZoomRestoreState = state
+    }
+
+    func commitSingleVisiblePanelPeriodChange(panel: PanelId, target: Period) {
+        guard target != period(of: panel) else { return }
+        if drawingSession.isTextEditingActive {
+            _ = DrawingEditRouter.commitOrCancelTextEdit(engine: self)
+        }
+        stopAllDeceleration()
+        setPanelPeriod(target, panel: panel)
+        _ = reduce(.periodComboSwitched, on: panel)
+        resetOffsetAfterAutoTracking(panel)
+        reconcileVisibleCountForCurrentPeriod(panel)
+        periodStateRevision &+= 1
+        restoreDrawingSessionAfterPeriodChange()
     }
 
     func setPaneModeValue(_ mode: PaneDisplayMode) {
@@ -1571,7 +1624,7 @@ extension TrainingEngine {
         default:
             var s = panelState(for: panel)
             let effect = s.reduce(action)
-            extraPanelStates[panel] = s
+            extraPanelSlots[panel]?.state = s
             return effect
         }
     }

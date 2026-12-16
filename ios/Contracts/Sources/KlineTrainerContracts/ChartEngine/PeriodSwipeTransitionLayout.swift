@@ -231,7 +231,15 @@ public enum PeriodSwipeTransitionLayout {
                 animationProfile: resolvedProfile
             )
         case .single(let visible):
-            let panelHeight = (visible == .upper) ? upperHeight : lowerHeight
+            let panelHeight: CGFloat
+            switch visible {
+            case .upper:
+                panelHeight = upperHeight
+            case .lower:
+                panelHeight = lowerHeight
+            default:
+                panelHeight = max(upperHeight, lowerHeight)
+            }
             guard panelHeight.isFinite, panelHeight > 0 else { return nil }
             let deltaY = boundaryBounceDistance(
                 swipe: swipe,
@@ -251,7 +259,25 @@ public enum PeriodSwipeTransitionLayout {
                 animationProfile: resolvedProfile
             )
         case .multiGrid:
-            return nil
+            let containerHeight = max(upperHeight, lowerHeight)
+            guard containerHeight.isFinite, containerHeight > 0 else { return nil }
+            let deltaY = boundaryBounceDistance(
+                swipe: swipe,
+                velocityY: velocityY,
+                containerHeight: containerHeight
+            )
+            guard deltaY != 0 else { return nil }
+            return PeriodBoundaryBounceSpec(
+                slots: [
+                    PeriodConveyorSlotFrame(role: .currentSingle, y: 0, height: containerHeight)
+                ],
+                dividerOffsetsY: [],
+                dividerHeight: 0,
+                stripHeight: containerHeight,
+                bounceDeltaY: deltaY,
+                duration: resolvedProfile.bounceDuration,
+                animationProfile: resolvedProfile
+            )
         }
     }
 
@@ -279,14 +305,26 @@ public enum PeriodSwipeTransitionLayout {
                 animationProfile: resolvedProfile
             )
         case .single(let visible):
-            let panelHeight = (visible == .upper) ? upperHeight : lowerHeight
+            let panelHeight: CGFloat
+            switch visible {
+            case .upper:
+                panelHeight = upperHeight
+            case .lower:
+                panelHeight = lowerHeight
+            default:
+                panelHeight = max(upperHeight, lowerHeight)
+            }
             return makeSingleStripSpec(
                 swipe: swipe,
                 panelHeight: panelHeight,
                 animationProfile: resolvedProfile
             )
         case .multiGrid:
-            return nil
+            return makeSingleStripSpec(
+                swipe: swipe,
+                panelHeight: max(upperHeight, lowerHeight),
+                animationProfile: resolvedProfile
+            )
         }
     }
 

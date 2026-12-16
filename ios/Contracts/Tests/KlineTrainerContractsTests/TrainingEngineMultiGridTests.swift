@@ -273,7 +273,7 @@ struct TrainingEngineMultiGridTests {
         #expect(engine.activePanel == PanelId.cell3)
     }
 
-    @Test("Vertical switchPeriodCombo shifts multi-grid window smoothly and togglePaneMode is no-op in multiGrid")
+    @Test("Vertical switchPeriodCombo shifts multi-grid window smoothly and togglePaneMode zooms/restores multiGrid")
     func windowShiftAndToggleNoOp() {
         let engine = makeEngine(
             order: [.m1, .m3, .m5, .m15, .m30, .m60, .daily, .weekly, .monthly],
@@ -281,7 +281,6 @@ struct TrainingEngineMultiGridTests {
             activePanel: .cell2, // initially .m5 (index 2)
             startIndex: 0
         )
-        #expect(engine.togglePaneMode(for: .upper) == .switched(.multiGrid(.grid2x2)))
         #expect(engine.canSwitchPeriodCombo(direction: .toLarger))
         engine.switchPeriodCombo(direction: .toLarger)
         #expect(engine.multiGridWindowStartIndex == 1)
@@ -289,6 +288,9 @@ struct TrainingEngineMultiGridTests {
         // Active period .m5 moved from .cell2 to .lower; engine preserves active period!
         #expect(engine.activePanel == PanelId.lower)
         #expect(engine.period(of: engine.activePanel) == .m5)
+
+        #expect(engine.togglePaneMode(for: .upper) == .switched(.single(.upper)))
+        #expect(engine.togglePaneMode(for: .upper) == .switched(.multiGrid(.grid2x2)))
     }
 
     @Test("Split View degrade preserves sessionMultiGridConfig and restores on widen without overwriting manual dual/single")

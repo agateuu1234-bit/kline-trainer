@@ -21,10 +21,17 @@ public enum SubChartCapacityPolicy {
         paneMode: PaneDisplayMode,
         orientation: ScreenOrientation = .portrait,
         formFactor: ScreenFormFactor = .compactPhone,
-        panelHeight: CGFloat? = nil
+        panelHeight: CGFloat? = nil,
+        customConfig: PadSubChartCapacityConfig = .default,
+        dualPaneAxis: DualPaneLayoutAxis? = nil
     ) -> Int {
         switch formFactor {
         case .largeTabletOrDesktop:
+            let effectiveAxis = dualPaneAxis ?? (orientation == .landscape ? .horizontal : .vertical)
+            let rowBucket = SubChartGridRowBucket.from(paneMode: paneMode, dualPaneAxis: effectiveAxis)
+            if let fixedLimit = customConfig.preference(for: orientation, rows: rowBucket).fixedLimit {
+                return min(max(fixedLimit, 0), fullCapacityMax)
+            }
             return maxLargeTabletSubCharts(paneMode: paneMode, panelHeight: panelHeight)
         case .compactPhone:
             switch paneMode {

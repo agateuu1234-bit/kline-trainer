@@ -69,6 +69,7 @@ public struct TrainingPeriodQuickSheet: View {
     private let globalConfig: PeriodPaneConfig
     private let globalMultiGridConfig: MultiGridLayoutConfig
     private let chartSkin: AppChartSkin
+    private let settings: SettingsStore?
     private let onFlushAutosave: () -> Void
     private let onMultiGridConfigChanged: ((MultiGridLayoutConfig) -> Void)?
 
@@ -90,6 +91,7 @@ public struct TrainingPeriodQuickSheet: View {
         globalConfig: PeriodPaneConfig,
         globalMultiGridConfig: MultiGridLayoutConfig = .default,
         chartSkin: AppChartSkin = .default,
+        settings: SettingsStore? = nil,
         onFlushAutosave: @escaping () -> Void,
         onMultiGridConfigChanged: ((MultiGridLayoutConfig) -> Void)? = nil
     ) {
@@ -97,6 +99,7 @@ public struct TrainingPeriodQuickSheet: View {
         self.globalConfig = globalConfig
         self.globalMultiGridConfig = globalMultiGridConfig
         self.chartSkin = chartSkin
+        self.settings = settings
         self.onFlushAutosave = onFlushAutosave
         self.onMultiGridConfigChanged = onMultiGridConfigChanged
     }
@@ -133,6 +136,20 @@ public struct TrainingPeriodQuickSheet: View {
                     ),
                     enabledOrder: engine.availableSessionPeriodOrder,
                     fallbackPaneMode: globalConfig.defaultPaneMode
+                )
+                PadSubChartCapacitySettingsSection(
+                    config: Binding(
+                        get: { engine.padSubChartCapacityConfig },
+                        set: { next in
+                            engine.padSubChartCapacityConfig = next
+                            if let settings {
+                                Task {
+                                    try? await settings.update { $0.padSubChartCapacityConfig = next }
+                                }
+                            }
+                            onFlushAutosave()
+                        }
+                    )
                 )
                 PeriodSwipeLabSection()
             }

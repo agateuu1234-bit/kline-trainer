@@ -562,6 +562,11 @@ public final class DrawingSession {
     public private(set) var textInputShieldStates: [Int: PanelShield] = [:]
     @ObservationIgnored public private(set) var isTextInputShieldActive: Bool = false
     @ObservationIgnored public private(set) var textInputShields: [Int: CGRect] = [:]
+    @ObservationIgnored public private(set) var isDraftSwitchAlertShieldActive: Bool = false
+
+    func setDraftSwitchAlertShieldActive(_ active: Bool) {
+        isDraftSwitchAlertShieldActive = active
+    }
 
     func setStylePanelVisible(_ visible: Bool) {
         if visible {
@@ -638,6 +643,9 @@ public final class DrawingSession {
 
     /// 统一命中屏蔽读口径（tap 与 drag 复核共用；1...9 格一致 fail-closed）。
     func isPointShielded(_ point: CGPoint, on panel: PanelId) -> Bool {
+        if isDraftSwitchAlertShieldActive {
+            return true
+        }
         let key = panel.slotIndex
         switch shield[key] {
         case .pending:

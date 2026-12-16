@@ -12,7 +12,7 @@ extension TrainingEngine {
         case .lower:
             return lowerPanel
         default:
-            return extraPanelStates[panel] ?? PanelViewState(
+            return extraPanelSlots[panel]?.state ?? PanelViewState(
                 period: upperPanel.period,
                 interactionMode: .autoTracking,
                 visibleCount: RenderStateBuilder.defaultVisibleCount,
@@ -24,7 +24,7 @@ extension TrainingEngine {
 
     var allSlotIdsWithStates: [PanelId] {
         var result: [PanelId] = [.upper, .lower]
-        for slot in PanelId.allSlots.dropFirst(2) where extraPanelStates[slot] != nil {
+        for slot in PanelId.allSlots.dropFirst(2) where extraPanelSlots[slot]?.state != nil {
             result.append(slot)
         }
         return result
@@ -50,11 +50,177 @@ extension TrainingEngine {
         }
     }
 
+    /// Temporarily zooms a multi-grid cell into `1×1` single-pane mode while preserving its exact
+    /// pre-zoom template, window start index, and origin period for lossless restoration.
+    func enterMultiGridTemporaryZoom(
+        _ panel: PanelId,
+        from template: MultiGridTemplate
+    ) -> PaneToggleOutcome {
+        let visible = template.panelIds
+        let target = visible.contains(panel)
+            ? panel
+            : (visible.contains(activePanel) ? activePanel : (visible.first ?? .upper))
+        let targetPeriod = period(of: target)
+
+        drawingSession.endNodeDrag()
+        if drawingSession.isTextEditingActive,
+           drawingSession.activeTextEdit?.panel != target {
+            _ = DrawingEditRouter.commitOrCancelTextEdit(engine: self)
+        }
+        stopAllDeceleration()
+        cleanupHiddenSlots(previousVisible: visible, nextVisible: [target], clearRenderedBounds: false)
+
+        setMultiGridZoomRestoreStateValue(
+            MultiGridZoomRestoreState(
+                template: template,
+                windowStartIndex: multiGridWindowStartIndex,
+                zoomedPanel: target,
+                originPeriod: targetPeriod
+            )
+        )
+        setPaneModeValue(.single(target))
+        setActivePanelValue(target)
+        bumpPeriodStateRevision()
+        drawingSession.reconcileVisiblePanels([target])
+        if drawingSession.drawingModeActive, let tool = drawingSession.activeDrawingTool {
+            armVisiblePanelsIfActive(tool: tool, panels: [target])
+        }
+        return .switched(.single(target))
+    }
+
+    /// Losslessly restores the multi-grid template and `multiGridWindowStartIndex` captured prior to
+    /// temporary `1×1` zoom, using pre-mutation period deltas to select drawing cleanup vs re-arm.
+    func restoreFromMultiGridTemporaryZoom(
+        _ restore: MultiGridZoomRestoreState,
+        currentVisiblePanel: PanelId
+    ) -> PaneToggleOutcome {
+        let preRestoreZoomedPeriod = period(of: currentVisiblePanel)
+        drawingSession.endNodeDrag()
+        setMultiGridZoomRestoreStateValue(nil)
+
+        let available = availableSessionPeriodOrder
+        let template = restore.template
+        let visiblePanels = template.panelIds
+        let maxStart = max(0, available.count - template.cellCount)
+        let clampedStart = min(max(0, restore.windowStartIndex), maxStart)
+        let nextSlotPeriods = SessionPeriodPlanner.resolvedSlotPeriods(
+            template: template,
+            availableOrder: available,
+            windowStartIndex: clampedStart,
+            fallbackPeriod: available.first ?? preRestoreZoomedPeriod
+        )
+
+        let restoredActivePanel: PanelId
+        if visiblePanels.contains(restore.zoomedPanel),
+           nextSlotPeriods[restore.zoomedPanel] == preRestoreZoomedPeriod {
+            restoredActivePanel = restore.zoomedPanel
+        } else if let matchingSlot = visiblePanels.first(where: { nextSlotPeriods[$0] == preRestoreZoomedPeriod }) {
+            restoredActivePanel = matchingSlot
+        } else if visiblePanels.contains(restore.zoomedPanel) {
+            restoredActivePanel = restore.zoomedPanel
+        } else {
+            restoredActivePanel = visiblePanels.first ?? .upper
+        }
+
+        let zoomedCellPeriodChanged = (preRestoreZoomedPeriod != restore.originPeriod)
+            || (nextSlotPeriods[restoredActivePanel] != preRestoreZoomedPeriod)
+            || (nextSlotPeriods[currentVisiblePanel] != preRestoreZoomedPeriod)
+
+        if drawingSession.isTextEditingActive,
+           zoomedCellPeriodChanged || drawingSession.activeTextEdit?.panel != restoredActivePanel {
+            _ = DrawingEditRouter.commitOrCancelTextEdit(engine: self)
+        }
+        stopAllDeceleration()
+        cleanupHiddenSlots(
+            previousVisible: [currentVisiblePanel],
+            nextVisible: visiblePanels,
+            clearRenderedBounds: false
+        )
+
+        setPaneModeValue(.multiGrid(template))
+        setMultiGridWindowStartIndexValue(clampedStart)
+        for panel in visiblePanels {
+            guard let nextPeriod = nextSlotPeriods[panel] else { continue }
+            let periodChanged = nextPeriod != period(of: panel)
+            let newlyShown = panel != currentVisiblePanel
+            if periodChanged || newlyShown {
+                setPanelPeriod(nextPeriod, panel: panel)
+                _ = reduce(.periodComboSwitched, on: panel)
+                resetOffsetAfterAutoTracking(panel)
+                reconcileVisibleCountForCurrentPeriod(panel)
+            }
+        }
+        setActivePanelValue(restoredActivePanel)
+        bumpPeriodStateRevision()
+        drawingSession.reconcileVisiblePanels(visiblePanels)
+
+        if drawingSession.drawingModeActive {
+            if zoomedCellPeriodChanged {
+                restoreDrawingSessionAfterPeriodChangeInternal()
+            } else if let tool = drawingSession.activeDrawingTool {
+                armVisiblePanelsIfActive(tool: tool, panels: visiblePanels)
+            }
+        }
+        return .switched(paneMode)
+    }
+
+    /// Read-only preview of all visible slots after stepping one period slot in `direction`.
+    /// Covers `.dual`, `.single(anyPanel)`, and `.multiGrid(template)` without mutating state.
+    public func previewAllVisiblePanelStatesAfterStep(_ direction: PeriodDirection) -> [PanelId: PanelViewState]? {
+        switch paneMode {
+        case .dual:
+            guard let pair = previewPanelStatesAfterStep(direction) else { return nil }
+            return [.upper: pair.upper, .lower: pair.lower]
+        case .single(let visiblePanel):
+            if !isTemporarilyZoomedFromMultiGrid, visiblePanel == .upper || visiblePanel == .lower {
+                guard let pair = previewPanelStatesAfterStep(direction) else { return nil }
+                return [visiblePanel: visiblePanel == .upper ? pair.upper : pair.lower]
+            }
+            guard let target = SessionPeriodPlanner.stepSingle(
+                current: period(of: visiblePanel),
+                direction: direction,
+                order: sessionPeriodOrder,
+                allCandles: allCandles
+            ),
+                  target != period(of: visiblePanel) else {
+                return nil
+            }
+            return [visiblePanel: previewSingleSlotState(for: visiblePanel, nextPeriod: target)]
+        case .multiGrid(let template):
+            return previewMultiGridPanelStatesAfterStep(template: template, direction: direction)
+        }
+    }
+
+    /// Read-only preview of multi-grid slots after stepping the sliding window in `direction`.
+    public func previewMultiGridPanelStatesAfterStep(
+        template: MultiGridTemplate,
+        direction: PeriodDirection
+    ) -> [PanelId: PanelViewState]? {
+        let available = availableSessionPeriodOrder
+        guard let stepped = SessionPeriodPlanner.stepMultiGrid(
+            template: template,
+            windowStartIndex: multiGridWindowStartIndex,
+            direction: direction,
+            order: available,
+            allCandles: allCandles
+        ) else {
+            return nil
+        }
+        let visiblePanels = template.panelIds
+        var result: [PanelId: PanelViewState] = [:]
+        for (idx, panel) in visiblePanels.enumerated() where idx < stepped.periods.count {
+            result[panel] = previewSingleSlotState(for: panel, nextPeriod: stepped.periods[idx])
+        }
+        return result.isEmpty ? nil : result
+    }
+
     /// Atomically applies a resolved iPad multi-grid (or Split View degraded) layout without overwriting
     /// `sessionMultiGridConfig`. Returns without bumping `periodStateRevision` when effective state is unchanged.
     public func applyPadGridLayout(_ resolved: ResolvedPadGridLayout) {
         let previousVisible = paneMode.visiblePanels
         let previousActivePeriod = period(of: activePanel)
+        let hadZoomRestore = (multiGridZoomRestoreState != nil)
+        setMultiGridZoomRestoreStateValue(nil)
         let nextMode = resolved.effectivePaneMode
         let nextVisible = nextMode.visiblePanels
         let nextSlotPeriods = resolvedPadGridSlotAssignments(
@@ -71,7 +237,7 @@ extension TrainingEngine {
 
         let modeChanged = nextMode != paneMode
         let slotsChanged = nextSlotPeriods.contains { $0.value != period(of: $0.key) }
-        guard modeChanged || slotsChanged || nextStart != multiGridWindowStartIndex || nextActive != activePanel else {
+        guard hadZoomRestore || modeChanged || slotsChanged || nextStart != multiGridWindowStartIndex || nextActive != activePanel else {
             return
         }
 

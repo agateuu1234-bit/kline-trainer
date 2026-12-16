@@ -72,12 +72,14 @@ public struct SettingsPeriodPaneView: View {
     private let settings: SettingsStore
     @State private var config: PeriodPaneConfig
     @State private var multiGridConfig: MultiGridLayoutConfig
+    @State private var subChartCapacityConfig: PadSubChartCapacityConfig
     @State private var toast = ToastState()
 
     public init(settings: SettingsStore) {
         self.settings = settings
         self._config = State(initialValue: settings.settings.periodPaneConfig.normalized())
         self._multiGridConfig = State(initialValue: settings.settings.multiGridLayoutConfig)
+        self._subChartCapacityConfig = State(initialValue: settings.settings.padSubChartCapacityConfig)
     }
 
     public var body: some View {
@@ -92,6 +94,7 @@ public struct SettingsPeriodPaneView: View {
                 enabledOrder: config.enabledOrder,
                 fallbackPaneMode: config.defaultPaneMode
             )
+            PadSubChartCapacitySettingsSection(config: subChartCapacityBinding)
             PeriodSwipeLabSection()
         }
         #if canImport(UIKit)
@@ -108,6 +111,11 @@ public struct SettingsPeriodPaneView: View {
         .onChange(of: settings.settings.multiGridLayoutConfig) { _, latest in
             if latest != multiGridConfig {
                 multiGridConfig = latest
+            }
+        }
+        .onChange(of: settings.settings.padSubChartCapacityConfig) { _, latest in
+            if latest != subChartCapacityConfig {
+                subChartCapacityConfig = latest
             }
         }
     }
@@ -229,6 +237,19 @@ public struct SettingsPeriodPaneView: View {
                 multiGridConfig = newValue
                 Task {
                     try? await settings.update { $0.multiGridLayoutConfig = newValue }
+                }
+            }
+        )
+    }
+
+    private var subChartCapacityBinding: Binding<PadSubChartCapacityConfig> {
+        Binding(
+            get: { subChartCapacityConfig },
+            set: { newValue in
+                guard newValue != subChartCapacityConfig else { return }
+                subChartCapacityConfig = newValue
+                Task {
+                    try? await settings.update { $0.padSubChartCapacityConfig = newValue }
                 }
             }
         )

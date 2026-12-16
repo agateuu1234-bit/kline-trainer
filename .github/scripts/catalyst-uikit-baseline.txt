@@ -29,6 +29,7 @@ P2a Review Focus #4：波浪尺恒定虚线正交像素实测（p1-p2 与第 0 �
 D174 UIKit 像素派发：黄金率 0/1.0 恒定 1pt [2,3] 虚线，且仅 selectedDrawingID 匹配时渲染 p1–p2 引导虚线
 P2b UIKit 派发：周期线/斐波那契竖线底部编号标注 + 无节点选中态晕圈与第 2 根柄 + fontSize 边界安全
 P2b UIKit 派发：时间尺测量线 + 两端小竖标 + 实时天数标注（timeRulerDays 与 fallback）
+DrawingLoupeHostView.Coordinator resolves both .multiGrid and zoomed .single(.cell4) frames cleanly
 前置实测：ImageRenderer 能 flatten Canvas 图标（子树不塌成零尺寸）——Task4 几何断言的前提
 像素级：三种线型图标都**真的画出了东西**，且两两可分辨（防 ship 空白方块）
 像素级：5 种线样式都画出东西，且两两可分辨（dash 真的落到像素上）
@@ -241,6 +242,15 @@ resolve(trait:) .light forced 忽略 dark trait
 resolve(trait:) .dark forced 忽略 light trait
 resolve(trait:) .system + .unspecified → .light（D-7：UIKit 未传播状态默认）
 UIColor(rgba:) 桥接保持通道值 + 13 const 全 = token 桥接（D-11）
+9-pane redraw isolation: panning 1 cell increments only its renderBuildCountForTesting
+9-pane CrosshairSyncBridge synchronizes all 9 cells and clears cleanly
+Custom PadSubChartCapacityConfig overrides 3x3 landscape 0-subchart auto-degrade and restores on .auto
+Draft-switch alert shield fails closed across all 9 slots and zoomed .cell4 style/text shields resolve accurately
+MultiGridChartContainer zoom callbacks & SinglePanePeriodBar temporary zoom render smoke check
+Multi-grid 2x2 vertical swipe executes animations for all 6 presets & 3 speed scales without cancel fallback
+Multi-grid boundary bounce executes on 3x3 full window and 2x2 edges instead of cancelTransition
+Multi-grid interactive drag mounts preview strip, commits cleanly, and supports cancel rollback
+Multi-grid rapid consecutive swipes chain in-flight snapshots and zoomed .single(.cell4) animates cleanly
 canStep reports dual and single mode boundary limits accurately
 performAnimatedSwitch builds rigid CoreAnimation strip in dual mode, skips boundaries, and handles rapid consecutive switches
 performAnimatedSwitch single pane mode mounts 2-slot conveyor with zero dividers and cancelTransition clears synchronously

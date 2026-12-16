@@ -251,10 +251,14 @@ public enum PadGridSyncDecision {
         lastSyncKey: PadGridLayoutSyncKey?,
         currentSyncKey: PadGridLayoutSyncKey,
         isExplicitTrigger: Bool,
-        config: MultiGridLayoutConfig? = nil
+        config: MultiGridLayoutConfig? = nil,
+        isTemporarilyZoomedFromMultiGrid: Bool = false
     ) -> Bool {
         if isExplicitTrigger {
             return true
+        }
+        if isTemporarilyZoomedFromMultiGrid {
+            return lastSyncKey != currentSyncKey
         }
         if let config,
            config.template(for: currentSyncKey.orientation) == nil,
