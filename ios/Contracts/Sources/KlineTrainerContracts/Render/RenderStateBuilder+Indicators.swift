@@ -18,6 +18,7 @@ extension RenderStateBuilder {
         let topBarStyle: MainLegendTopBarStyle
         let maxVisibleSubCharts: Int
         let candleGlyphStyle: CandleGlyphStyle
+        var compactMainLegend: Bool = false
     }
 
     struct IndicatorStageOutput {
@@ -60,7 +61,8 @@ extension RenderStateBuilder {
             config: input.config, snapshot: snapshot, focusIndex: focusIndex,
             panelFrames: input.frames,
             topBarStyle: input.topBarStyle,
-            maxVisibleSubCharts: input.maxVisibleSubCharts
+            maxVisibleSubCharts: input.maxVisibleSubCharts,
+            compactMainLegend: input.compactMainLegend
         )
         let visualCandles: ArraySlice<KLineCandle>? = input.candleGlyphStyle == .heikinAshi
             ? input.engine.heikinAshiCache.visibleSlice(

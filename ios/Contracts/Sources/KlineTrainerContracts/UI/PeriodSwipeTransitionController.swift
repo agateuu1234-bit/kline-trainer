@@ -1105,16 +1105,43 @@ public final class PeriodSwipeTransitionController {
             upperHeight: payload.upperHeight,
             lowerHeight: payload.lowerHeight
         )
-        guard let spec = PeriodSwipeTransitionLayout.makeStripSpec(
-            paneMode: mode,
-            swipe: swipe,
-            upperHeight: payload.upperHeight,
-            lowerHeight: payload.lowerHeight,
-            dividerHeight: dividerHeight,
-            reduceMotion: false,
-            velocityY: velocityY,
-            animationProfile: profile
-        ) else {
+        let spec: PeriodConveyorStripSpec?
+        if case .multiGrid(let template) = mode {
+            let containerSize: CGSize
+            if let hostView, hostView.bounds.width > 0, hostView.bounds.height > 0 {
+                containerSize = hostView.bounds.size
+            } else {
+                containerSize = CGSize(
+                    width: max(1, payload.images.values.map(\.size.width).max() ?? 1),
+                    height: template == .grid2x1
+                        ? (payload.upperHeight + dividerHeight + payload.lowerHeight)
+                        : payload.upperHeight
+                )
+            }
+            spec = PeriodSwipeMultiGridLayout.makeMultiGridStripSpec(
+                template: template,
+                swipe: swipe,
+                containerSize: containerSize,
+                reduceMotion: false,
+                velocityY: velocityY,
+                animationProfile: profile,
+                upperRowHeight: template == .grid2x1 ? payload.upperHeight : nil,
+                lowerRowHeight: template == .grid2x1 ? payload.lowerHeight : nil,
+                dividerHeight: dividerHeight
+            )
+        } else {
+            spec = PeriodSwipeTransitionLayout.makeStripSpec(
+                paneMode: mode,
+                swipe: swipe,
+                upperHeight: payload.upperHeight,
+                lowerHeight: payload.lowerHeight,
+                dividerHeight: dividerHeight,
+                reduceMotion: false,
+                velocityY: velocityY,
+                animationProfile: profile
+            )
+        }
+        guard let spec else {
             cancelTransition()
             return
         }
@@ -1290,7 +1317,16 @@ public final class PeriodSwipeTransitionController {
         isAnimating = true
         dragSession = nil
 
-        let profile = config.animationProfile(velocityY: velocityY)
+        let baseProfile = config.animationProfile(velocityY: velocityY)
+        let profile: PeriodSwipeAnimationProfile
+        if case .multiGrid(let template) = engine.paneMode,
+           template != .grid2x1,
+           hasTarget,
+           shouldCommit {
+            profile = PeriodSwipeMultiGridLayout.pacedAnimationProfile(baseProfile, travelDistance: containerHeight)
+        } else {
+            profile = baseProfile
+        }
         hostView?.animateInteractiveSettle(
             toValue: targetDelta,
             velocityY: velocityY,
@@ -1395,9 +1431,9 @@ public final class PeriodSwipeTransitionController {
             return inFlight
         }
         switch (mode, swipe) {
-        case (.dual, .up):
+        case (.dual, .up), (.multiGrid(.grid2x1), .up):
             return preSwitchProviders[.upper]?.provider()
-        case (.dual, .down):
+        case (.dual, .down), (.multiGrid(.grid2x1), .down):
             return preSwitchProviders[.lower]?.provider()
         case (.single(let visible), _):
             return preSwitchProviders[visible]?.provider()
@@ -1418,19 +1454,19 @@ public final class PeriodSwipeTransitionController {
         }
         let region: CGRect
         switch (mode, swipe) {
-        case (.single(_), _), (.multiGrid(_), _):
-            region = CGRect(origin: .zero, size: hostView.bounds.size)
-        case (.dual, .up):
+        case (.dual, .up), (.multiGrid(.grid2x1), .up):
             let upperH = activeStripSpec?.slots.first(where: { $0.role == .newUpper })?.height
                 ?? activeBoundaryBounceSpec?.slots.first(where: { $0.role == .currentUpper })?.height
                 ?? max(1, (hostView.bounds.height - 1) / 2)
             region = CGRect(x: 0, y: 0, width: hostView.bounds.width, height: min(hostView.bounds.height, upperH))
-        case (.dual, .down):
+        case (.dual, .down), (.multiGrid(.grid2x1), .down):
             let lowerH = activeStripSpec?.slots.first(where: { $0.role == .newLower })?.height
                 ?? activeBoundaryBounceSpec?.slots.first(where: { $0.role == .currentLower })?.height
                 ?? max(1, (hostView.bounds.height - 1) / 2)
             let clampedH = min(hostView.bounds.height, lowerH)
             region = CGRect(x: 0, y: max(0, hostView.bounds.height - clampedH), width: hostView.bounds.width, height: clampedH)
+        case (.single(_), _), (.multiGrid(_), _):
+            region = CGRect(origin: .zero, size: hostView.bounds.size)
         }
         return hostView.capturePresentedSnapshot(in: region)
     }
@@ -1466,7 +1502,7 @@ public final class PeriodSwipeTransitionController {
         exiting: PanelSnapshot
     ) -> (images: [PeriodConveyorSlotRole: UIImage], upperHeight: CGFloat, lowerHeight: CGFloat)? {
         switch mode {
-        case .dual:
+        case .dual, .multiGrid(.grid2x1):
             guard let newUpper = postSwitchProviders[.upper]?.provider(),
                   let newLower = postSwitchProviders[.lower]?.provider() else {
                 return nil
@@ -1697,14 +1733,14 @@ public final class PeriodSwipeTransitionController {
         }
 
         switch paneMode {
-        case .dual:
+        case .dual, .multiGrid(.grid2x1):
             guard let oldUpper = current[.upper],
                   let oldLower = current[.lower],
                   let newUpper = target[.upper],
                   let newLower = target[.lower] else {
                 return false
             }
-            let dividerHeight = resolvedDividerHeight(paneMode: .dual, upperHeight: oldUpper.size.height, lowerHeight: oldLower.size.height)
+            let dividerHeight = resolvedDividerHeight(paneMode: paneMode, upperHeight: oldUpper.size.height, lowerHeight: oldLower.size.height)
             guard let spec = PeriodSwipeTransitionLayout.makeStripSpec(
                 paneMode: .dual,
                 swipe: swipe,
@@ -1953,7 +1989,8 @@ public final class PeriodSwipeTransitionController {
         upperHeight: CGFloat,
         lowerHeight: CGFloat
     ) -> CGFloat {
-        guard paneMode == .dual else { return 0 }
+        guard paneMode == .dual || paneMode == .multiGrid(.grid2x1),
+              upperHeight > 0, lowerHeight > 0 else { return 0 }
         if let hostView, hostView.bounds.height > 0 {
             let rawGap = hostView.bounds.height - upperHeight - lowerHeight
             if rawGap > 0 && rawGap <= 2.0 {

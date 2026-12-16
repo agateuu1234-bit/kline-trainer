@@ -80,45 +80,10 @@ struct MultiGridChartContainer<CellContent: View>: View {
             panel: panelId,
             activePanel: activePanel
         )
-        ZStack(alignment: .topTrailing) {
+        ZStack {
             cellContent(panelId)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .clipped()
-
-            if paneMode.isMultiPanel || (template.cellCount > 1 && onTogglePane != nil) {
-                HStack(spacing: 4) {
-                    if paneMode.isMultiPanel {
-                        Button {
-                            activateCellAction(panelId)
-                        } label: {
-                            Text("\(panelId.slotIndex + 1)·\(cellPeriod(panelId).shortLabel)")
-                                .font(.system(size: 10, weight: .semibold, design: .rounded))
-                                .foregroundStyle(panelId == activePanel ? activeBorderColor : .secondary)
-                                .padding(.horizontal, 5)
-                                .padding(.vertical, 2)
-                                .background(.ultraThinMaterial, in: Capsule())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("切换到第\(panelId.slotIndex + 1)格 \(cellPeriod(panelId).shortLabel)")
-                    }
-                    if template.cellCount > 1, let onTogglePane {
-                        Button {
-                            onTogglePane(panelId)
-                        } label: {
-                            Image(systemName: "arrow.up.left.and.arrow.down.right")
-                                .font(.system(size: 10, weight: .semibold))
-                                .foregroundStyle(panelId == activePanel ? activeBorderColor : .secondary)
-                                .padding(4)
-                                .background(.ultraThinMaterial, in: Capsule())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("临时放大第\(panelId.slotIndex + 1)格")
-                        .accessibilityIdentifier("multiGridZoomButton_\(panelId.slotIndex)")
-                    }
-                }
-                .padding(.top, 3)
-                .padding(.trailing, 4)
-            }
         }
         .frame(width: width, height: height)
         .background(

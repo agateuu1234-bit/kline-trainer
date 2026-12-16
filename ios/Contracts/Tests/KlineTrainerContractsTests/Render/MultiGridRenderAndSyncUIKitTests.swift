@@ -1125,5 +1125,61 @@ struct MultiGridRenderAndSyncUIKitTests {
         #expect(engine.activePanel == .cell2)
         #expect(dispatchedActions.count == actionsBefore2x2 + 6)
     }
+
+    @Test("Block 6: multi-grid cell fused top bar tap triggers zoom instead of border-only activation, with compact reserves")
+    func multiGridCellFusedTopBarTapZoomsAndDrawsCompact() throws {
+        let engine = Self.makeMultiPeriodEngine(
+            paneMode: .multiGrid(.grid3x3),
+            activePanel: .upper,
+            config: MultiGridLayoutConfig(portraitTemplate: .grid3x3, landscapeTemplate: .grid3x3)
+        )
+        let bounds = CGRect(x: 0, y: 0, width: 320, height: 220)
+        let view = KLineView(frame: bounds)
+        var toggleCount = 0
+        var activateCount = 0
+        let coord = ChartContainerView(
+            panel: .cell4,
+            engine: engine,
+            drawingTapBridge: nil,
+            onTogglePane: { toggleCount += 1 },
+            onActivatePanel: { activateCount += 1 }
+        ).makeCoordinator()
+        coord.attach(to: view)
+        coord.sync(
+            panel: .cell4,
+            engine: engine,
+            view: view,
+            onTogglePane: { toggleCount += 1 },
+            onActivatePanel: { activateCount += 1 }
+        )
+        coord.rebuildRenderState(bounds: bounds)
+
+        #expect(coord.topBarStyle == MainLegendTopBarStyle.fusedLeadingPeriodTrailingToggle)
+        #expect(view.showsFusedTopBar == true)
+        #expect(view.isCompactMultiGridLegend == true)
+
+        let legend = try #require(view.renderState.indicatorLegend)
+        #expect(legend.mainScrollRect.minX == 42)
+        #expect(legend.toggleIconRect.width == 38)
+
+        // Tapping empty space in top bar AND trailing corner both trigger zoom immediately without border-only miss
+        coord.arbiterForTesting.handleTapForTesting(at: CGPoint(x: legend.topBarRect.midX, y: legend.topBarRect.midY))
+        coord.arbiterForTesting.handleTapForTesting(at: CGPoint(x: legend.toggleIconRect.midX, y: legend.toggleIconRect.midY))
+        #expect(toggleCount == 2)
+        #expect(activateCount == 0)
+
+        // Tapping chart plot body below top bar activates the panel instead
+        coord.arbiterForTesting.handleTapForTesting(at: CGPoint(x: bounds.midX, y: bounds.midY + 20))
+        #expect(toggleCount == 2)
+        #expect(activateCount == 1)
+
+        // Render pass succeeds with fused compact top bar (leading period + trailing ⤢)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let image = UIGraphicsImageRenderer(size: bounds.size, format: format).image { _ in
+            view.layer.render(in: UIGraphicsGetCurrentContext()!)
+        }
+        #expect(image.size == bounds.size)
+    }
 }
 #endif

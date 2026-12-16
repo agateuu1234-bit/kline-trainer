@@ -43,17 +43,77 @@ public enum PeriodSwipeMultiGridLayout {
         return result
     }
 
+    /// Multi-grid templates translate the entire grid height (`~560-960pt`) at once rather than a single
+    /// dual-pane half (`~400-450pt`). Scale non-baseline duration by travel distance so visual linear velocity
+    /// (`pt/s`) stays calm and consistent with iPhone / vertical dual-pane feel.
+    public static func pacedAnimationProfile(
+        _ profile: PeriodSwipeAnimationProfile,
+        travelDistance: CGFloat,
+        referenceTravelDistance: CGFloat = 450
+    ) -> PeriodSwipeAnimationProfile {
+        guard profile.preset != .baseline,
+              travelDistance.isFinite, travelDistance > referenceTravelDistance,
+              referenceTravelDistance.isFinite, referenceTravelDistance > 0 else {
+            return profile
+        }
+        let factor = min(2.15, max(1.0, Double(travelDistance / referenceTravelDistance)))
+        let scaledTiming: PeriodSwipeTimingMode
+        switch profile.timingMode {
+        case .cubicBezier(let points, let duration):
+            scaledTiming = .cubicBezier(points, duration: duration * factor)
+        case .spring(let spec):
+            scaledTiming = .spring(
+                PeriodSwipeSpringSpec(
+                    mass: spec.mass,
+                    dampingRatio: spec.dampingRatio,
+                    targetDuration: spec.targetDuration * factor,
+                    maxNormalizedVelocity: spec.maxNormalizedVelocity
+                )
+            )
+        }
+        return PeriodSwipeAnimationProfile(
+            preset: profile.preset,
+            duration: profile.duration * factor,
+            bounceDuration: profile.bounceDuration,
+            timingMode: scaledTiming,
+            parallax: profile.parallax,
+            hapticsEnabled: profile.hapticsEnabled
+        )
+    }
+
     public static func makeMultiGridStripSpec(
         template: MultiGridTemplate,
         swipe: SwipeDirection,
         containerSize: CGSize,
         reduceMotion: Bool,
         velocityY: CGFloat = 0,
-        animationProfile: PeriodSwipeAnimationProfile? = nil
+        animationProfile: PeriodSwipeAnimationProfile? = nil,
+        upperRowHeight: CGFloat? = nil,
+        lowerRowHeight: CGFloat? = nil,
+        dividerHeight: CGFloat = 1
     ) -> PeriodConveyorStripSpec? {
-        guard !cellFrames(template: template, containerSize: containerSize).isEmpty else {
+        let frames = cellFrames(template: template, containerSize: containerSize, dividerWidth: dividerHeight)
+        guard !frames.isEmpty else {
             return nil
         }
+        let baseProfile = animationProfile ?? .baseline(velocityY: velocityY)
+        if template == .grid2x1,
+           let upperRect = frames[.upper],
+           let lowerRect = frames[.lower] {
+            let resolvedUpper = (upperRowHeight.map { $0.isFinite && $0 > 0 } == true) ? upperRowHeight! : upperRect.height
+            let resolvedLower = (lowerRowHeight.map { $0.isFinite && $0 > 0 } == true) ? lowerRowHeight! : lowerRect.height
+            return PeriodSwipeTransitionLayout.makeStripSpec(
+                paneMode: .dual,
+                swipe: swipe,
+                upperHeight: resolvedUpper,
+                lowerHeight: resolvedLower,
+                dividerHeight: dividerHeight,
+                reduceMotion: reduceMotion,
+                velocityY: velocityY,
+                animationProfile: baseProfile
+            )
+        }
+        let pacedProfile = pacedAnimationProfile(baseProfile, travelDistance: containerSize.height)
         return PeriodSwipeTransitionLayout.makeStripSpec(
             paneMode: .single(.upper),
             swipe: swipe,
@@ -62,7 +122,7 @@ public enum PeriodSwipeMultiGridLayout {
             dividerHeight: 0,
             reduceMotion: reduceMotion,
             velocityY: velocityY,
-            animationProfile: animationProfile
+            animationProfile: pacedProfile
         )
     }
 

@@ -27,6 +27,7 @@ struct RenderBuildOptions {
     let previewSlotPeriods: [PanelId: Period]?
     let formFactorOverride: SubChartCapacityPolicy.ScreenFormFactor?
     let orientationOverride: SubChartCapacityPolicy.ScreenOrientation?
+    let compactMainLegend: Bool
 
     init(
         topBarStyle: MainLegendTopBarStyle = .legacyTrailingPeriod,
@@ -35,7 +36,8 @@ struct RenderBuildOptions {
         previewPanelPeriods: (upper: Period, lower: Period)? = nil,
         previewSlotPeriods: [PanelId: Period]? = nil,
         formFactorOverride: SubChartCapacityPolicy.ScreenFormFactor? = nil,
-        orientationOverride: SubChartCapacityPolicy.ScreenOrientation? = nil
+        orientationOverride: SubChartCapacityPolicy.ScreenOrientation? = nil,
+        compactMainLegend: Bool = false
     ) {
         self.topBarStyle = topBarStyle
         self.maxVisibleSubCharts = maxVisibleSubCharts
@@ -44,6 +46,7 @@ struct RenderBuildOptions {
         self.previewSlotPeriods = previewSlotPeriods
         self.formFactorOverride = formFactorOverride
         self.orientationOverride = orientationOverride
+        self.compactMainLegend = compactMainLegend
     }
 }
 
@@ -158,7 +161,8 @@ public enum RenderStateBuilder {
             syncedCrosshairIndex: effectiveSyncedCrosshair?.snappedIndex,
             topBarStyle: options.topBarStyle,
             maxVisibleSubCharts: capacityLimit,
-            candleGlyphStyle: engine.candleGlyphStyle
+            candleGlyphStyle: engine.candleGlyphStyle,
+            compactMainLegend: options.compactMainLegend
         )
         guard let stage = resolveIndicatorStage(stageInput) else { return .empty }
         return assembleRenderState(

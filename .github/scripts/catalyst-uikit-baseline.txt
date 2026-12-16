@@ -195,6 +195,7 @@ Block 5: N-cell style & text input shields fail-closed, block/allow taps via Coo
 Block 6: hosted TrainingView on iPhone normalizes restored .multiGrid across portrait/landscape and keeps legacy .single
 iPad portrait 3x3 and 2x3 dark mode: no top/bottom bar overflow, equal column widths per row, and clear KLineView without gray haze
 UIKit 键盘桥接：1-9 数字键直达多宫格活跃格切换，且 UITextField 聚焦时不抢占数字输入
+Block 6: multi-grid cell fused top bar tap triggers zoom instead of border-only activation, with compact reserves
 T12④ 触摸被取消之后候选**仍在**（⛔「取消」不等于「手指抬起」）
 T12⑤ 陈旧候选不泄漏：节点上按下后抬手不拖，再到远处按下 ⇒ 候选被**覆盖**
 G7 行为面：两点触摸 ⇒ 不产生候选（⛔ 只做源码守卫不够，判据写成 >= 1 源码上照样出现）

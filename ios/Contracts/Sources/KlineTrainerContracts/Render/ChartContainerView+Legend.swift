@@ -21,8 +21,7 @@ extension ChartContainerView.Coordinator {
         guard !isPointShieldedInDrawingMode(point) else {
             return false
         }
-        if !view.paneDisplayMode.isMultiGrid,
-           (view.showsFusedTopBar || view.paneDisplayMode != .dual),
+        if (view.showsFusedTopBar || (!view.paneDisplayMode.isMultiGrid && view.paneDisplayMode != .dual)),
            onTogglePane != nil,
            legend.topBarRect.contains(point) {
             onTogglePane?()

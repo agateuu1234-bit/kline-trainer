@@ -277,11 +277,11 @@ public struct ReviewControlBar: View {
                         Button {
                             selectActivePanelAction(item.panel)
                         } label: {
-                            let prefix = "\(item.panel.slotIndex + 1). \(item.period.shortLabel)"
+                            let labelText = item.period.shortLabel
                             if item.panel == activePanel {
-                                Label(prefix, systemImage: "checkmark")
+                                Label(labelText, systemImage: "checkmark")
                             } else {
-                                Text(prefix)
+                                Text(labelText)
                             }
                         }
                     }

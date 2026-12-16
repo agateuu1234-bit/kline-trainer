@@ -106,7 +106,8 @@ public enum IndicatorLegendLayout {
         focusIndex: Int,
         panelFrames: ChartPanelFrames,
         topBarStyle: MainLegendTopBarStyle = .legacyTrailingPeriod,
-        maxVisibleSubCharts: Int = SubChartCapacityPolicy.fullCapacityMax
+        maxVisibleSubCharts: Int = SubChartCapacityPolicy.fullCapacityMax,
+        compactMainLegend: Bool = false
     ) -> IndicatorLegendData {
         let norm = config.normalized()
         let mainItems = buildMainItems(config: norm, snapshot: snapshot, index: focusIndex)
@@ -114,7 +115,8 @@ public enum IndicatorLegendLayout {
             items: mainItems,
             mainFrame: panelFrames.mainChart,
             hasPeriodLabel: true,
-            topBarStyle: topBarStyle
+            topBarStyle: topBarStyle,
+            compactMainLegend: compactMainLegend
         )
         let activeEntries = Array(norm.activeSubChartEntries.prefix(max(0, maxVisibleSubCharts)))
         let visibleCount = min(activeEntries.count, snapshot.subCharts.count, panelFrames.subCharts.count)

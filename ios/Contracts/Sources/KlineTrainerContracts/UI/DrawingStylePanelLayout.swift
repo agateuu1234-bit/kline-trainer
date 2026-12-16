@@ -141,3 +141,92 @@ public extension DrawingStylePanelLayout {
         currentlyAtStart ? (coordinate >= midpoint - deadband) : (coordinate > midpoint + deadband)
     }
 }
+
+/// Portrait multi-grid style panel dock placement pinned to a target row boundary.
+public struct MultiGridVerticalDockPlacement: Equatable, Hashable, Sendable {
+    public enum Edge: Equatable, Hashable, Sendable {
+        case bottomOfRow
+        case topOfRow
+    }
+
+    public let targetRow: Int
+    public let edge: Edge
+
+    public init(targetRow: Int, edge: Edge) {
+        self.targetRow = targetRow
+        self.edge = edge
+    }
+}
+
+extension DrawingStylePanelLayout {
+    /// Resolves portrait multi-grid row dodging placement based on the row being touched:
+    /// - 2 rows: bottom row (1) -> row 0 bottom; top row (0) -> row 1 top.
+    /// - 3 rows: row 2 -> row 1 bottom; row 1 -> row 0 bottom; row 0 -> row 1 top.
+    /// Returns `nil` when `template.rows < 2`.
+    public static func resolvedPortraitMultiGridDock(
+        template: MultiGridTemplate,
+        sourcePanel: PanelId
+    ) -> MultiGridVerticalDockPlacement? {
+        guard template.rows >= 2 else { return nil }
+        let slotIndex = template.panelIds.firstIndex(of: sourcePanel) ?? 0
+        let row = min(max(0, slotIndex / max(1, template.columns)), template.rows - 1)
+        if template.rows == 2 {
+            return row == 0
+                ? MultiGridVerticalDockPlacement(targetRow: 1, edge: .topOfRow)
+                : MultiGridVerticalDockPlacement(targetRow: 0, edge: .bottomOfRow)
+        }
+        switch row {
+        case 0:
+            return MultiGridVerticalDockPlacement(targetRow: 1, edge: .topOfRow)
+        case 1:
+            return MultiGridVerticalDockPlacement(targetRow: 0, edge: .bottomOfRow)
+        default:
+            return MultiGridVerticalDockPlacement(targetRow: 1, edge: .bottomOfRow)
+        }
+    }
+
+    /// Manual toggle cycle for portrait multi-grid dock placements.
+    public static func toggledPortraitMultiGridDock(
+        template: MultiGridTemplate,
+        current: MultiGridVerticalDockPlacement
+    ) -> MultiGridVerticalDockPlacement {
+        if template.rows == 2 {
+            return current.targetRow == 0
+                ? MultiGridVerticalDockPlacement(targetRow: 1, edge: .topOfRow)
+                : MultiGridVerticalDockPlacement(targetRow: 0, edge: .bottomOfRow)
+        }
+        let ordered3RowPlacements: [MultiGridVerticalDockPlacement] = [
+            MultiGridVerticalDockPlacement(targetRow: 0, edge: .bottomOfRow),
+            MultiGridVerticalDockPlacement(targetRow: 1, edge: .topOfRow),
+            MultiGridVerticalDockPlacement(targetRow: 1, edge: .bottomOfRow)
+        ]
+        if let idx = ordered3RowPlacements.firstIndex(of: current) {
+            return ordered3RowPlacements[(idx + 1) % ordered3RowPlacements.count]
+        }
+        return ordered3RowPlacements[0]
+    }
+
+    /// Computes vertical anchor offset inside the chart panels container for a row-docked card.
+    public static func portraitMultiGridDockOffset(
+        template: MultiGridTemplate,
+        placement: MultiGridVerticalDockPlacement,
+        containerHeight: CGFloat,
+        dividerThickness: CGFloat = 1
+    ) -> (edge: MultiGridVerticalDockPlacement.Edge, anchorY: CGFloat)? {
+        guard template.rows >= 2,
+              containerHeight > 0,
+              (0..<template.rows).contains(placement.targetRow) else {
+            return nil
+        }
+        let rows = CGFloat(template.rows)
+        let rowDividers = CGFloat(max(0, template.rows - 1)) * dividerThickness
+        let rowHeight = max(0, (containerHeight - rowDividers) / rows)
+        let rowTopY = CGFloat(placement.targetRow) * (rowHeight + dividerThickness)
+        switch placement.edge {
+        case .topOfRow:
+            return (.topOfRow, rowTopY)
+        case .bottomOfRow:
+            return (.bottomOfRow, rowTopY + rowHeight)
+        }
+    }
+}

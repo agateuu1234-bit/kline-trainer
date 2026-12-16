@@ -98,7 +98,11 @@ extension KLineView {
     ) {
         guard !items.isEmpty else { return }
         let skin = renderState.chartSkin
-        let font = UIFont.monospacedDigitSystemFont(ofSize: 10, weight: .medium)
+        let font = UIFont.monospacedDigitSystemFont(
+            ofSize: isCompactMultiGridLegend ? 8.5 : 10,
+            weight: .medium
+        )
+        let itemGap: CGFloat = isCompactMultiGridLegend ? 4 : 8
         var cursorX = origin.x
         for item in items {
             let color = IndicatorColorPalette.uiColor(
@@ -116,7 +120,7 @@ extension KLineView {
             if itemMaxX >= clipRect.minX && cursorX <= clipRect.maxX {
                 (item.text as NSString).draw(at: CGPoint(x: cursorX, y: origin.y), withAttributes: attrs)
             }
-            cursorX = itemMaxX + 8
+            cursorX = itemMaxX + itemGap
             if cursorX > clipRect.maxX { break }
         }
     }
@@ -283,14 +287,18 @@ extension KLineView {
     ) {
         let firstRowHeight = min(24, topBarRect.height)
         let labelText = renderState.panel.period.shortLabel
-        let pillFont = UIFont.systemFont(ofSize: 10, weight: .semibold)
+        let pillFont = UIFont.systemFont(
+            ofSize: isCompactMultiGridLegend ? 9.5 : 10,
+            weight: .semibold
+        )
         let pillTextColor: UIColor = isPanelActive ? palette.activePanelAccent : palette.text.withAlphaComponent(0.88)
         let pillAttrs: [NSAttributedString.Key: Any] = [.font: pillFont, .foregroundColor: pillTextColor]
         let textSize = (labelText as NSString).size(withAttributes: pillAttrs)
-        let pillWidth = min(44, max(24, ceil(textSize.width) + 10))
+        let maxPillWidth: CGFloat = isCompactMultiGridLegend ? 36 : 44
+        let pillWidth = min(maxPillWidth, max(22, ceil(textSize.width) + (isCompactMultiGridLegend ? 8 : 10)))
         let pillHeight = min(17, max(13, firstRowHeight - 6))
         let pillRect = CGRect(
-            x: topBarRect.minX + 6,
+            x: topBarRect.minX + (isCompactMultiGridLegend ? 4 : 6),
             y: topBarRect.minY + (firstRowHeight - pillHeight) * 0.5,
             width: pillWidth,
             height: pillHeight
@@ -320,7 +328,7 @@ extension KLineView {
 
     private func drawFusedToggleIcon(ctx: CGContext, toggleRect: CGRect, palette: UIChartPalette) {
         guard toggleRect.width > 0, toggleRect.height > 0 else { return }
-        let glyph = (paneDisplayMode == .dual) ? "⤢" : "⤡"
+        let glyph = paneDisplayMode.isMultiPanel ? "⤢" : "⤡"
         let glyphFont = UIFont.systemFont(ofSize: 13, weight: .medium)
         let glyphAttrs: [NSAttributedString.Key: Any] = [
             .font: glyphFont,

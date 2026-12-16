@@ -166,4 +166,52 @@ struct PeriodSwipeMultiGridLayoutTests {
         ))
         #expect(directGridStrip.slideDeltaY == 810)
     }
+
+    @Test("pacedAnimationProfile scales non-baseline durations up to 2.15x while keeping baseline 1.0x")
+    func pacedAnimationProfileScalesNonBaselineOnly() {
+        let baseConfig = PeriodSwipeFeelConfig(
+            preset: .wenhuaReplica,
+            speedScale: .slower135x,
+            hapticsEnabled: true,
+            horizontalInertia: .wenhuaSilky
+        )
+        let unpaced = baseConfig.animationProfile(velocityY: 150)
+        let shortPaced = PeriodSwipeMultiGridLayout.pacedAnimationProfile(unpaced, travelDistance: 450)
+        #expect(shortPaced.duration == unpaced.duration)
+
+        let tallPaced = PeriodSwipeMultiGridLayout.pacedAnimationProfile(unpaced, travelDistance: 900)
+        #expect(abs(tallPaced.duration - unpaced.duration * 2.0) < 1e-9)
+
+        let cappedPaced = PeriodSwipeMultiGridLayout.pacedAnimationProfile(unpaced, travelDistance: 1800)
+        #expect(abs(cappedPaced.duration - unpaced.duration * 2.15) < 1e-9)
+
+        let baseline = PeriodSwipeAnimationProfile.baseline(velocityY: 150)
+        let baselinePaced = PeriodSwipeMultiGridLayout.pacedAnimationProfile(baseline, travelDistance: 900)
+        #expect(baselinePaced == baseline)
+    }
+
+    @Test("grid2x1 strip spec uses 2-row dual conveyor slots without full-container distance inflation")
+    func grid2x1UsesDualConveyorStripSpec() throws {
+        let profile = PeriodSwipeFeelConfig(
+            preset: .wenhuaReplica,
+            speedScale: .slower135x,
+            hapticsEnabled: false,
+            horizontalInertia: .baseline
+        ).animationProfile(velocityY: 200)
+        let spec = try #require(PeriodSwipeMultiGridLayout.makeMultiGridStripSpec(
+            template: .grid2x1,
+            swipe: .up,
+            containerSize: CGSize(width: 768, height: 801),
+            reduceMotion: false,
+            velocityY: 200,
+            animationProfile: profile,
+            upperRowHeight: 400,
+            lowerRowHeight: 400,
+            dividerHeight: 1
+        ))
+        let expectedRoles: [PeriodConveyorSlotRole] = [.exitingUpper, .newUpper, .newLower]
+        #expect(spec.slots.map { $0.role } == expectedRoles)
+        #expect(abs(spec.slideDeltaY + 401) < 1e-6)
+        #expect(abs(spec.animationProfile.duration - profile.duration) < 1e-9)
+    }
 }

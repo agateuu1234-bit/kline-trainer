@@ -92,6 +92,7 @@ public struct TrainingView: View {
     // 1a-iii 切片2 Task3：常驻样式面板替代长按卡片；面板上/下半区位置（Task4 已接 ⇅ 真行为——onTogglePosition
     // 在 .top/.bottom 间切换，DrawingStylePanel 据此镜像「参数/类型行」两大块顺序）。
     @State private var stylePanelPosition: DrawingStylePanelPosition = .bottom
+    @State private var multiGridVerticalDock: MultiGridVerticalDockPlacement? = nil
     @State private var landscapeStylePanelSide: DrawingLandscapeDockSide = .trailing
     @State private var landscapeDualUpperPanelWidth: CGFloat? = nil
     @State private var landscapePanelsContainerWidth: CGFloat? = nil
@@ -242,6 +243,19 @@ public struct TrainingView: View {
         )
         if nextSide != landscapeStylePanelSide {
             landscapeStylePanelSide = nextSide
+        }
+
+        if engine.drawingSession.drawingModeActive,
+           layoutConfig.dualPaneAxis == .vertical,
+           case .multiGrid(let template) = engine.paneMode,
+           let nextDock = DrawingStylePanelLayout.resolvedPortraitMultiGridDock(
+               template: template,
+               sourcePanel: panel
+           ) {
+            if multiGridVerticalDock != nextDock {
+                multiGridVerticalDock = nextDock
+            }
+            return
         }
 
         let nextPosition = DrawingStylePanelLayout.resolvedVerticalDockPosition(
@@ -400,7 +414,34 @@ public struct TrainingView: View {
     // → clearAllShields()（absent 等价放行是正确语义——没有面板可能挡住 tap，继续摁着 .pending 只会
     // 堵死后续画线，且没有任何 onPreferenceChange 会来解开它）。真正的卸载语义（.onDisappear）不经此
     // 方法，仍无条件调 clearAllShields()。
+    private func syncPortraitMultiGridDock() {
+        guard layoutConfig.dualPaneAxis == .vertical,
+              case .multiGrid(let template) = engine.paneMode,
+              template.rows >= 2 else {
+            if multiGridVerticalDock != nil {
+                multiGridVerticalDock = nil
+            }
+            return
+        }
+        let isCurrentValid: Bool = {
+            guard let current = multiGridVerticalDock else { return false }
+            if template.rows == 2 {
+                return (current.targetRow == 0 && current.edge == .bottomOfRow)
+                    || (current.targetRow == 1 && current.edge == .topOfRow)
+            }
+            return (current.targetRow == 0 && current.edge == .bottomOfRow)
+                || (current.targetRow == 1 && (current.edge == .topOfRow || current.edge == .bottomOfRow))
+        }()
+        if !isCurrentValid {
+            multiGridVerticalDock = DrawingStylePanelLayout.resolvedPortraitMultiGridDock(
+                template: template,
+                sourcePanel: activePanel
+            )
+        }
+    }
+
     private func syncPanelShields() {
+        syncPortraitMultiGridDock()
         if stylePanelWillBeVisible {
             if engine.paneMode.isMultiGrid {
                 engine.drawingSession.setStylePanelPending(panels: engine.paneMode.visiblePanels)
@@ -714,7 +755,11 @@ public struct TrainingView: View {
         .onChange(of: DrawingEditRouter.isReadOnlySelection(engine: engine)) { _, _ in
             syncPanelShields()
         }
+        .onChange(of: multiGridVerticalDock) { _, _ in
+            syncPanelShields()
+        }
         .onChange(of: engine.paneMode) { _, _ in
+            syncPortraitMultiGridDock()
             tradeStrip = nil
             drawingSettingsPresented = false
             clearAllCrosshairs()
@@ -1363,6 +1408,17 @@ public struct TrainingView: View {
                              onTogglePosition: {
                                  if layoutConfig.isCompactLandscape || layoutConfig.dualPaneAxis == .horizontal {
                                      landscapeStylePanelSide = landscapeStylePanelSide.toggled
+                                 } else if case .multiGrid(let template) = engine.paneMode, template.rows >= 2 {
+                                     let current = multiGridVerticalDock
+                                         ?? DrawingStylePanelLayout.resolvedPortraitMultiGridDock(
+                                             template: template,
+                                             sourcePanel: activePanel
+                                         )
+                                         ?? MultiGridVerticalDockPlacement(targetRow: 0, edge: .bottomOfRow)
+                                     multiGridVerticalDock = DrawingStylePanelLayout.toggledPortraitMultiGridDock(
+                                         template: template,
+                                         current: current
+                                     )
                                  } else {
                                      stylePanelPosition = (stylePanelPosition == .bottom ? .top : .bottom)
                                  }
@@ -1399,6 +1455,7 @@ public struct TrainingView: View {
                              horizontalTrailingInset: chartHorizontalInsets.trailing,
                              bottomBarHeight: effectiveBottomBarHeight,
                              landscapeHandedness: landscapeHandedness,
+                             multiGridVerticalDock: multiGridVerticalDock,
                              onHorizontalDualMetricsChanged: { upperWidth, totalWidth in
                                  landscapeDualUpperPanelWidth = upperWidth
                                  landscapePanelsContainerWidth = totalWidth
@@ -1426,7 +1483,7 @@ public struct TrainingView: View {
     private func panel(_ id: PanelId) -> some View {
         ChartContainerView(panel: id, engine: engine, crosshairOwner: $crosshairOwner,
                            drawingTapBridge: drawingTapBridge,
-                           onTogglePane: engine.paneMode.isMultiGrid ? nil : { handleTogglePane(for: id) },
+                           onTogglePane: isExplicitPadSingleCell ? nil : { handleTogglePane(for: id) },
                            onActivatePanel: { if engine.paneMode.isMultiPanel { engine.setActivePanel(id) } },
                            periodSwipeController: periodSwipeController,
                            dualPaneAxis: layoutConfig.dualPaneAxis,
@@ -1878,6 +1935,7 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
     var horizontalTrailingInset: CGFloat = 0
     var bottomBarHeight: CGFloat = BottomBarMetrics.height
     var landscapeHandedness: LandscapeHandedness = .rightHanded
+    var multiGridVerticalDock: MultiGridVerticalDockPlacement? = nil
     var onHorizontalDualMetricsChanged: ((CGFloat?, CGFloat?) -> Void)? = nil
     var multiGridPanel: ((MultiGridTemplate) -> AnyView)? = nil
     var singlePanel: ((PanelId) -> AnyView)? = nil
@@ -1905,6 +1963,17 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
 
     private var usesPadVerticalMidlineDock: Bool {
         deviceFamily == .padOrDesktop && engine.paneMode == .dual && dualPaneAxis == .vertical
+    }
+
+    private var portraitMultiGridRowDockTemplate: MultiGridTemplate? {
+        guard deviceFamily == .padOrDesktop,
+              !isCompactLandscape,
+              dualPaneAxis == .vertical,
+              case .multiGrid(let template) = engine.paneMode,
+              template.rows >= 2 else {
+            return nil
+        }
+        return template
     }
 
     private var usesPadPortraitSideLock: Bool {
@@ -1960,7 +2029,7 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
                           onSelectTool: onSelectTool, onTogglePosition: onTogglePosition,
                           isCompactLandscape: isCompactLandscape,
                           isHorizontalSideDocked: !isCompactLandscape && dualPaneAxis == .horizontal,
-                          isVerticalMidlineDocked: usesPadVerticalMidlineDock,
+                          isVerticalMidlineDocked: usesPadVerticalMidlineDock || portraitMultiGridRowDockTemplate != nil,
                           isPadPortraitSideLocked: usesPadPortraitSideLock,
                           onToggleHorizontalSide: usesPadPortraitSideLock ? onTogglePadPortraitHorizontalSide : nil,
                           compactLandscapeWidth: compactLandscapeStylePanelWidth)
@@ -1975,6 +2044,7 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
                 }
                 .id(stylePanelShieldIdentity)
                 .id(usesPadPortraitSideLock ? padPortraitStylePanelSide : .trailing)
+                .id(portraitMultiGridRowDockTemplate != nil ? multiGridVerticalDock : nil)
             )
             // 真机修复：仅切 .overlay(alignment:) 且面板尺寸不变时，GeometryReader 仅原点变化可能不重跑闭包；
             // 叠加 iOS 16+ 单参 .onGeometryChange(for: CGRect.self) 监听 .named("chart") 坐标原点+尺寸，
@@ -2144,6 +2214,7 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
         // 负责用它们把 .pending 收敛掉。两个 id 各自独立触发，覆盖「位置切换」与「面板可见性切换」两类
         // 可能不改几何却需要重新收敛的转场。
         .task(id: stylePanelPosition) { refreshShields() }
+        .task(id: multiGridVerticalDock) { refreshShields() }
         .task(id: landscapeStylePanelSide) { refreshShields() }
         .task(id: padPortraitStylePanelSide) { refreshShields() }
         .task(id: suppressStylePanelForLoupe) { refreshShields() }
@@ -2193,6 +2264,8 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
         if stylePanelVisible {
             if usesPadVerticalMidlineDock {
                 padVerticalMidlineDockedStylePanel
+            } else if let template = portraitMultiGridRowDockTemplate {
+                padPortraitMultiGridRowDockedStylePanel(template: template)
             } else {
                 stylePanelCard
             }
@@ -2224,6 +2297,49 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: bottomFrameAlignment)
+        }
+    }
+
+    @ViewBuilder
+    private func padPortraitMultiGridRowDockedStylePanel(template: MultiGridTemplate) -> some View {
+        let placement = multiGridVerticalDock
+            ?? DrawingStylePanelLayout.resolvedPortraitMultiGridDock(
+                template: template,
+                sourcePanel: engine.activePanel
+            )
+            ?? MultiGridVerticalDockPlacement(targetRow: 0, edge: .bottomOfRow)
+        let isLeading = padPortraitStylePanelSide == .leading
+        let sideAlignment: HorizontalAlignment = isLeading ? .leading : .trailing
+        let bottomEdgeAlignment: Alignment = isLeading ? .bottomLeading : .bottomTrailing
+        let topEdgeAlignment: Alignment = isLeading ? .topLeading : .topTrailing
+        GeometryReader { geo in
+            if let anchor = DrawingStylePanelLayout.portraitMultiGridDockOffset(
+                template: template,
+                placement: placement,
+                containerHeight: geo.size.height
+            ) {
+                VStack(alignment: sideAlignment, spacing: 0) {
+                    if anchor.edge == .bottomOfRow {
+                        VStack(alignment: sideAlignment, spacing: 0) {
+                            Spacer(minLength: 0)
+                            stylePanelCard
+                        }
+                        .frame(height: anchor.anchorY, alignment: bottomEdgeAlignment)
+                        .frame(maxWidth: .infinity, alignment: bottomEdgeAlignment)
+                        Spacer(minLength: 0)
+                    } else {
+                        Color.clear
+                            .frame(height: anchor.anchorY)
+                            .allowsHitTesting(false)
+                        stylePanelCard
+                        Spacer(minLength: 0)
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: topEdgeAlignment)
+            } else {
+                stylePanelCard
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: topEdgeAlignment)
+            }
         }
     }
 

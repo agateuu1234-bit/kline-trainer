@@ -145,11 +145,17 @@ public struct ChartContainerView: UIViewRepresentable {
         private weak var registeredSwipeView: KLineView?
         private var offscreenPreviewView: KLineView?
         var topBarStyle: MainLegendTopBarStyle {
-            if let engine, engine.paneMode.isMultiGrid {
-                return .legendOnly
+            guard onTogglePane != nil else {
+                if let engine, engine.paneMode.isMultiGrid { return .legendOnly }
+                return .legacyTrailingPeriod
             }
-            guard onTogglePane != nil else { return .legacyTrailingPeriod }
-            if let engine, engine.paneMode != .dual {
+            if let engine {
+                if engine.paneMode == .dual {
+                    return .fusedLeadingPeriodTrailingToggle
+                }
+                if case .multiGrid(let template) = engine.paneMode, template.cellCount > 1 {
+                    return .fusedLeadingPeriodTrailingToggle
+                }
                 return .legendOnly
             }
             return .fusedLeadingPeriodTrailingToggle
@@ -339,6 +345,7 @@ public struct ChartContainerView: UIViewRepresentable {
             self.onRequestPeriodSwitch = drawingCallbacks.onRequestPeriodSwitch
             view.panel = panel                                    // Wave 3 13c-R1：draw 区间归属上/下
             view.showsFusedTopBar = (topBarStyle == .fusedLeadingPeriodTrailingToggle)
+            view.isCompactMultiGridLegend = engine.paneMode.isMultiGrid
             view.showsLegacyPeriodBadge = (topBarStyle == .legacyTrailingPeriod)
             view.paneDisplayMode = engine.paneMode
             view.isPanelActive = (engine.activePanel == panel)
@@ -597,7 +604,8 @@ public struct ChartContainerView: UIViewRepresentable {
                 ),
                 options: RenderBuildOptions(
                     topBarStyle: topBarStyle,
-                    maxVisibleSubCharts: maxVisibleSubs
+                    maxVisibleSubCharts: maxVisibleSubs,
+                    compactMainLegend: engine.paneMode.isMultiGrid
                 )
             )
             RenderSignposter.end(makeToken)
@@ -715,7 +723,8 @@ public struct ChartContainerView: UIViewRepresentable {
                 ),
                 options: RenderBuildOptions(
                     topBarStyle: topBarStyle,
-                    maxVisibleSubCharts: maxVisibleSubs
+                    maxVisibleSubCharts: maxVisibleSubs,
+                    compactMainLegend: engine.paneMode.isMultiGrid
                 )
             )
             RenderSignposter.end(makeToken)
@@ -832,6 +841,7 @@ public struct ChartContainerView: UIViewRepresentable {
             controller?.registerPostSwitchSnapshotProvider(for: panel, owner: self) { [weak self, weak view] in
                 guard let self, let view, let engine = self.engine else { return nil }
                 view.showsFusedTopBar = (self.topBarStyle == .fusedLeadingPeriodTrailingToggle)
+                view.isCompactMultiGridLegend = engine.paneMode.isMultiGrid
                 view.showsLegacyPeriodBadge = (self.topBarStyle == .legacyTrailingPeriod)
                 view.paneDisplayMode = engine.paneMode
                 view.isPanelActive = (engine.activePanel == self.panel)
@@ -860,6 +870,7 @@ public struct ChartContainerView: UIViewRepresentable {
                     ? view.overrideUserInterfaceStyle
                     : view.traitCollection.userInterfaceStyle
                 previewView.showsFusedTopBar = (self.topBarStyle == .fusedLeadingPeriodTrailingToggle)
+                previewView.isCompactMultiGridLegend = engine.paneMode.isMultiGrid
                 previewView.showsLegacyPeriodBadge = (self.topBarStyle == .legacyTrailingPeriod)
                 previewView.paneDisplayMode = engine.paneMode
                 previewView.isPanelActive = (engine.activePanel == self.panel)
@@ -877,7 +888,8 @@ public struct ChartContainerView: UIViewRepresentable {
                         maxVisibleSubCharts: maxSubCharts,
                         panelStateOverride: targetPanelState,
                         previewPanelPeriods: (previewUpper, previewLower),
-                        previewSlotPeriods: previewPeriodsMap
+                        previewSlotPeriods: previewPeriodsMap,
+                        compactMainLegend: engine.paneMode.isMultiGrid
                     )
                 )
                 guard let image = Self.rasterizeKLineView(

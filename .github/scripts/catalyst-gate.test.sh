@@ -707,15 +707,15 @@ expect 1 total-baseline-above-delta.log  "高于上限" \
 #   新增 `CrosshairTimeAlignmentTests`（+10）、`CrosshairSyncRenderTests`（+12：含 +2 UIKit +5 host 旋转与过拖测试）、`CrosshairSyncIntegrationTests`（+9：含 +7 UIKit 含竖横屏切换与后置挂载重放），实得 2988 / uikit 260。pass-main-current.log 与 all-passed.tests.json 已用本轮真 Mac Catalyst 构建同步重裁。
 #   【WP-A5 · iPad 多宫格 1×1~3×3 布局内核、活跃红框与动态副图上限（D2b-1）+ 真机 Bugfix】total 2988→3026（+38），uikit 260→268（+8）：
 #   新增 `MultiGridLayoutConfigTests`/`MultiGridCapacityTests`/`MultiGridSettingsPersistenceTests`/`TrainingEngineMultiGridTests`/`TrainingLayoutMetricsTests` host 测试（+30，Persistence 由 host swift test 执行）与 `MultiGridRenderAndSyncUIKitTests`（+8 UIKit），实得 3026 / uikit 268。pass-main-current.log 与 all-passed.tests.json 已用本轮真 Mac Catalyst 构建同步重裁。
-#   【WP-A6 · iPad 多宫格交互、自定义副图容量、智能放大镜、切周期手感动效与 9 屏性能/护盾收口（D2b-2）】total 3026→3060（+34），uikit 268→279（+11）：
-#   新增 `MultiGridZoomStateTests`/`PadSubChartCapacityTests`/`DrawingLoupeMultiGridTests`/`PeriodSwipeMultiGridLayoutTests`（以及 `PadSubChartCapacityPersistenceTests`，由 host swift test 执行）与 UIKit（`PeriodSwipeMultiGridUIKitTests` +4、`MultiGridPerfAndShieldUIKitTests` +7），实得 3060 / uikit 279。pass-main-current.log 与 all-passed.tests.json 已用本轮真 Mac Catalyst 构建同步重裁。
+#   【WP-A6 · iPad 多宫格交互、自定义副图容量、智能放大镜、切周期手感动效与 9 屏性能/护盾收口（D2b-2）】total 3026→3068（+42），uikit 268→280（+12）：
+#   新增 `MultiGridZoomStateTests`/`PadSubChartCapacityTests`/`DrawingLoupeMultiGridTests`/`PeriodSwipeMultiGridLayoutTests`/`DrawingStylePanelMultiGridDockTests`/`IndicatorLegendFusedTopBarTests`（以及 `PadSubChartCapacityPersistenceTests`，由 host swift test 执行）与 UIKit（`PeriodSwipeMultiGridUIKitTests` +4、`MultiGridPerfAndShieldUIKitTests` +7、`MultiGridRenderAndSyncUIKitTests` +1），实得 3068 / uikit 280。pass-main-current.log 与 all-passed.tests.json 已用本轮真 Mac Catalyst 构建同步重裁。
 out=$(env -u UIKIT_EXPECTED_TESTS_SCRIPT -u CATALYST_TOTAL_BASELINE_FILE bash "$GATE" "$FIX/pass-main-current.log" 2>&1)
 got=$?
-if [ "$got" -eq 0 ] && grep -qF "GATE PASS" <<<"$out" && grep -qF "Test run with 3060 tests" <<<"$out"; then
-    echo "  ok   — 活基线覆盖：代表当前分支的真日志经活基线（uikit 279 / total 3060）→ GATE PASS 且回显 3060 (exit=$got)"
+if [ "$got" -eq 0 ] && grep -qF "GATE PASS" <<<"$out" && grep -qF "Test run with 3068 tests" <<<"$out"; then
+    echo "  ok   — 活基线覆盖：代表当前分支的真日志经活基线（uikit 280 / total 3068）→ GATE PASS 且回显 3068 (exit=$got)"
     PASSED=$((PASSED + 1))
 else
-    echo "  FAIL — 活基线覆盖本该 GATE PASS 且回显 3060，实得 exit=$got, out=$out"
+    echo "  FAIL — 活基线覆盖本该 GATE PASS 且回显 3068，实得 exit=$got, out=$out"
     FAILED=$((FAILED + 1))
 fi
 
