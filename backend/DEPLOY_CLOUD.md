@@ -454,11 +454,11 @@ P0-2 仅在本地 Docker MinIO（`local-s3` profile）与 Local/NAS 模式完成
    docker compose -f backend/docker-compose.prod.yml exec -T db psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 < backend/sql/schema.sql
    ```
    确认 `network inspect` 严格输出 `true isolated`。
-3. **独立会话执行 HEAD `P6b` 结构门禁（确认 `332/332 PASS`）**：
+3. **独立会话执行 HEAD `P6b` 结构门禁（确认共计 `332` 项：`332/332` 全部吻合）**：
    ```bash
    docker compose -f backend/docker-compose.prod.yml exec -T -e PGOPTIONS="-c search_path=public" db psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 < docs/runbooks/2026-08-24-qmt-nas-p6b-schema-shape-check.sql
    ```
-   确认输出含 `165 列 + 119 约束（含主键/外键）+ 48 索引` 与 `332/332 PASS`。
+   确认退出码为 `0` 且输出实际哨兵文字：`NOTICE:  P6b GATE PASS: 165 列 + 119 约束（含主键/外键）+ 48 索引，逐条吻合且无多余项`（总计 `332/332` 全部吻合）。
 4. **Object-First 上传与导入前清单核验**：上传待发布 `.zip` 至私有桶 `<S3_KEY_PREFIX><file_path>`，并针对**待导入清单中的每个对象键**核验对象存在性、`ContentLength` 与校验和（严禁在空表状态执行第 3.2 节脚本替代导入前核验）。
 5. **Catalog-Second 导入目录并执行 §3.2 落库后全量对账**：向 `public.training_sets` 导入目录行后，先从内置 `db` 容器以原子暂存文件 + `REPEATABLE READ READ ONLY` 快照事务导出目录清单到 `CATALOG_FILE`：
    ```bash
@@ -541,11 +541,11 @@ P0-2 仅在本地 Docker MinIO（`local-s3` profile）与 Local/NAS 模式完成
      5. `pg_stat_activity` 中除当前查询会话外，`datname = current_database()` 的其余连接数 `= 0`。
 4. **Step 3 — 备份前源库阶段定性、`-Fc` 备份核验与 NAS-to-Cloud 原生 `template0` 纯净检核 / 正规建表 + `--data-only` 换名切换**：
    - > ⚠️ **PostgreSQL 15 `pg_dump` 约束重反编译特性说明**：PostgreSQL 15 `pg_dump` 导出并重建 DDL 时，会将 15 条 `IN (...)` / `BETWEEN` CHECK 约束反编译为 `ARRAY[('...'::character varying)::text, ...]` 与展平括号，从而导致全量建表还原库在逐字比对 `pg_get_constraintdef()` 的 `P6b` 硬门上触发 `FAIL-definition-drift`。因此路径 B 全量采用 **`pg_dump -Fc --no-owner --no-privileges`** 归档：**备份验证库 `restore_check`** 先在源库通过 `STARTING_STAGE` `P6b`，再将 `backup.dump` 还原至 `restore_check`，并与源库 `pg_dump -Fc --schema-only` 往返一次还原出的 `_schema_rt_ref`（`TEMPLATE template0`）比对规范化 **`pg_dump --schema-only --no-owner --no-privileges` 逐字节对等**（零正则启发式，用完即 `DROP DATABASE`）；**生产目标暂存库 `${POSTGRES_DB}_staging`** 则先由受控 Git 基线 SQL 正规建表并过 `P6b`，再以 **`pg_restore --data-only --single-transaction --disable-triggers --no-owner --no-privileges --exit-on-error`** 导入数据与序列值，确保切换后的主库 `pg_constraint` 文本与 HEAD `332/332 PASS` 完全吻合。
-   - **情况 B-1（存量云端升级）**：先以只读阶段探针（见 NAS 手册 `RP` 章节）定性源库所处阶段（`PRE_0007` / `AT_0007` / `AT_0008` / `AT_0009` / `AT_0010` / `AT_0011`；若 `PARTIAL_OR_DRIFT` 立即中止）并运行**源阶段对应 `git show <sha>:docs/runbooks/2026-08-24-qmt-nas-p6b-schema-shape-check.sql`**；通过后再执行 `pg_dump -Fc --no-owner --no-privileges -f backup.dump` 并按 NAS 手册「阶段感知全量备份核验（源库 `P6b` + `pg_restore` 还原 + `pg_dump --schema-only` 逐字节对等 + 内容 md5 + 序列定义/`last_value`/`is_called` + `OWNED BY`）」验收备份可恢复。
+   - **情况 B-1（存量云端升级）**：先以只读阶段探针（见 NAS 手册 `RP` 章节）定性源库所处阶段（`PRE_0007` / `AT_0007` / `AT_0008` / `AT_0009` / `AT_0010` / `AT_0011`；若 `PARTIAL_OR_DRIFT` 立即中止）并运行**源阶段对应 `git show <sha>:docs/runbooks/2026-08-24-qmt-nas-p6b-schema-shape-check.sql`**；通过后先在 `umask 077` 下创建 `chmod 700` 备份目录，再执行 `pg_dump -Fc --no-owner --no-privileges -f backup.dump && chmod 600 backup.dump` 并按 NAS 手册「阶段感知全量备份核验（源库 `P6b` + `pg_restore` 还原 + `_schema_rt_ref` `pg_dump --schema-only` 逐字节对等 + 内容 md5 + 序列定义/`last_value`/`is_called` + `OWNED BY`）」验收备份可恢复。
    - **情况 B-2（旧 NAS 停服切云端）**：
-     1. 停止 NAS 全部写入方（Compose `api`、任何单独部署的 NAS scheduler 容器/宿主机进程、Tailscale 对外端点、以及宿主机 B2 CLI 写进程），在 NAS 上先定性 `STARTING_STAGE` 并通过对应阶段 `P6b`，再导 `pg_dump -Fc --no-owner --no-privileges -f nas-backup.dump` 并完成阶段感知备份核验（含 `pg_dump --schema-only` 对等）；**对于含 `0009+` 数据的源库，必须在启动目标端 `api` / `scheduler` 之前核对 `public.user_identities.revocation_credentials` 与 `public.apple_revocation_outbox` 引用的全部 `<kid>`，确保目标端 `APPLE_TOKEN_ENCRYPTION_KEYS` 完整包含每一枚被引用 `<kid>` 的原始密钥材料**；
-     2. 在云端 `db` 上校验目标库 `POSTGRES_DB` 为**绝对纯净 `template0` 态且零大对象**并比对保存库级配置/ACL（先查 `SELECT count(*) FROM pg_largeobject_metadata;` 必须为 `0`；建临时对照库 `CREATE DATABASE _pristine_template0 TEMPLATE template0;` 并比对双方去掉注释/空行后的 `pg_dump --schema-only --no-owner --no-privileges` 必须逐字节相等；记录 `pg_db_role_setting` 与 `pg_database.datacl`，如有自定义 ACL/库级 GUC 需一并迁移）；
-     3. 新建隔离暂存库 `CREATE DATABASE "${POSTGRES_DB}_staging" OWNER "$POSTGRES_USER" TEMPLATE template0;`，先以 `<starting_sha>` 受控 Git 迁移基线 SQL（`git show <starting_sha>:backend/sql/schema.sql`）正规初始化 `${POSTGRES_DB}_staging` 并通过 `STARTING_STAGE` 对应 `P6b`，再在单一事务内仅导入数据与序列状态（`pg_restore --data-only --single-transaction --disable-triggers --no-owner --no-privileges --exit-on-error -d "${POSTGRES_DB}_staging" nas-backup.dump`），确认任何恢复错误自动整事务回滚；导入后在 `${POSTGRES_DB}_staging` 上再次通过 `STARTING_STAGE` 对应 `P6b`、表内容 md5 与序列定义/`last_value`/`is_called`/`OWNED BY` 校验（并恢复记录的库级 ACL/GUC）；
+     1. 停止 NAS 全部写入方（Compose `api`、任何单独部署的 NAS scheduler 容器/宿主机进程、Tailscale 对外端点、以及宿主机 B2 CLI 写进程），在 NAS 上先定性 `STARTING_STAGE` 并通过对应阶段 `P6b`，在 `umask 077` 创建的 `chmod 700` 目录下导 `pg_dump -Fc --no-owner --no-privileges -f nas-backup.dump && chmod 600 nas-backup.dump` 并完成阶段感知备份核验（含 `_schema_rt_ref` `pg_dump --schema-only` 对等）；**对于含 `0009+` 数据的源库，必须在启动目标端 `api` / `scheduler` 之前核对 `public.user_identities.revocation_credentials` 与 `public.apple_revocation_outbox` 引用的全部 `<kid>`，确保目标端 `APPLE_TOKEN_ENCRYPTION_KEYS` 完整包含每一枚被引用 `<kid>` 的原始密钥材料**；
+     2. 在云端 `db` 上校验目标库 `POSTGRES_DB` 为**绝对纯净 `template0` 态且零大对象**并显式定义需保留/映射的库级元数据（先查 `SELECT count(*) FROM pg_largeobject_metadata;` 必须为 `0`；建临时对照库 `CREATE DATABASE _pristine_template0 TEMPLATE template0;` 并比对双方去掉注释/空行后的 `pg_dump --schema-only --no-owner --no-privileges` 必须逐字节相等；从 NAS 源库记录非默认库级配置 `pg_db_role_setting` 并按 NAS 源角色 → 云端 `"$POSTGRES_USER"` 显式映射，同时从云端目标 `POSTGRES_DB` 记录目标端所需的 `pg_db_role_setting` 与 `pg_database.datacl`）；
+     3. 新建隔离暂存库 `CREATE DATABASE "${POSTGRES_DB}_staging" OWNER "$POSTGRES_USER" TEMPLATE template0;`，先以 `<starting_sha>` 受控 Git 迁移基线 SQL（`git show <starting_sha>:backend/sql/schema.sql`）正规初始化 `${POSTGRES_DB}_staging` 并通过 `STARTING_STAGE` 对应 `P6b`，再在单一事务内仅导入数据与序列状态（`pg_restore --data-only --single-transaction --disable-triggers --no-owner --no-privileges --exit-on-error -d "${POSTGRES_DB}_staging" nas-backup.dump`），确认任何恢复错误自动整事务回滚；按第 2 步映射规则把目标 ACL/GUC 应用至 `${POSTGRES_DB}_staging`，随后在 `${POSTGRES_DB}_staging` 上**同时核验通过**：(1) `STARTING_STAGE` 对应 `P6b`、(2) 表内容 md5 与序列定义/`last_value`/`is_called`/`OWNED BY`、(3) `pg_db_role_setting` 与 `pg_database.datacl` 元数据逐项对等；
      4. 从维护库 `postgres` 执行**单事务隔离库换名切换**：
         ```sql
         BEGIN;
@@ -553,8 +553,8 @@ P0-2 仅在本地 Docker MinIO（`local-s3` profile）与 Local/NAS 模式完成
         ALTER DATABASE kline_trainer_staging RENAME TO kline_trainer;
         COMMIT;
         ```
-        > **提交后、清理前中断恢复规则**：若事务提交后在清理旧库前进程中断（此时 `${POSTGRES_DB}` 为新库、`${POSTGRES_DB}_old_<opid>` 与 `_pristine_template0` 仍存在），重启后**先在 `${POSTGRES_DB}` 上通过 `STARTING_STAGE` 对应 `P6b`**，再清理 `${POSTGRES_DB}_old_<opid>` 与 `_pristine_template0`。
-     5. 在主库上通过 `STARTING_STAGE` `P6b` 后，执行 `DROP DATABASE "${POSTGRES_DB}_old_<opid>"; DROP DATABASE _pristine_template0;`；随后上传全部 NAS `.zip` 训练包至私有 S3 桶 `<S3_KEY_PREFIX><file_path>`。
+        > **提交后、清理前中断恢复规则（幂等可重入）**：若事务提交后在清理辅助库前进程中断（即使 `_pristine_template0` 或 `${POSTGRES_DB}_old_<opid>` 已被部分删掉），重启后先核验 `${POSTGRES_DB}` 上 `STARTING_STAGE` 对应 `P6b` 与 `pg_db_role_setting` / `pg_database.datacl` 元数据对等全部通过，再执行下步 `IF EXISTS` 幂等清理。
+     5. **必须**在切换后的主库 `${POSTGRES_DB}` 上再次核验 `STARTING_STAGE` `P6b` 及 `pg_db_role_setting` / `pg_database.datacl` 对等全部 PASS 后，方可执行幂等清理 **`DROP DATABASE IF EXISTS "${POSTGRES_DB}_old_<opid>"; DROP DATABASE IF EXISTS _pristine_template0;`**；随后上传全部 NAS `.zip` 训练包至私有 S3 桶 `<S3_KEY_PREFIX><file_path>`。
 5. **Step 4 — 按基线顺序补齐未施迁移（Pending-Only）与 `332/332` HEAD `P6b` 门禁**：
    - **仅当 Step 3 判定起始基线为 `PRE_0007`（即 `0006`）时**，才执行 `0007` 迁移与单租户/0 行核验：
      ```bash
@@ -619,7 +619,7 @@ P0-2 仅在本地 Docker MinIO（`local-s3` profile）与 Local/NAS 模式完成
    test $? -eq 0
    test -z "$(docker compose -f backend/docker-compose.prod.yml ps -q --status running caddy api scheduler)"
    ```
-   确认当前 `db` 阶段与对应 `P6b` 通过后，执行全库 `pg_dump --no-owner --no-privileges` 并完成阶段感知恢复验证，记录当前 `AUTH_JWT_SECRET` 的 SHA-256 指纹（用于 `0008 → 0007` 轮换证明）。
+   确认当前 `db` 阶段与对应 `P6b` 通过后，先在 `umask 077` 下创建 `chmod 700` 备份目录，执行全库 `pg_dump -Fc --no-owner --no-privileges -f rollback-pre.dump && chmod 600 rollback-pre.dump` 并完成阶段感知恢复验证（校验文件权限 `600` 后再写入记录），记录当前 `AUTH_JWT_SECRET` 的 SHA-256 指纹（用于 `0008 → 0007` 轮换证明）。
 
 ### 8.2 执行 `0009 → 0008` 前的 Outbox 排空与活跃凭据处置（双分支强制）
 
@@ -676,7 +676,11 @@ P0-2 仅在本地 Docker MinIO（`local-s3` profile）与 Local/NAS 模式完成
 
 ### 8.4 目标基线版本与放行前按阶段验真矩阵
 
-每次回滚到达目标阶段 `<TARGET_STAGE>` 后，**必须**在独立会话通过对应 commit 的 `P6b`（`git show <target_sha>:docs/runbooks/2026-08-24-qmt-nas-p6b-schema-shape-check.sql`），使用 `docker compose -f backend/docker-compose.prod.yml -f rollback-pin.override.yml up -d --no-build --wait api` 启动并验证运行容器 `.Image == "$TARGET_IMAGE_ID"` 与 OCI `revision == "<target_sha>"`（`caddy` 保持停止直至以下全部冒烟通过）：
+每次回滚到达目标阶段 `<TARGET_STAGE>` 后，**必须**在独立会话通过对应 commit 的 `P6b`（`git show <target_sha>:docs/runbooks/2026-08-24-qmt-nas-p6b-schema-shape-check.sql`）。**回滚启动全部三阶段自始至终必须持续携带 `-f rollback-pin.override.yml --no-build`**，防止 Compose 在启动后续依赖服务时将 `api` 静默重置回 HEAD 构建：
+1. **Stage 1（`api`）**：`docker compose -f backend/docker-compose.prod.yml -f rollback-pin.override.yml up -d --no-build --wait api`；
+2. **Stage 2（`scheduler`，如目标阶段启用，且 `caddy` 保持停止）**：`docker compose -f backend/docker-compose.prod.yml -f rollback-pin.override.yml up -d --no-build scheduler` 并过 §7.0 Stage 2 咨询锁与出网门禁；
+3. **Stage 3（`caddy`）**：`docker compose -f backend/docker-compose.prod.yml -f rollback-pin.override.yml up -d --no-deps --no-build caddy`；
+4. **开启入口后二次核验**：对**同时运行中的 `api` 与 `scheduler`** 复查 `.Image == "$TARGET_IMAGE_ID"` 与 OCI `revision == "<target_sha>"`（`caddy` 开启前及开启后均须成立）：
 
 | 目标阶段 | Commit SHA | 目标 `P6b` 硬门 | 对应运行前门禁与路由冒烟（`caddy` 关闭下直检容器） |
 |---|---|---|---|
@@ -706,5 +710,5 @@ P0-2 仅在本地 Docker MinIO（`local-s3` profile）与 Local/NAS 模式完成
 ### 9.2 QMT Pilot Gate-1 `--reset` 强制要求
 
 - 当前契约锚点为 **`CONTRACT_VERSION = "1.24"`**（[`backend/qmt_pilot_db.py`](./qmt_pilot_db.py)）与 OpenAPI `1.9`（[`backend/openapi.yaml`](./openapi.yaml)）。
-- 凡部署升级涉及 `CONTRACT_VERSION` 变更或库表迁移补齐，重跑本地 QMT Pilot 门禁（`python backend/qmt_pilot_db.py gate-1 --reset`）时**必须携带 `--reset`**，确保 SQLite / PG 状态表按当前 `1.24` 契约重建，不得在旧版本号残留库上复用 Gate-1 历史结果。
+- 凡部署升级涉及 `CONTRACT_VERSION` 变更或库表迁移补齐，重跑本地 QMT Pilot 门禁前**必须先通过 `qmt_pilot_db.py` 重置隔离 Pilot PG 库与源表，再做契约校验与运行 Pilot**（`python backend/qmt_pilot_db.py reset --pilot-admin-dsn "$PILOT_ADMIN_DSN" && python backend/qmt_pilot_db.py check --pilot-dsn "$PILOT_DSN"`，随后执行 `python backend/qmt_pilot.py --target ...`；注意：`qmt_pilot_db.py` 仅接受 `check` 与 `reset` 子命令，一次性隔离库亦不得残留旧契约状态）。
 

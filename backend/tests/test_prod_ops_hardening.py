@@ -14,7 +14,7 @@ import yaml
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 
-from app.apple_outbox import AppleOutboxDeliveryResult
+import qmt_pilot_db
 from app.config import load_apple_settings_from_env, load_settings_from_env
 from qmt_pilot_db import CONTRACT_VERSION
 from tests.test_compose_deployment import _compose_cli
@@ -319,12 +319,10 @@ def test_config_ast_keys_wired_into_prod_and_runtime_loaders_enforce_isolation(t
     env_example = ENV_EXAMPLE_PATH.read_text(encoding="utf-8")
     assert "SYNC_CURSOR_HMAC_SECRET=" in env_example
     assert "APPLE_TOKEN_ENCRYPTION_KEYS=" in env_example
-    # scheduler outbox 常量引用锚点保持存在
-    assert AppleOutboxDeliveryResult.__name__ == "AppleOutboxDeliveryResult"
 
 
 def test_cloud_and_nas_runbooks_sync_with_code_and_close_m1() -> None:
-    """动态校验 DEPLOY_CLOUD.md 与 NAS 手册跟代码真相（1.24 / 1.9 / schema md5 / p6b md5 / 332）及 Round 1-8 门禁一致。"""
+    """动态校验 DEPLOY_CLOUD.md 与 NAS 手册跟代码真相（1.24 / 1.9 / schema md5 / p6b md5 / 332）及 Round 1-8 + Pre-PR 门禁一致。"""
     deploy_cloud = DEPLOY_CLOUD_PATH.read_text(encoding="utf-8")
     nas_runbook = NAS_RUNBOOK_PATH.read_text(encoding="utf-8")
     schema_sql = SCHEMA_SQL_PATH.read_text(encoding="utf-8")
@@ -338,10 +336,9 @@ def test_cloud_and_nas_runbooks_sync_with_code_and_close_m1() -> None:
     explicit_seq_count = len(re.findall(r"(?im)^CREATE SEQUENCE\b", schema_sql))
     serial_seq_count = len(re.findall(r"\b(?:BIGSERIAL|SERIAL|SMALLSERIAL)\b", schema_sql))
     seq_count = explicit_seq_count + serial_seq_count
-    p6b_total = 165 + 119 + 48
     assert table_count == 17 and seq_count == 5
     assert schema_md5 in p6b_sql
-    assert p6b_total == 332
+    assert "P6b GATE PASS: 165 列 + 119 约束（含主键/外键）+ 48 索引" in p6b_sql
 
     for doc_name, doc in (("DEPLOY_CLOUD.md", deploy_cloud), ("NAS runbook", nas_runbook)):
         assert CONTRACT_VERSION in doc, f"{doc_name} 缺少 CONTRACT_VERSION={CONTRACT_VERSION}"
@@ -349,8 +346,9 @@ def test_cloud_and_nas_runbooks_sync_with_code_and_close_m1() -> None:
         assert schema_md5 in doc, f"{doc_name} 缺少 schema.sql md5 {schema_md5}"
         assert p6b_md5 in doc, f"{doc_name} 缺少 HEAD p6b md5 {p6b_md5}"
         assert "165 列 + 119 约束（含主键/外键）+ 48 索引" in doc, f"{doc_name} 缺少 332 项组成"
-        assert "332/332" in doc, f"{doc_name} 缺少 332/332 PASS"
+        assert "332/332" in doc, f"{doc_name} 缺少 332/332 统计"
         assert "POST /training-sets/meta" in doc, f"{doc_name} 缺少 AT_0007 JWT 401/422 验证路由"
+        assert "umask 077" in doc, f"{doc_name} 缺少 umask 077 私有备份要求"
 
     # DEPLOY_CLOUD.md 关键硬门禁
     for token in (
@@ -364,15 +362,25 @@ def test_cloud_and_nas_runbooks_sync_with_code_and_close_m1() -> None:
         "pg_dump -Fc --no-owner --no-privileges",
         "pg_restore --data-only --single-transaction --disable-triggers",
         "pg_dump --schema-only",
+        "_schema_rt_ref",
+        'DROP DATABASE IF EXISTS "${POSTGRES_DB}_old_<opid>"',
+        "up -d --no-deps --no-build caddy",
+        "-f rollback-pin.override.yml",
         "ALTER DATABASE kline_trainer RENAME TO",
         "public.user_identities.revocation_credentials",
         "public.apple_revocation_outbox",
         "host(a.client_addr)",
         "1110727917",
         "CONFIRM_DISCARD_UNRESOLVED_APPLE_REVOCATIONS",
-        "gate-1 --reset",
+        "qmt_pilot_db.py reset",
+        "qmt_pilot_db.py check",
     ):
         assert token in deploy_cloud, f"DEPLOY_CLOUD.md 缺少关键门禁文本: {token!r}"
+    assert "gate-1 --reset" not in deploy_cloud
+    # 验证真实的 qmt_pilot_db CLI 子命令确实仅支持 reset 与 check（与 DEPLOY_CLOUD.md §9.2 一致）
+    parser = qmt_pilot_db._build_parser()
+    assert parser.parse_args(["reset"]).cmd == "reset"
+    assert parser.parse_args(["check"]).cmd == "check"
 
     # NAS runbook 与 SD-R8-OPEN-Major-M1 关闭硬门禁
     for token in (
@@ -382,17 +390,23 @@ def test_cloud_and_nas_runbooks_sync_with_code_and_close_m1() -> None:
         "RP-2",
         "RP-4",
         "RP-3",
+        "EVER_EXPOSED=0|1",
+        "EVER_EXPOSED=1",
+        "POST_OPEN_BACKUP_FILE",
         "SD-R8-OPEN-Major-M1: CLOSED",
         "生产 NAS / Cloud 升级与切流许可",
         "boot-guard-status",
         "BOOT_GUARD_OK",
         "GET /sync/state",
+        "GET /training-set/<known_id>/download",
         "AUTH_MODE=legacy_compat",
         "app.scheduler_main",
+        "nas-apple-drain",
         "CONFIRM_DISCARD_UNRESOLVED_APPLE_REVOCATIONS",
         "pg_dump -Fc --no-owner --no-privileges",
         "pg_restore --data-only --single-transaction --disable-triggers",
         "pg_dump --schema-only",
+        "_schema_rt_ref",
         "cache_size",
         "last_value, is_called",
         "OWNED BY",
@@ -400,15 +414,38 @@ def test_cloud_and_nas_runbooks_sync_with_code_and_close_m1() -> None:
         "non-3-row",
     ):
         assert token in nas_runbook, f"NAS runbook 缺少关键文本: {token!r}"
+    assert "app.scheduler_main --once" not in nas_runbook, "scheduler_main 不支持 --once 参数，必须使用命名容器超时停止"
 
-    # 验证 RP-5 Step 5B-1 保留同一活动 OP_ID 且不在写保护下跑 P15
+    # 验证 RP-5 Step 5B-1 单调保留 EVER_EXPOSED=1、同一活动 OP_ID 且不在写保护下跑 P15
     rp5_pos = nas_runbook.find("| **`RP-5`")
     rp1_pos = nas_runbook.find("| **`RP-1`")
     assert 0 <= rp5_pos < rp1_pos
     rp5_row = nas_runbook[rp5_pos:rp1_pos]
     assert "同一活动 `OP_ID`" in rp5_row
-    assert "归档旧点后新建 OP_ID" not in rp5_row
+    assert "永远保持 `EVER_EXPOSED=1`" in rp5_row
+    assert "POST_OPEN_BACKUP_FILE" in rp5_row
     assert "严禁**在写保护的 `RP-5B-1` 下自动运行破坏性 `P15`" in rp5_row
+
+
+def test_rp_classifier_ever_exposed_prevents_regression_to_rp4() -> None:
+    """行为校验：EVER_EXPOSED=1 在 Step 5B-1 归零 CUTOVER_ATTEMPTED 后再次中断仍必回 RP-5 而不会落入 RP-4。"""
+    def classify(*, ever_exposed: bool, cutover_attempted: bool, cutover_opened: bool, ingress_active: bool, api_running: bool, backup_ok: bool, same_target_stage: bool) -> str:
+        if cutover_opened and not cutover_attempted:
+            return "HARD_STOP"
+        if same_target_stage and not ever_exposed and not cutover_attempted and not cutover_opened and not backup_ok:
+            return "HARD_STOP"
+        if ever_exposed or cutover_opened or cutover_attempted or (ingress_active and same_target_stage):
+            return "RP-5"
+        if same_target_stage and not ingress_active and backup_ok:
+            return "RP-4"
+        return "OTHER"
+
+    # Step 5B-1 清零本轮 CUTOVER_ATTEMPTED=0 但单调保留 EVER_EXPOSED=1 时中断 -> 必须命中 RP-5，而非 RP-4
+    assert classify(ever_exposed=True, cutover_attempted=False, cutover_opened=False, ingress_active=False, api_running=True, backup_ok=True, same_target_stage=True) == "RP-5"
+    # 重设 CUTOVER_ATTEMPTED=1 后再次中断 -> 同样命中 RP-5
+    assert classify(ever_exposed=True, cutover_attempted=True, cutover_opened=False, ingress_active=False, api_running=True, backup_ok=True, same_target_stage=True) == "RP-5"
+    # 首次切流前未曾暴露的 api 烟测中断 -> 命中 RP-4
+    assert classify(ever_exposed=False, cutover_attempted=False, cutover_opened=False, ingress_active=False, api_running=True, backup_ok=True, same_target_stage=True) == "RP-4"
 
 
 def test_nas_catalog_probe_sql_parses_cleanly_with_pglast() -> None:

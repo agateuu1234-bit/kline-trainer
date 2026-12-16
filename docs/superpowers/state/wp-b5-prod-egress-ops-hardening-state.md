@@ -118,4 +118,17 @@
     4. Path B Apple key preservation on populated `0009+` sources (`apple_auth.py:205-216`, `apple_outbox.py:59-74`): require preserving original `APPLE_TOKEN_ENCRYPTION_KEYS` material for every `<kid>` referenced in `user_identities.revocation_credentials` & `apple_revocation_outbox` before starting destination worker, and rehearse with populated `0009+` source.
 
 ### 4.2 Pre-PR Review
+- **Reviewer (`2026-12-16`)**: `codex_sol_high` (`omp` CLI `openai-codex/gpt-6.2-sol`, `--thinking high`, `--no-tools --tools read,grep,glob`, `BypassSandbox: true`; `agy_opus_55_high` unavailable with `Claude and GPT models Weekly Limit Remaining 0%` until `2026-12-16T13:22:40Z`).
+- **Budget**: `3 soft / 6 hard` fresh Pre-PR budget.
+- **Round 1 (`01fa9fd6`)**:
+  - Invocation audit: exit `0`, duration `3m4s`, `stderr` empty, `model=openai-codex/gpt-6.2-sol`, `thinking=present`, `74` read-only tool calls (`glob`, `grep`, `read`), no automatic substitution or terminal error; raw JSONL/stderr deleted after recording.
+  - Verdict: `CHANGES_REQUIRED` — 6 Major + 2 Minor findings:
+    1. `[Major]` NAS `RP-5B-1` reset cutover flags & overwrote backup fields without monotonic exposure sentinel -> fixed via monotonic `EVER_EXPOSED=0|1` & separate `POST_OPEN_BACKUP_*` fields.
+    2. `[Major]` `DEPLOY_CLOUD.md §8.4` Stage 2/3 omitted `-f rollback-pin.override.yml` (`caddy` depends_on `api` could reconcile HEAD build) -> fixed via consistent `-f rollback-pin.override.yml --no-build` on Stage 1/2 + `up -d --no-deps --no-build caddy` + post-caddy image ID check on both `api` & `scheduler`.
+    3. `[Major]` `DEPLOY_CLOUD.md` Path B Step 3 needed explicit NAS->Cloud `pg_db_role_setting` role mapping, metadata parity on staging + swapped DB before drop, and `DROP DATABASE IF EXISTS` resumable cleanup -> fixed.
+    4. `[Major]` NAS `0009` drain cited nonexistent `app.scheduler_main --once` and lacked explicit active-credential disposition -> fixed to named bounded container `nas-apple-drain` (`timeout` + `docker stop`) + verified revocation / written abandonment gate.
+    5. `[Major]` NAS `non-3-row` smoke failed to specify zero-lease-mutation `POST /training-sets/meta` `{}` (`422`) + anonymous `GET /training-set/<known_id>/download` (`200`) -> fixed.
+    6. `[Major]` Full DB dumps needed `umask 077` `0700` dir & `chmod 600` check -> fixed across Cloud & NAS manuals.
+    7. `[Minor]` Clarified exact `P6b GATE PASS` sentinel (`165+119+48`) & replaced fictitious `qmt_pilot_db.py gate-1 --reset` with real `qmt_pilot_db.py reset` + `check`.
+    8. `[Minor]` Removed tautological/duplicate assertions in `test_prod_ops_hardening.py` & `test_compose_deployment.py` and added `EVER_EXPOSED=1` state-machine + `qmt_pilot_db` CLI checks.
 - Pending.

@@ -478,7 +478,6 @@ def test_prod_compose_internal_subnet_matches_api_trusted_proxies():
     assert set(services["caddy"].get("networks") or []) == {"public", "internal"}, (
         f"caddy 只能挂载 public 与 internal 网络，实际: {services['caddy'].get('networks')!r}"
     )
-    assert set(services["caddy"].get("networks") or []) == {"public", "internal"}
 
     trusted = str(services["api"]["environment"].get("RATE_LIMIT_TRUSTED_PROXIES", ""))
     assert trusted == subnet, (

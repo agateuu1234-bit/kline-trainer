@@ -1,5 +1,7 @@
 # WP-B5 Implementation Plan (Draft v8): Production Egress Isolation, Cloud/NAS Ops Runbooks & Guard Hardening
 
+> **Historical Planning Note:** Initial implementation plan written prior to final PG 15.12 behavioral discoveries and L3 Pre-PR Review Round 1 hardening. Superseded historical details (e.g., lines 100/115/128 on initial cutover/reopen wording and `gate-1 --reset`) are governed by the hardened runbooks ([`backend/DEPLOY_CLOUD.md`](file:///Users/maziming/orca/workspaces/Prj_Kline%20trainer/轨道2/backend/DEPLOY_CLOUD.md) and [`docs/runbooks/2026-08-24-qmt-nas-deployment.md`](file:///Users/maziming/orca/workspaces/Prj_Kline%20trainer/轨道2/docs/runbooks/2026-08-24-qmt-nas-deployment.md)).
+
 > **For Antigravity:** Follow `workflow-routing` (`W2 — Standard`), `review-routing` (`L3 — Flagship`, independent Plan + Pre-PR reviews), and `engineering-quality`.
 
 **Goal:** Deliver `WP-B5` on branch `feat/wp-b5-prod-egress-ops-hardening` off `origin/main` (`a8e5f119`), hardening production container egress/host isolation and `0008..0011` config wiring, updating Cloud and NAS deployment/rollback runbooks to `0011` / `CONTRACT_VERSION = "1.24"` / OpenAPI `1.9` (`17` persistent app tables + `5` sequences total, incl. `3` sequences added in `0009..0011`), formally closing `SD-R8-OPEN-Major-M1` with 5 mutually disjoint objective Phase-Split Recovery Checkpoints (`RP-1`..`RP-5`), and adding comprehensive automated ops guard tests plus local Docker PG/network behavioral verification.
