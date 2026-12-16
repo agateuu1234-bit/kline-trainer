@@ -8,7 +8,7 @@
 - **Workflow Level**: `W3 — Full` (`workflow-routing` V1.1.1)
 - **Review Tier**: `L2 — Deep` (`review-routing` V1.8.2; 3 soft / 6 hard default rounds per gate; cumulative author family: `google`)
 - **Current Stage**: `pre_pr_passed_ready_for_pr`
-- **Reviewed Code Commit (`HEAD` at Pre-PR Review)**: `d5403d43f3d3f46451e72f651b714ec5442c4341` (supersedes initial implementation commit `6b4044401325c25b6d0679cbf1c140dc20ae9fd4`)
+- **Reviewed Code Commit (`HEAD` at Pre-PR Review)**: `097ef76b3e972166f5357d21ea01d80c02909358` (UX polish follow-up `cdb7612b..097ef76b` atop initial L2-passed `d5403d43`)
 - **Authoritative Spec**: `docs/superpowers/specs/2026-12-16-wp-a6-ipad-multigrid-interactions-design.md` (v2 — `PASS` R2)
 - **Authoritative Plan**: `docs/superpowers/plans/2026-12-16-wp-a6-ipad-multigrid-interactions.md` (v3 — `PASS` R3)
 
@@ -59,9 +59,10 @@
 - [x] Slice 3: Multi-grid drawing snap loupe geometry & host integration (`DrawingLoupeGeometry+MultiGrid`, `DrawingLoupeGeometry+SinglePane`, `DrawingLoupeView`, `TrainingView`)
 - [x] Slice 4: Multi-grid vertical period swipe animations & feel config integration (`PeriodSwipeMultiGridLayout`, `PeriodSwipeTransitionLayout`, `PeriodSwipeTransitionController`, `RenderStateBuilder`, `ChartContainerView`)
 - [x] Slice 5: 9-pane (`3×3`) render isolation & cross-cell drawing shield hardening (`ChartContainerView`, `DrawingSession`, `TrainingView`)
-- [x] Comprehensive Unit + UIKit tests & Catalyst baseline sync (`3060` swift-testing / `279` UIKit / `128` XCTest)
+- [x] Comprehensive Unit + UIKit tests & Catalyst baseline sync (`3069` swift-testing / `281` UIKit / `128` XCTest)
 - [x] Full verification gates (`swift test`, `catalyst-gate.test.sh`, `catalyst-gate.sh`, `quality-check.sh`, iOS/iPadOS Simulator `xcodebuild`)
-- [x] L2 Pre-PR Review (`PASS` R2 at `d5403d43`) & PR delivery with non-programmer Chinese real-device acceptance checklist
+- [x] L2 Pre-PR Review (`PASS` R2 at `d5403d43`, and follow-up UX polish L2 `PASS` R2 at `097ef76b`) & PR #298 delivery with non-programmer Chinese real-device acceptance checklist
+- [x] Real-device iPad mini UX polish: left-aligned fused period badge & whole-top-bar tap-to-zoom without `1·` slot numbering, compact indicator legends, distance-paced multi-grid swipe + `.grid2x1` 2-row conveyor, and portrait multi-grid row-dodging drawing style panel
 
 ## 4. Independent Review Ledgers (L2 — Deep)
 
@@ -151,18 +152,42 @@
   - Budget extensions: `none`
   - Unresolved blockers: `none`
 
-## 5. Final Verification Evidence (`d5403d43`)
+### 4.4 Pre-PR Review (Follow-Up Real-Device UX Polish `d5403d43..097ef76b`)
+- Status: **`PASS`** (Round 2 closed cleanly at reviewed code commit `097ef76b3e972166f5357d21ea01d80c02909358`)
+- Round 1:
+  - Review: Pre-PR Follow-Up UX Polish (`feat/wp-a6-ipad-multigrid-interactions`, `d5403d43..cdb7612b`)
+  - Tier: `L2 — Deep`
+  - Reviewer requested: `omp / opencode-go / glm-5.3 / high` -> fallback `omp / kimi-code / k3.1-pro / high`
+  - Runtime observed: `providers=['kimi-code']`, `models=['k3.1-pro']`, `131` read-only tool calls (`glob`, `grep`, `read`), exit `0`, 3m59s, `stopReason='stop'`
+  - Outcome: `CHANGES_REQUIRED` (1 Major, 2 Minor)
+  - Rounds: `1 / 3 / 6`
+  - Failed invocations: `1` (`opencode-go/glm-5.3` HTTP 402 limit used up)
+  - Fallback / escalation: Pool fallback `opencode-go` -> `kimi-code`
+  - Budget extensions: `none`
+  - Unresolved blockers: Major #1 (`ChartContainerView+CrosshairSync.swift:198` omitted `compactMainLegend: engine.paneMode.isMultiGrid` in `clampStickyCrosshairIfNeeded`); Minor #2 (`TrainingView.swift` `singlePaneTopClearance` & `resolvedStylePanelPosition`); Minor #3 (deprecated `MultiGridChartContainer` props retained for Slice 1/5 test compatibility, non-blocking) -> Major #1 & Minor #2 fixed at `097ef76b` with UIKit regression test `Block 7` (`stickyCrosshairClampPreservesCompactMultiGridLegend`)
+- Round 2:
+  - Review: Pre-PR Follow-Up UX Polish Corrective Re-Review (`cdb7612b..097ef76b`)
+  - Tier: `L2 — Deep`
+  - Reviewer requested: `omp / kimi-code / k3.1-pro / high`
+  - Runtime observed: `providers=['kimi-code']`, `models=['k3.1-pro']`, `29` read-only tool calls (`grep`, `read`), exit `0`, 47s, `stopReason='stop'`
+  - Outcome: **`PASS`** (`VERDICT: PASS` — Major #1 and Minor #2 verified resolved, 0 regressions, 0 remaining blocking findings)
+  - Rounds: `2 / 3 / 6`
+  - Failed invocations: `0`
+  - Fallback / escalation: `none` (reused eligible `kimi-code`)
+  - Budget extensions: `none`
+  - Unresolved blockers: `none`
+
+## 5. Final Verification Evidence (`097ef76b`)
 - **Host `swift test --package-path ios/Contracts --disable-sandbox`**:
-  - `KlineTrainerPersistenceTests`: `282` swift-testing (`41` suites) + `248` XCTest — `0` failures
-  - `KlineTrainerContractsTests` (host): `2782` swift-testing (`340` suites) + `128` XCTest — `0` failures
+  - `KlineTrainerContractsTests` + `KlineTrainerPersistenceTests`: `2789` swift-testing (`341` suites) + all Persistence XCTests passed — `0` failures
   - `0` compiler warnings in `ios/Contracts/Sources/`
 - **Mac Catalyst Cold `xcodebuild test`** (`platform=macOS,variant=Mac Catalyst`, `-derivedDataPath /tmp/derived-cold`):
-  - `Test run with 3060 tests in 376 suites passed` + `128` XCTest — `** TEST SUCCEEDED **`, `0` compiler warnings in `ios/Contracts/Sources/`
-  - `.github/scripts/uikit-expected-tests.py` = `279/279` synced across `catalyst-uikit-baseline.txt`, `catalyst-total-baseline.txt` (`3060`), `fixtures/pass-main-current.log`, `fixtures/all-passed.tests.json`, `catalyst-gate.test.sh`, and `docs/superpowers/acceptance/2026-09-01-finalize-alert-truthful-exit.md`
-  - `bash .github/scripts/catalyst-gate.sh /tmp/catalyst-build.log` -> `GATE PASS` (`3060` tests)
+  - `Test run with 3069 tests in 377 suites passed` — `** TEST SUCCEEDED **`, `0` compiler warnings in `ios/Contracts/Sources/`
+  - `.github/scripts/uikit-expected-tests.py` = `281/281` synced across `catalyst-uikit-baseline.txt`, `catalyst-total-baseline.txt` (`3069`), `fixtures/pass-main-current.log`, `fixtures/all-passed.tests.json`, `catalyst-gate.test.sh`, and `docs/superpowers/acceptance/2026-09-01-finalize-alert-truthful-exit.md`
+  - `bash .github/scripts/catalyst-gate.sh /tmp/catalyst-build.log` -> `GATE PASS` (`3069` tests in `377` suites)
   - `bash .github/scripts/catalyst-gate.test.sh` -> `结果：58 通过，0 失败`
 - **Incremental Swift Lint** (`scripts/quality-check.sh --incremental --swift --base origin/main --enforce-mode lint`):
-  - `blocking=0 advisory=114 pre_existing=182 fp_filtered=0`
+  - `blocking=0 advisory=131 pre_existing=221 fp_filtered=0`
 - **iOS / iPadOS Simulator Builds** (`IPHONEOS_DEPLOYMENT_TARGET = 17.6`):
-  - Package `KlineTrainerContracts-Package`: `** BUILD SUCCEEDED **`, `0` `Sources/` warnings
-  - App `ios/KlineTrainer/KlineTrainer.xcodeproj` (`KlineTrainer`): `** BUILD SUCCEEDED **`, `0` `Sources/` warnings
+  - Package `KlineTrainerContracts` (`generic/platform=iOS Simulator`): `** BUILD SUCCEEDED **`, `0` `Sources/` warnings
+  - App `ios/KlineTrainer/KlineTrainer.xcodeproj` (`KlineTrainer`, `generic/platform=iOS Simulator`): `** BUILD SUCCEEDED **`, `0` `Sources/` warnings
