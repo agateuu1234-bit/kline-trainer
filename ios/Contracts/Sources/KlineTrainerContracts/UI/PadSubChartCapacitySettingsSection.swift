@@ -56,15 +56,18 @@ public struct PadSubChartCapacitySettingsSection: View {
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
             ForEach(SubChartGridRowBucket.allCases, id: \.self) { bucket in
+                let orientTitle = PadSubChartCapacitySettingsContent.orientationTitle(orientation)
+                let rowTitle = PadSubChartCapacitySettingsContent.rowBucketTitle(bucket)
+                let orientKey = (orientation == .landscape) ? "landscape" : "portrait"
                 Picker(
-                    "\(PadSubChartCapacitySettingsContent.orientationTitle(orientation)) · \(PadSubChartCapacitySettingsContent.rowBucketTitle(bucket))",
+                    "\(orientTitle) · \(rowTitle)",
                     selection: binding(for: orientation, bucket: bucket)
                 ) {
                     ForEach(PadSubChartCapacitySettingsContent.pickerOptions(), id: \.self) { option in
                         Text(PadSubChartCapacitySettingsContent.optionTitle(option)).tag(option)
                     }
                 }
-                .accessibilityIdentifier("padSubChartCapacityPicker_\(orientation == .landscape ? "landscape" : "portrait")_\(bucket.rawValue)")
+                .accessibilityIdentifier("padSubChartCapacityPicker_\(orientKey)_\(bucket.rawValue)")
             }
         }
         .padding(.vertical, 2)

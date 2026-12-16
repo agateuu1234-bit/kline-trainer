@@ -98,28 +98,41 @@ public struct PadSubChartCapacityConfig: Codable, Equatable, Hashable, Sendable 
         case landscape3Rows
     }
 
+    private static func keyPathMappings() -> [(
+        key: CodingKeys,
+        keyPath: WritableKeyPath<PadSubChartCapacityConfig, SubChartCapacityPreference>
+    )] {
+        [
+            (.portrait1Row, \.portrait1Row),
+            (.portrait2Rows, \.portrait2Rows),
+            (.portrait3Rows, \.portrait3Rows),
+            (.landscape1Row, \.landscape1Row),
+            (.landscape2Rows, \.landscape2Rows),
+            (.landscape3Rows, \.landscape3Rows)
+        ]
+    }
+
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        func decodePref(_ key: CodingKeys) throws -> SubChartCapacityPreference {
-            let raw = try c.decodeIfPresent(String.self, forKey: key)
-            return raw.flatMap(SubChartCapacityPreference.init(rawValue:)) ?? .auto
+        self.init()
+        for mapping in Self.keyPathMappings() {
+            self[keyPath: mapping.keyPath] = Self.decodePreference(from: c, forKey: mapping.key)
         }
-        self.portrait1Row = try decodePref(.portrait1Row)
-        self.portrait2Rows = try decodePref(.portrait2Rows)
-        self.portrait3Rows = try decodePref(.portrait3Rows)
-        self.landscape1Row = try decodePref(.landscape1Row)
-        self.landscape2Rows = try decodePref(.landscape2Rows)
-        self.landscape3Rows = try decodePref(.landscape3Rows)
+    }
+
+    private static func decodePreference(
+        from container: KeyedDecodingContainer<CodingKeys>,
+        forKey key: CodingKeys
+    ) -> SubChartCapacityPreference {
+        let raw = try? container.decodeIfPresent(String.self, forKey: key)
+        return raw.flatMap(SubChartCapacityPreference.init(rawValue:)) ?? .auto
     }
 
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
-        try c.encode(portrait1Row.rawValue, forKey: .portrait1Row)
-        try c.encode(portrait2Rows.rawValue, forKey: .portrait2Rows)
-        try c.encode(portrait3Rows.rawValue, forKey: .portrait3Rows)
-        try c.encode(landscape1Row.rawValue, forKey: .landscape1Row)
-        try c.encode(landscape2Rows.rawValue, forKey: .landscape2Rows)
-        try c.encode(landscape3Rows.rawValue, forKey: .landscape3Rows)
+        for mapping in Self.keyPathMappings() {
+            try c.encode(self[keyPath: mapping.keyPath].rawValue, forKey: mapping.key)
+        }
     }
 
     public func preference(

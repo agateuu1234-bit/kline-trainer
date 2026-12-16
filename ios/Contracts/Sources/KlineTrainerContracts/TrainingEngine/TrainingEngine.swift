@@ -158,7 +158,7 @@ public final class TrainingEngine {
     public private(set) var singlePaneReturnSide: PanelId
     public var sessionMultiGridConfig: MultiGridLayoutConfig
     public private(set) var multiGridWindowStartIndex: Int
-    public private(set) var multiGridZoomRestoreState: MultiGridZoomRestoreState? = nil
+    public private(set) var multiGridZoomRestoreState: MultiGridZoomRestoreState?
     public var isTemporarilyZoomedFromMultiGrid: Bool { multiGridZoomRestoreState != nil }
     public var padSubChartCapacityConfig: PadSubChartCapacityConfig = .default
     public var sessionGlobalPeriodOrderBaseline: [Period]?
@@ -172,34 +172,6 @@ public final class TrainingEngine {
     }
     public var availableSessionPeriodOrder: [Period] {
         SessionPeriodPlanner.availableOrder(from: sessionPeriodOrder, allCandles: allCandles)
-    }
-
-    public var sessionPeriodPaneState: SessionPeriodPaneState {
-        if let restore = multiGridZoomRestoreState {
-            let visible = restore.template.panelIds
-            let clampedActive = visible.contains(restore.zoomedPanel) ? restore.zoomedPanel : (visible.first ?? .upper)
-            return SessionPeriodPaneState(
-                periodOrder: sessionPeriodOrder,
-                paneMode: .multiGrid(restore.template),
-                activePanel: clampedActive,
-                singlePaneReturnSide: singlePaneReturnSide,
-                multiGridConfig: sessionMultiGridConfig == .default ? nil : sessionMultiGridConfig,
-                multiGridWindowStartIndex: restore.windowStartIndex,
-                globalPeriodOrderBaseline: sessionGlobalPeriodOrderBaseline,
-                globalMultiGridConfigBaseline: sessionGlobalMultiGridConfigBaseline
-            )
-        }
-        let hasMultiGrid = (paneMode.multiGridTemplate != nil) || (sessionMultiGridConfig != .default)
-        return SessionPeriodPaneState(
-            periodOrder: sessionPeriodOrder,
-            paneMode: paneMode,
-            activePanel: activePanel,
-            singlePaneReturnSide: singlePaneReturnSide,
-            multiGridConfig: sessionMultiGridConfig == .default ? nil : sessionMultiGridConfig,
-            multiGridWindowStartIndex: hasMultiGrid ? multiGridWindowStartIndex : nil,
-            globalPeriodOrderBaseline: sessionGlobalPeriodOrderBaseline,
-            globalMultiGridConfigBaseline: sessionGlobalMultiGridConfigBaseline
-        )
     }
 
     public var availablePeriodsInCurrentSet: Set<Period> {
@@ -391,28 +363,12 @@ public final class TrainingEngine {
         self.animators = (
             upper: DecelerationAnimator(makeDriver: decelerationDriverFactory),
             lower: DecelerationAnimator(makeDriver: decelerationDriverFactory))
-        if let template = initialPaneMode.multiGridTemplate {
-            let slotPeriods = SessionPeriodPlanner.resolvedSlotPeriods(
-                template: template,
-                availableOrder: resolvedAvailable,
-                windowStartIndex: clampedStart,
-                fallbackPeriod: initialUpperPeriod
-            )
-            if let p0 = slotPeriods[.upper] { self.upperPanel.period = p0 }
-            if template.cellCount >= 2, let p1 = slotPeriods[.lower] {
-                self.lowerPanel.period = p1
-            }
-            for panel in template.panelIds where panel != .upper && panel != .lower {
-                let p = slotPeriods[panel] ?? initialUpperPeriod
-                self.extraPanelSlots[panel]?.state = PanelViewState(
-                    period: p,
-                    interactionMode: .autoTracking,
-                    visibleCount: RenderStateBuilder.defaultVisibleCount,
-                    offset: 0,
-                    revision: 0
-                )
-            }
-        }
+        seedMultiGridSlotStatesIfNeeded(
+            template: initialPaneMode.multiGridTemplate,
+            availableOrder: resolvedAvailable,
+            windowStartIndex: clampedStart,
+            fallbackPeriod: initialUpperPeriod
+        )
         // C8b：减速每帧 delta 必经 reducer offsetApplied（spec §C2 闸门 #2 F2，禁直写 offset）。
         // self 此时已全初始化（animators 为最后一个无默认值的存储属性；lastRenderedBounds 有默认值）。
         // R1b-wire（D9）：减速/bounce 每帧 delta 经 floor-or-full clamp（bounce floor 放 overscroll / decel full 硬停）。
@@ -675,19 +631,6 @@ public final class TrainingEngine {
         return resolvedSinglePanePair(visiblePanel: visiblePanel, target: target) != nil
     }
 
-    public func canSwitchPeriodCombo(direction: PeriodDirection) -> Bool {
-        if case .multiGrid(let template) = paneMode {
-            return SessionPeriodPlanner.stepMultiGrid(
-                template: template,
-                windowStartIndex: multiGridWindowStartIndex,
-                direction: direction,
-                order: sessionPeriodOrder,
-                allCandles: allCandles
-            ) != nil
-        }
-        return previewAllVisiblePanelStatesAfterStep(direction) != nil
-    }
-
     public func selectSinglePanePeriod(_ target: Period) {
         guard case .single(let visiblePanel) = paneMode else { return }
         guard availableSessionPeriodOrder.contains(target) else { return }
@@ -700,7 +643,7 @@ public final class TrainingEngine {
         commitPeriodPairChange(nextUpper: next.upper, nextLower: next.lower)
     }
 
-    private func resolvedSinglePanePair(visiblePanel: PanelId, target: Period) -> (upper: Period, lower: Period)? {
+    func resolvedSinglePanePair(visiblePanel: PanelId, target: Period) -> (upper: Period, lower: Period)? {
         let available = availableSessionPeriodOrder
         let currentVisible = period(of: visiblePanel)
         guard target != currentVisible else { return nil }
@@ -1045,7 +988,11 @@ public final class TrainingEngine {
             }
             let preserveOffset = migration.wasFreeScrolling || (migration.wasDrawing && migration.offset != 0)
             let destOffset = preserveOffset ? migration.offset : 0
-            let destMode: ChartInteractionMode = preserveOffset ? .freeScrolling : previewSingleSlotState(for: migration.destinationPanel, nextPeriod: migration.survivingPeriod).interactionMode
+            let previewState = previewSingleSlotState(
+                for: migration.destinationPanel,
+                nextPeriod: migration.survivingPeriod
+            )
+            let destMode: ChartInteractionMode = preserveOffset ? .freeScrolling : previewState.interactionMode
             let destState = PanelViewState(
                 period: migration.survivingPeriod,
                 interactionMode: destMode,
@@ -1066,34 +1013,7 @@ public final class TrainingEngine {
     /// - 边界 / 非相邻或无数据 → no-op（不碰 pending 锚）。
     /// - 命中且周期真变 → 切面板周期 + 派发 `.periodComboSwitched` + offset 归零 + 画线善后。
     public func switchPeriodCombo(direction: PeriodDirection) {
-        let next: (upper: Period, lower: Period)
-        switch paneMode {
-        case .dual:
-            guard let pair = SessionPeriodPlanner.stepDual(
-                currentUpper: upperPanel.period,
-                currentLower: lowerPanel.period,
-                direction: direction,
-                order: sessionPeriodOrder,
-                allCandles: allCandles
-            ) else { return }
-            next = (pair.upper, pair.lower)
-        case .single(let visiblePanel):
-            guard let target = SessionPeriodPlanner.stepSingle(
-                current: period(of: visiblePanel),
-                direction: direction,
-                order: sessionPeriodOrder,
-                allCandles: allCandles
-            ) else { return }
-            if isTemporarilyZoomedFromMultiGrid || (visiblePanel != .upper && visiblePanel != .lower) {
-                commitSingleVisiblePanelPeriodChange(panel: visiblePanel, target: target)
-                return
-            }
-            guard let resolved = resolvedSinglePanePair(visiblePanel: visiblePanel, target: target) else { return }
-            next = resolved
-        case .multiGrid(let template):
-            switchMultiGridWindowCombo(template: template, direction: direction)
-            return
-        }
+        guard let next = resolvePeriodComboStepPair(direction: direction) else { return }
         // D31 判据与 .periodComboSwitched 保持在函数体内以满足 DrawingGestureSourceGuardTests 静态切片。
         guard next.upper != upperPanel.period || next.lower != lowerPanel.period else { return }
         if drawingSession.isTextEditingActive {

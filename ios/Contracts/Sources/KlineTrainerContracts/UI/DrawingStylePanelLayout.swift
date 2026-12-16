@@ -197,13 +197,21 @@ extension DrawingStylePanelLayout {
             : MultiGridVerticalDockPlacement(targetRow: 0, edge: .bottomOfRow)
     }
 
+    /// Resolved vertical anchor and target row bounds for portrait multi-grid row-docking.
+    public struct MultiGridVerticalDockAnchor: Equatable, Sendable {
+        public let edge: MultiGridVerticalDockPlacement.Edge
+        public let anchorY: CGFloat
+        public let rowTopY: CGFloat
+        public let rowHeight: CGFloat
+    }
+
     /// Computes vertical anchor offset and row bounds inside the chart panels container for a row-docked card.
     public static func portraitMultiGridDockOffset(
         template: MultiGridTemplate,
         placement: MultiGridVerticalDockPlacement,
         containerHeight: CGFloat,
         dividerThickness: CGFloat = 1
-    ) -> (edge: MultiGridVerticalDockPlacement.Edge, anchorY: CGFloat, rowTopY: CGFloat, rowHeight: CGFloat)? {
+    ) -> MultiGridVerticalDockAnchor? {
         guard template.rows >= 2,
               containerHeight > 0,
               (0..<template.rows).contains(placement.targetRow) else {
@@ -213,13 +221,20 @@ extension DrawingStylePanelLayout {
         let rowDividers = CGFloat(max(0, template.rows - 1)) * dividerThickness
         let rowHeight = max(0, (containerHeight - rowDividers) / rows)
         let rowTopY = CGFloat(placement.targetRow) * (rowHeight + dividerThickness)
+        let anchorY: CGFloat
         switch placement.edge {
         case .topOfRow:
-            return (.topOfRow, rowTopY, rowTopY, rowHeight)
+            anchorY = rowTopY
         case .bottomOfRow:
-            return (.bottomOfRow, rowTopY + rowHeight, rowTopY, rowHeight)
+            anchorY = rowTopY + rowHeight
         case .centerOfRow:
-            return (.centerOfRow, rowTopY + rowHeight * 0.5, rowTopY, rowHeight)
+            anchorY = rowTopY + rowHeight * 0.5
         }
+        return MultiGridVerticalDockAnchor(
+            edge: placement.edge,
+            anchorY: anchorY,
+            rowTopY: rowTopY,
+            rowHeight: rowHeight
+        )
     }
 }

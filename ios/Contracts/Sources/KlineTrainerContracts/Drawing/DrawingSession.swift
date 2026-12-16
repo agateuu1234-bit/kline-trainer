@@ -70,7 +70,7 @@ public final class DrawingSession {
     /// → 几何门与渲染/命中分叉（正是 D40 要消灭的那类缺陷）。
     /// `@ObservationIgnored` 是 **load-bearing**：平移/惯性期间每帧都写，若参与 observation 会在
     /// `updateUIView` 里造成 写 → 失效 → 再 `updateUIView` 的循环（`TrainingEngine.swift:70` 同一条陷阱）。
-    @ObservationIgnored private var viewportMappers: [Int: CoordinateMapper] = [:]
+    @ObservationIgnored var viewportMappers: [Int: CoordinateMapper] = [:]
 
     func setViewportMapper(_ m: CoordinateMapper, panel: PanelId) {
         viewportMappers[panel.slotIndex] = m
@@ -312,7 +312,7 @@ public final class DrawingSession {
     @ObservationIgnored public private(set) var activeLoupeState: DrawingLoupeState?
     /// 局部放大镜是否处于活跃态（仅在 nil <-> non-nil 跃迁时更新，零 60fps 拖帧重排；供横屏单屏自动避让样式面板）。
     public private(set) var isLoupeActive: Bool = false
-    @ObservationIgnored private var previewSources: [PanelId: LoupePreviewSource] = [:]
+    @ObservationIgnored var previewSources: [PanelId: LoupePreviewSource] = [:]
     @ObservationIgnored private var loupeObserverToken: UUID?
     @ObservationIgnored private var loupeObserver: ((DrawingLoupeState?) -> Void)?
 
@@ -555,74 +555,14 @@ public final class DrawingSession {
     }
 
     /// key `slotIndex` (`0...8`)。缺省与 `isStylePanelShieldActive` 配合在 `isPointShielded(_:on:)` 内 fail-closed。
-    public private(set) var shield: [Int: PanelShield] = [:]
-    @ObservationIgnored public private(set) var isStylePanelShieldActive: Bool = false
+    public internal(set) var shield: [Int: PanelShield] = [:]
+    @ObservationIgnored public internal(set) var isStylePanelShieldActive: Bool = false
 
     /// 文本编辑栏对称三态屏蔽（0...8）。
-    public private(set) var textInputShieldStates: [Int: PanelShield] = [:]
-    @ObservationIgnored public private(set) var isTextInputShieldActive: Bool = false
-    @ObservationIgnored public private(set) var textInputShields: [Int: CGRect] = [:]
-    @ObservationIgnored public private(set) var isDraftSwitchAlertShieldActive: Bool = false
-
-    func setDraftSwitchAlertShieldActive(_ active: Bool) {
-        isDraftSwitchAlertShieldActive = active
-    }
-
-    func setStylePanelVisible(_ visible: Bool) {
-        if visible {
-            setStylePanelPending(panels: [.upper, .lower])
-        } else {
-            clearAllShields()
-        }
-    }
-
-    func setStylePanelPending(panels: [PanelId]) {
-        isStylePanelShieldActive = true
-        let visibleKeys = Set(panels.map(\.slotIndex))
-        shield = shield.filter { visibleKeys.contains($0.key) }
-        for panel in panels {
-            shield[panel.slotIndex] = .pending
-        }
-    }
-
-    func applyResolvedStyleShields(_ shields: [PanelId: PanelShield]) {
-        isStylePanelShieldActive = true
-        shield.removeAll()
-        for (panel, panelShield) in shields {
-            shield[panel.slotIndex] = panelShield
-        }
-    }
-
-    /// 几何收敛后由 `refreshShields()` 写入某面板的最终状态（`.rect` 或 `.unshielded`）。
-    func setShield(_ s: PanelShield, panel: PanelId) {
-        shield[panel.slotIndex] = s
-    }
-
-    func clearAllShields() {
-        isStylePanelShieldActive = false
-        shield.removeAll()
-    }
-
-    func setTextInputShieldPending(panels: [PanelId]) {
-        isTextInputShieldActive = true
-        textInputShieldStates.removeAll()
-        textInputShields.removeAll()
-        for panel in panels {
-            textInputShieldStates[panel.slotIndex] = .pending
-        }
-    }
-
-    func applyResolvedTextInputShields(_ shields: [PanelId: PanelShield]) {
-        isTextInputShieldActive = true
-        textInputShieldStates.removeAll()
-        textInputShields.removeAll()
-        for (panel, panelShield) in shields {
-            textInputShieldStates[panel.slotIndex] = panelShield
-            if case .rect(let rect) = panelShield, !rect.isNull, !rect.isEmpty {
-                textInputShields[panel.slotIndex] = rect
-            }
-        }
-    }
+    public internal(set) var textInputShieldStates: [Int: PanelShield] = [:]
+    @ObservationIgnored public internal(set) var isTextInputShieldActive: Bool = false
+    @ObservationIgnored public internal(set) var textInputShields: [Int: CGRect] = [:]
+    @ObservationIgnored public internal(set) var isDraftSwitchAlertShieldActive: Bool = false
 
     func setTextInputShield(_ rect: CGRect?, panel: PanelId) {
         let key = panel.slotIndex
@@ -647,51 +587,32 @@ public final class DrawingSession {
             return true
         }
         let key = panel.slotIndex
+        return isStyleShieldHit(point, key: key) || isTextShieldHit(point, key: key)
+    }
+
+    private func isStyleShieldHit(_ point: CGPoint, key: Int) -> Bool {
         switch shield[key] {
         case .pending:
             return true
         case .rect(let rect):
-            if rect.contains(point) { return true }
+            return rect.contains(point)
         case .unshielded:
-            break
+            return false
         case nil:
-            if isStylePanelShieldActive { return true }
+            return isStylePanelShieldActive
         }
+    }
+
+    private func isTextShieldHit(_ point: CGPoint, key: Int) -> Bool {
         switch textInputShieldStates[key] {
         case .pending:
             return true
         case .rect(let rect):
-            if rect.contains(point) { return true }
+            return rect.contains(point)
         case .unshielded:
-            break
+            return false
         case nil:
-            if isTextInputShieldActive { return true }
-            if let legacyRect = textInputShields[key], legacyRect.contains(point) {
-                return true
-            }
-        }
-        return false
-    }
-
-    /// 多宫格缩格或单双屏切换时清除已隐藏格子的状态，防止残留屏蔽区/幽灵选区。
-    func reconcileVisiblePanels(_ visiblePanels: [PanelId]) {
-        let visibleSet = Set(visiblePanels)
-        let visibleKeys = Set(visiblePanels.map(\.slotIndex))
-        viewportMappers = viewportMappers.filter { visibleKeys.contains($0.key) }
-        shield = shield.filter { visibleKeys.contains($0.key) }
-        textInputShieldStates = textInputShieldStates.filter { visibleKeys.contains($0.key) }
-        textInputShields = textInputShields.filter { visibleKeys.contains($0.key) }
-        for slot in Array(previewSources.keys) where !visibleSet.contains(slot) {
-            previewSources.removeValue(forKey: slot)
-        }
-        if let anchorPanel = pendingAnchorPanel, !visibleSet.contains(anchorPanel) {
-            discardPendingAnchors()
-        }
-        if let edit = activeTextEdit, !visibleSet.contains(edit.panel) {
-            clearTextEdit()
-        }
-        if let selected = selectedPanel, !visibleSet.contains(selected) {
-            clearSelection()
+            return isTextInputShieldActive || (textInputShields[key]?.contains(point) ?? false)
         }
     }
 

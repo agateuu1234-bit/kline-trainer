@@ -132,24 +132,7 @@ public enum RenderStateBuilder {
         let atomic = TrainingSetPeriodSemantics.resolveAtomicCandles(in: engine.allCandles)?.candles
         guard let currentIdx = effectiveCurrentCandleIndex(candles: candles, tick: tick, atomic: atomic) else { return .empty }
         let config = engine.effectiveChartIndicatorConfig
-        let inferredFormFactor: SubChartCapacityPolicy.ScreenFormFactor =
-            options.formFactorOverride ?? (
-                (engine.paneMode.isMultiGrid || engine.isTemporarilyZoomedFromMultiGrid)
-                    ? .largeTabletOrDesktop
-                    : .compactPhone
-            )
-        let usesPadCapacity = engine.paneMode.isMultiGrid
-            || engine.isTemporarilyZoomedFromMultiGrid
-            || inferredFormFactor == .largeTabletOrDesktop
-        let resolvedOrientation = options.orientationOverride
-            ?? SubChartCapacityPolicy.orientation(boundsSize: bounds.size)
-        let capacityLimit = options.maxVisibleSubCharts ?? SubChartCapacityPolicy.maxVisibleSubCharts(
-            paneMode: engine.paneMode,
-            orientation: resolvedOrientation,
-            formFactor: inferredFormFactor,
-            panelHeight: usesPadCapacity ? bounds.height : nil,
-            customConfig: usesPadCapacity ? engine.padSubChartCapacityConfig : .default
-        )
+        let capacityLimit = resolveSubChartCapacityLimit(engine: engine, bounds: bounds, options: options)
         let frames = ChartPanelFrames.split(in: bounds, subChartCount: min(config.subChartCount, max(0, capacityLimit)))
         let isPreview = options.panelStateOverride != nil
         let effectiveSyncedCrosshair: SyncedCrosshairTarget? =
@@ -276,25 +259,19 @@ public enum RenderStateBuilder {
         var ghostIDs: Set<DrawingID> = []
         let resolvedUpper = slotPeriodOverrides?[.upper] ?? upperPeriodOverride ?? engine.upperPanel.period
         let resolvedLower = slotPeriodOverrides?[.lower] ?? lowerPeriodOverride ?? engine.lowerPanel.period
-        let targetPanelPeriod: Period
-        if let explicitOverride = slotPeriodOverrides?[panel] {
-            targetPanelPeriod = explicitOverride
-        } else if panel == .upper {
-            targetPanelPeriod = resolvedUpper
-        } else if panel == .lower {
-            targetPanelPeriod = resolvedLower
-        } else {
-            targetPanelPeriod = engine.panelState(for: panel).period
-        }
-        let otherVisiblePeriods = Set(
-            engine.paneMode.visiblePanels
-                .filter { $0 != panel }
-                .map { slot -> Period in
-                    if let explicitOverride = slotPeriodOverrides?[slot] { return explicitOverride }
-                    if slot == .upper { return resolvedUpper }
-                    if slot == .lower { return resolvedLower }
-                    return engine.panelState(for: slot).period
-                }
+        let targetPanelPeriod = resolvedDrawingSlotPeriod(
+            engine: engine,
+            panel: panel,
+            resolvedUpper: resolvedUpper,
+            resolvedLower: resolvedLower,
+            slotOverrides: slotPeriodOverrides
+        )
+        let otherVisiblePeriods = otherVisibleSlotPeriods(
+            engine: engine,
+            excluding: panel,
+            resolvedUpper: resolvedUpper,
+            resolvedLower: resolvedLower,
+            slotOverrides: slotPeriodOverrides
         )
         let useLegacyBelongs = !engine.paneMode.isMultiGrid && (panel == .upper || panel == .lower)
         let candidates: [(drawing: DrawingObject, layer: DrawingLayer)] =
@@ -302,17 +279,14 @@ public enum RenderStateBuilder {
             + (isReview ? engine.reviewDrawings.map { ($0, DrawingLayer.review) } : [])
         let filtered = candidates.filter { entry in
             let drawing = entry.drawing
-            let belongs: Bool
-            if useLegacyBelongs {
-                belongs = belongsToPanel(drawing, panel: panel,
-                                         upperPeriod: resolvedUpper, lowerPeriod: resolvedLower)
-            } else if drawing.period != targetPanelPeriod {
-                belongs = false
-            } else if otherVisiblePeriods.contains(targetPanelPeriod) {
-                belongs = (drawing.panelPosition == panel.slotIndex)
-            } else {
-                belongs = true
-            }
+            let belongs = useLegacyBelongs
+                ? belongsToPanel(drawing, panel: panel, upperPeriod: resolvedUpper, lowerPeriod: resolvedLower)
+                : multiGridDrawingBelongsToPanel(
+                    drawing,
+                    panel: panel,
+                    targetPanelPeriod: targetPanelPeriod,
+                    otherVisiblePeriods: otherVisiblePeriods
+                )
             guard belongs,
                   drawing.revealTick <= tick,
                   DrawingToolRegistry.tools[drawing.toolType] != nil else {

@@ -143,7 +143,7 @@ public struct ChartContainerView: UIViewRepresentable {
         private weak var registeredSwipeController: PeriodSwipeTransitionController?
         private var registeredSwipePanel: PanelId?
         private weak var registeredSwipeView: KLineView?
-        private var offscreenPreviewView: KLineView?
+        var offscreenPreviewView: KLineView?
         var topBarStyle: MainLegendTopBarStyle {
             guard onTogglePane != nil else {
                 if let engine, engine.paneMode.isMultiGrid { return .legendOnly }
@@ -160,7 +160,7 @@ public struct ChartContainerView: UIViewRepresentable {
             }
             return .fusedLeadingPeriodTrailingToggle
         }
-        private struct ViewportFreshnessKey: Equatable {
+        struct ViewportFreshnessKey: Equatable {
             let viewID: ObjectIdentifier
             let engineID: ObjectIdentifier
             let bounds: CGRect
@@ -177,105 +177,10 @@ public struct ChartContainerView: UIViewRepresentable {
             let subChartBarStyle: SubChartBarStyle
             let chartSkin: AppChartSkin
         }
-        private struct RenderInputFingerprint: Equatable {
-            let viewportKey: ViewportFreshnessKey
-            let panelRevision: UInt64
-            let interactionMode: ChartInteractionMode
-            let activePanel: PanelId
-            let isTemporarilyZoomedFromMultiGrid: Bool
-            let padSubChartCapacityConfig: PadSubChartCapacityConfig
-            let indicatorCycleState: ChartIndicatorCycleState
-            let copySanitizationMode: CopySanitizationMode
-            let periodStateRevision: Int
-            let crosshairPoint: CGPoint?
-            let syncedCrosshairTarget: SyncedCrosshairTarget?
-            let drawingsRevision: Int
-            let markerCount: Int
-            let lastMarkerTick: Int?
-            let reviewDrawingsRevision: Int
-            let loadedReviewHiddenIds: Set<DrawingID>
-            let drawingModeActive: Bool
-            let selectedPanel: PanelId?
-            let selectedDrawingID: DrawingID?
-            let selectedNodeIndex: Int?
-            let drawModeFocusedNodeIndex: Int?
-            let polylineDraftFocusedNodeIndex: Int?
-            let pendingAnchors: [DrawingAnchor]
-            let pendingAnchorPanel: PanelId?
-            let defaultStyle: DrawingDefaultStyle
-            let activeDrawingTool: DrawingToolType?
-            let interactionToolMode: DrawingSession.DrawingSessionMode
-            let isPolylineDraftActive: Bool
-            let activeTextEdit: DrawingSession.TextEditSession?
-            let selectedLayer: DrawingLayer?
-            let revealingHiddenOriginals: Bool
-        }
-        private var lastBuiltViewportKey: ViewportFreshnessKey?
-        private var lastRenderFingerprint: RenderInputFingerprint?
+        var lastBuiltViewportKey: ViewportFreshnessKey?
+        var lastRenderFingerprint: RenderInputFingerprint?
         internal private(set) var renderBuildCountForTesting: Int = 0
         var arbiterForTesting: ChartGestureArbiter { arbiter }
-
-        private func currentRenderFingerprint(
-            bounds: CGRect,
-            view: KLineView,
-            engine: TrainingEngine,
-            maxVisibleSubCharts: Int,
-            activeSynced: SyncedCrosshairTarget?
-        ) -> RenderInputFingerprint {
-            let slotState = engine.panelState(for: panel)
-            let candleCount = engine.allCandles[slotState.period]?.count ?? 0
-            let viewportKey = ViewportFreshnessKey(
-                viewID: ObjectIdentifier(view),
-                engineID: ObjectIdentifier(engine),
-                bounds: bounds,
-                topBarStyle: topBarStyle,
-                maxVisibleSubCharts: maxVisibleSubCharts,
-                paneMode: engine.paneMode,
-                period: slotState.period,
-                visibleCount: slotState.visibleCount,
-                offset: slotState.offset,
-                candleCount: candleCount,
-                globalTickIndex: engine.tick.globalTickIndex,
-                indicatorConfig: engine.effectiveChartIndicatorConfig,
-                candleGlyphStyle: engine.candleGlyphStyle,
-                subChartBarStyle: engine.subChartBarStyle,
-                chartSkin: engine.chartSkin
-            )
-            let session = engine.drawingSession
-            return RenderInputFingerprint(
-                viewportKey: viewportKey,
-                panelRevision: slotState.revision,
-                interactionMode: slotState.interactionMode,
-                activePanel: engine.activePanel,
-                isTemporarilyZoomedFromMultiGrid: engine.isTemporarilyZoomedFromMultiGrid,
-                padSubChartCapacityConfig: engine.padSubChartCapacityConfig,
-                indicatorCycleState: engine.indicatorCycleState,
-                copySanitizationMode: engine.copySanitizationMode,
-                periodStateRevision: engine.periodStateRevision,
-                crosshairPoint: crosshairPoint,
-                syncedCrosshairTarget: activeSynced,
-                drawingsRevision: engine.drawingsRevision,
-                markerCount: engine.markers.count,
-                lastMarkerTick: engine.markers.last?.globalTick,
-                reviewDrawingsRevision: engine.reviewDrawingsRevision,
-                loadedReviewHiddenIds: Set(engine.loadedReviewHiddenIds),
-                drawingModeActive: session.drawingModeActive,
-                selectedPanel: session.selectedPanel,
-                selectedDrawingID: session.selectedDrawingID,
-                selectedNodeIndex: session.selectedNodeIndex,
-                drawModeFocusedNodeIndex: session.drawModeFocusedNodeIndex,
-                polylineDraftFocusedNodeIndex: session.polylineDraftFocusedNodeIndex,
-                pendingAnchors: session.pendingAnchors,
-                pendingAnchorPanel: session.pendingAnchorPanel,
-                defaultStyle: session.defaultStyle,
-                activeDrawingTool: session.activeDrawingTool,
-                interactionToolMode: session.mode,
-                isPolylineDraftActive: session.isPolylineDraftActive,
-                activeTextEdit: session.activeTextEdit,
-                selectedLayer: session.selectedLayer,
-                revealingHiddenOriginals: session.revealingHiddenOriginals
-            )
-        }
 
         private func currentViewportFreshnessKey(
             bounds: CGRect,
@@ -552,27 +457,10 @@ public struct ChartContainerView: UIViewRepresentable {
         func rebuildRenderState(bounds: CGRect, force: Bool = false) {
             guard let view, let engine else { return }
             registerObservationDependencies(engine: engine)
-            // codex R2-F1：瞬态零尺寸 layout（导航/分屏/旋转过渡）不得改 engine 状态。recordRenderBounds(.zero)
-            // 会被当 resize → 零宽 offsetBounds → 把 panel offset clamp 到 0（吞掉用户滚动位置，不可逆）；
-            // make(.zero) 也只返 .empty。故无效 bounds 直接早返——零→有效的后续 layout 仍会重建（lastLaidOutBounds 已记 .zero）。
             guard bounds.width > 0, bounds.height > 0 else {
-                lastRebuiltRenderBounds = .zero
-                lastRenderFingerprint = nil
-                // codex R2-M2 fix：这条早退发生在 mapper 发布（下方 `setViewportMapper`）之前——若不清，
-                // `DrawingSession.viewportMappers` 会保留上一帧的旧值，几何门（`DrawingEditRouter`）拿它
-                // 误判「此刻仍可见」。失败方向不安全：可能放行 `deleteSelected`/`applyStyle`，而当下
-                // 根本没有任何有效渲染视口。⚠️ 只清 mapper（DrawingSession 的 `@ObservationIgnored`
-                // 纯 UI 状态）——绝不碰 engine，理由与上面这条早退存在的原因相同（`recordRenderBounds(.zero)`
-                // 会吞掉用户滚动位置，不可逆）。
-                engine.drawingSession.clearViewportMapper(panel: panel)
-                engine.drawingSession.setPreviewSource(nil, panel: panel)
-                lastBuiltViewportKey = nil
-                refreshSelectionGeometryHint(engine: engine)
+                handleZeroBoundsRenderReset(engine: engine)
                 return
             }
-            // codex R1-F1：与 updateUIView 同序先记录 bounds——pinch（读 engine 缓存 bounds，无 bounds 入参）/
-            // 画线 range / resize 归一都依赖 lastRenderedBounds。静态界面（Review）只走本路径，若不同步则
-            // 缓存停在 .zero → 出图后 pinch no-op。recordRenderBounds 内 `previous!=bounds` 守卫保幂等，不扰常态。
             engine.recordRenderBounds(bounds, panel: panel)
             let boundsChanged = (bounds != lastRebuiltRenderBounds)
             lastRebuiltRenderBounds = bounds
@@ -585,10 +473,7 @@ public struct ChartContainerView: UIViewRepresentable {
                 maxVisibleSubCharts: maxVisibleSubs,
                 activeSynced: activeSynced
             )
-            if !force,
-               engine.drawingSession.nodeDragOwner == nil,
-               lastRenderFingerprint == fingerprint,
-               !view.renderState.visibleCandles.isEmpty || engine.allCandles[fingerprint.viewportKey.period]?.isEmpty == true {
+            if shouldSkipRedundantRenderRebuild(force: force, engine: engine, view: view, fingerprint: fingerprint) {
                 return
             }
             lastRenderFingerprint = fingerprint
@@ -660,7 +545,7 @@ public struct ChartContainerView: UIViewRepresentable {
         /// ⚠️ **必须延后一个 runloop**：本函数的调用点之一是 `updateUIView`（视图更新期），
         ///    期间改 @Observable 是 SwiftUI 明令的未定义行为；`:105` 释放 crosshairOwner 用的是
         ///    同一条逃生门。提示晚一拍无害——真正的门是路由在写入瞬刻的那次重算（PD2）。
-        private func refreshSelectionGeometryHint(engine: TrainingEngine) {
+        func refreshSelectionGeometryHint(engine: TrainingEngine) {
             let session = engine.drawingSession
             guard session.selectedPanel == panel,
                   DrawingEditRouter.selectionGeometryVisible(engine: engine) != session.selectionGeometryVisible
@@ -850,54 +735,8 @@ public struct ChartContainerView: UIViewRepresentable {
                 return PanelSnapshot(image: image, size: view.bounds.size)
             }
             controller?.registerPreviewSnapshotProvider(for: panel, owner: self) { [weak self, weak view] direction in
-                guard let self, let view, let engine = self.engine,
-                      view.bounds.width > 0, view.bounds.height > 0,
-                      let previewMap = engine.previewAllVisiblePanelStatesAfterStep(direction),
-                      let targetPanelState = previewMap[self.panel] else {
-                    return nil
-                }
-                let previewView: KLineView
-                if let existing = self.offscreenPreviewView {
-                    previewView = existing
-                } else {
-                    let created = KLineView(frame: view.bounds)
-                    self.offscreenPreviewView = created
-                    previewView = created
-                }
-                previewView.frame = view.bounds
-                previewView.panel = self.panel
-                previewView.overrideUserInterfaceStyle = view.overrideUserInterfaceStyle != .unspecified
-                    ? view.overrideUserInterfaceStyle
-                    : view.traitCollection.userInterfaceStyle
-                previewView.showsFusedTopBar = (self.topBarStyle == .fusedLeadingPeriodTrailingToggle)
-                previewView.isCompactMultiGridLegend = engine.paneMode.isMultiGrid
-                previewView.showsLegacyPeriodBadge = (self.topBarStyle == .legacyTrailingPeriod)
-                previewView.paneDisplayMode = engine.paneMode
-                previewView.isPanelActive = (engine.activePanel == self.panel)
-                let maxSubCharts = self.currentMaxVisibleSubCharts(for: view.bounds, view: view, engine: engine)
-                let previewPeriodsMap = previewMap.mapValues(\.period)
-                let previewUpper = previewPeriodsMap[.upper] ?? engine.upperPanel.period
-                let previewLower = previewPeriodsMap[.lower] ?? engine.lowerPanel.period
-                previewView.renderState = RenderStateBuilder.make(
-                    engine: engine,
-                    panel: self.panel,
-                    bounds: view.bounds,
-                    crosshairInput: CrosshairRenderInput(primaryPoint: nil, syncedTarget: nil),
-                    options: RenderBuildOptions(
-                        topBarStyle: self.topBarStyle,
-                        maxVisibleSubCharts: maxSubCharts,
-                        panelStateOverride: targetPanelState,
-                        previewPanelPeriods: (previewUpper, previewLower),
-                        previewSlotPeriods: previewPeriodsMap,
-                        compactMainLegend: engine.paneMode.isMultiGrid
-                    )
-                )
-                guard let image = Self.rasterizeKLineView(
-                    previewView,
-                    traitCollection: view.traitCollection,
-                    forceRedraw: true
-                ) else { return nil }
-                return PanelSnapshot(image: image, size: view.bounds.size)
+                guard let self, let view else { return nil }
+                return self.capturePreviewSwipeSnapshot(direction: direction, sourceView: view)
             }
         }
 

@@ -231,54 +231,53 @@ public enum PeriodSwipeTransitionLayout {
                 animationProfile: resolvedProfile
             )
         case .single(let visible):
-            let panelHeight: CGFloat
-            switch visible {
-            case .upper:
-                panelHeight = upperHeight
-            case .lower:
-                panelHeight = lowerHeight
-            default:
-                panelHeight = max(upperHeight, lowerHeight)
-            }
-            guard panelHeight.isFinite, panelHeight > 0 else { return nil }
-            let deltaY = boundaryBounceDistance(
+            let panelHeight = resolvedSinglePanelHeight(
+                visible: visible,
+                upperHeight: upperHeight,
+                lowerHeight: lowerHeight
+            )
+            return makeSingleContainerBounceSpec(
+                containerHeight: panelHeight,
                 swipe: swipe,
                 velocityY: velocityY,
-                containerHeight: panelHeight
-            )
-            guard deltaY != 0 else { return nil }
-            return PeriodBoundaryBounceSpec(
-                slots: [
-                    PeriodConveyorSlotFrame(role: .currentSingle, y: 0, height: panelHeight)
-                ],
-                dividerOffsetsY: [],
-                dividerHeight: 0,
-                stripHeight: panelHeight,
-                bounceDeltaY: deltaY,
-                duration: resolvedProfile.bounceDuration,
-                animationProfile: resolvedProfile
+                profile: resolvedProfile
             )
         case .multiGrid:
-            let containerHeight = max(upperHeight, lowerHeight)
-            guard containerHeight.isFinite, containerHeight > 0 else { return nil }
-            let deltaY = boundaryBounceDistance(
+            return makeSingleContainerBounceSpec(
+                containerHeight: max(upperHeight, lowerHeight),
                 swipe: swipe,
                 velocityY: velocityY,
-                containerHeight: containerHeight
-            )
-            guard deltaY != 0 else { return nil }
-            return PeriodBoundaryBounceSpec(
-                slots: [
-                    PeriodConveyorSlotFrame(role: .currentSingle, y: 0, height: containerHeight)
-                ],
-                dividerOffsetsY: [],
-                dividerHeight: 0,
-                stripHeight: containerHeight,
-                bounceDeltaY: deltaY,
-                duration: resolvedProfile.bounceDuration,
-                animationProfile: resolvedProfile
+                profile: resolvedProfile
             )
         }
+    }
+
+    private static func resolvedSinglePanelHeight(
+        visible: PanelId,
+        upperHeight: CGFloat,
+        lowerHeight: CGFloat
+    ) -> CGFloat {
+        switch visible {
+        case .upper: return upperHeight
+        case .lower: return lowerHeight
+        default: return max(upperHeight, lowerHeight)
+        }
+    }
+
+    private static func makeSingleContainerBounceSpec(
+        containerHeight: CGFloat,
+        swipe: SwipeDirection,
+        velocityY: CGFloat,
+        profile: PeriodSwipeAnimationProfile
+    ) -> PeriodBoundaryBounceSpec? {
+        guard containerHeight.isFinite, containerHeight > 0 else { return nil }
+        let deltaY = boundaryBounceDistance(swipe: swipe, velocityY: velocityY, containerHeight: containerHeight)
+        guard deltaY != 0 else { return nil }
+        return PeriodBoundaryBounceSpec(
+            slots: [PeriodConveyorSlotFrame(role: .currentSingle, y: 0, height: containerHeight)],
+            dividerOffsetsY: [], dividerHeight: 0, stripHeight: containerHeight,
+            bounceDeltaY: deltaY, duration: profile.bounceDuration, animationProfile: profile
+        )
     }
 
     public static func makeStripSpec(

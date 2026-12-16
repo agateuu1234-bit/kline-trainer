@@ -18,7 +18,7 @@ struct MultiGridChartContainer<CellContent: View>: View {
     var chartSkin: AppChartSkin = .default
     let cellPeriod: (PanelId) -> Period
     let onActivateCell: (PanelId) -> Void
-    var onTogglePane: ((PanelId) -> Void)? = nil
+    var onTogglePane: ((PanelId) -> Void)?
     @ViewBuilder let cellContent: (PanelId) -> CellContent
 
     @Environment(\.colorScheme) private var colorScheme

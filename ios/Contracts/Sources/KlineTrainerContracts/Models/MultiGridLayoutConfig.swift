@@ -243,58 +243,6 @@ public struct ResolvedPadGridLayout: Equatable, Sendable {
     }
 }
 
-/// Host-testable decision gate controlling whether `TrainingView` commits a resolved layout.
-public enum PadGridSyncDecision {
-    public static func shouldApplyResolvedLayout(
-        resolved: ResolvedPadGridLayout,
-        currentPaneMode: PaneDisplayMode,
-        lastSyncKey: PadGridLayoutSyncKey?,
-        currentSyncKey: PadGridLayoutSyncKey,
-        isExplicitTrigger: Bool,
-        config: MultiGridLayoutConfig? = nil,
-        isTemporarilyZoomedFromMultiGrid: Bool = false
-    ) -> Bool {
-        if isExplicitTrigger {
-            return true
-        }
-        if isTemporarilyZoomedFromMultiGrid {
-            return lastSyncKey != currentSyncKey
-        }
-        if let config,
-           config.template(for: currentSyncKey.orientation) == nil,
-           !currentPaneMode.isMultiGrid {
-            guard let previousKey = lastSyncKey else {
-                return false
-            }
-            if previousKey.orientation != currentSyncKey.orientation {
-                return config.template(for: previousKey.orientation) != nil
-            }
-            return previousKey.desiredTemplate != currentSyncKey.desiredTemplate
-        }
-        if lastSyncKey != currentSyncKey {
-            return true
-        }
-        if resolved.usesMultiGrid && currentPaneMode != resolved.effectivePaneMode {
-            return true
-        }
-        return false
-    }
-
-    public static func isExplicitSingleCell(
-        deviceFamily: AppDeviceFamily,
-        containerSize: CGSize,
-        config: MultiGridLayoutConfig
-    ) -> Bool {
-        guard deviceFamily == .padOrDesktop,
-              containerSize.width > 0,
-              containerSize.height > 0 else {
-            return false
-        }
-        let orientation = MultiGridLayoutResolver.orientation(for: containerSize)
-        return config.template(for: orientation) == .grid1x1
-    }
-}
-
 /// Deterministic multi-grid resolver implementing Spec §2.3 Rules A/B/C and window slicing.
 public enum MultiGridLayoutResolver {
 

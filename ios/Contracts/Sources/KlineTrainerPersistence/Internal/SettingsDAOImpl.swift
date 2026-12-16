@@ -170,68 +170,49 @@ enum SettingsDAOImpl {
                 arguments: [keyBackendBaseURL]
             )
         }
+        try saveDefaultableSettings(db, settings: s)
+    }
+
+    private static func saveDefaultableSettings(_ db: Database, settings s: AppSettings) throws {
         try saveDefaultableJSONSetting(
-            db,
-            key: keyDrawingGlobalDefaults,
-            value: s.drawingGlobalDefaults.normalized(),
-            defaultValue: .default,
-            encode: { $0.encodeJSONString() }
+            db, key: keyDrawingGlobalDefaults, value: s.drawingGlobalDefaults.normalized(),
+            defaultValue: .default, encode: { $0.encodeJSONString() }
         )
         try saveDefaultableJSONSetting(
-            db,
-            key: keyChartIndicatorConfig,
-            value: s.chartIndicatorConfig.normalized(),
-            defaultValue: .default,
-            encode: { $0.encodeJSONString() }
+            db, key: keyChartIndicatorConfig, value: s.chartIndicatorConfig.normalized(),
+            defaultValue: .default, encode: { $0.encodeJSONString() }
         )
         try saveDefaultableJSONSetting(
-            db,
-            key: keyPeriodPaneConfig,
-            value: s.periodPaneConfig.normalized(),
-            defaultValue: .default,
-            encode: { $0.encodeJSONString() }
+            db, key: keyPeriodPaneConfig, value: s.periodPaneConfig.normalized(),
+            defaultValue: .default, encode: { $0.encodeJSONString() }
         )
         try saveDefaultableJSONSetting(
-            db,
-            key: keyCandleGlyphStyle,
-            value: s.candleGlyphStyle,
-            defaultValue: .default,
-            encode: { $0.rawValue }
+            db, key: keyMultiGridLayoutConfig, value: s.multiGridLayoutConfig,
+            defaultValue: .default, encode: { $0.encodeJSONString() }
         )
         try saveDefaultableJSONSetting(
-            db,
-            key: keySubChartBarStyle,
-            value: s.subChartBarStyle,
-            defaultValue: .default,
-            encode: { $0.rawValue }
+            db, key: keyPadSubChartCapacityConfig, value: s.padSubChartCapacityConfig,
+            defaultValue: .default, encode: { $0.encodeJSONString() }
+        )
+        try saveDefaultableStyleSettings(db, settings: s)
+    }
+
+    private static func saveDefaultableStyleSettings(_ db: Database, settings s: AppSettings) throws {
+        try saveDefaultableJSONSetting(
+            db, key: keyCandleGlyphStyle, value: s.candleGlyphStyle,
+            defaultValue: .default, encode: { $0.rawValue }
         )
         try saveDefaultableJSONSetting(
-            db,
-            key: keyChartSkin,
-            value: s.chartSkin,
-            defaultValue: .default,
-            encode: { $0.rawValue }
+            db, key: keySubChartBarStyle, value: s.subChartBarStyle,
+            defaultValue: .default, encode: { $0.rawValue }
         )
         try saveDefaultableJSONSetting(
-            db,
-            key: keyCopySanitizationMode,
-            value: s.copySanitizationMode,
-            defaultValue: .default,
-            encode: { $0.rawValue }
+            db, key: keyChartSkin, value: s.chartSkin,
+            defaultValue: .default, encode: { $0.rawValue }
         )
         try saveDefaultableJSONSetting(
-            db,
-            key: keyMultiGridLayoutConfig,
-            value: s.multiGridLayoutConfig,
-            defaultValue: .default,
-            encode: { $0.encodeJSONString() }
-        )
-        try saveDefaultableJSONSetting(
-            db,
-            key: keyPadSubChartCapacityConfig,
-            value: s.padSubChartCapacityConfig,
-            defaultValue: .default,
-            encode: { $0.encodeJSONString() }
+            db, key: keyCopySanitizationMode, value: s.copySanitizationMode,
+            defaultValue: .default, encode: { $0.rawValue }
         )
     }
 

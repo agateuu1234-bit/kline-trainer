@@ -5,6 +5,24 @@ import CoreGraphics
 import Foundation
 
 extension DrawingLoupeLayout {
+    struct MultiGridLoupeRequest {
+        let template: MultiGridTemplate
+        let sourcePanel: PanelId
+        let containerBounds: CGRect
+        let containerOrientation: MultiGridOrientation?
+        let handedness: LandscapeHandedness
+        let fingerPointInPanel: CGPoint?
+        let previousCorner: LoupeCorner?
+        let topSafeInset: CGFloat
+        let horizontalLeadingInset: CGFloat
+        let horizontalTrailingInset: CGFloat
+    }
+
+    struct MultiGridBandLoupeResult {
+        let frame: CGRect
+        let corner: LoupeCorner?
+    }
+
     /// 计算多宫格（`1×1`..`3×3`）下画线吸附放大镜在容器坐标系中的目标矩形：
     /// - 横屏（`containerOrientation == .landscape`）按 `template.columns` 决定：
     ///   - 1 列：沿用横屏单屏 `1/3` 宽、全高避让规则；
@@ -27,39 +45,64 @@ extension DrawingLoupeLayout {
         horizontalTrailingInset: CGFloat = 0
     ) -> CGRect? {
         multiGridLoupeResolution(
-            template: template,
-            sourcePanel: sourcePanel,
-            containerBounds: containerBounds,
-            containerOrientation: containerOrientation,
-            handedness: handedness,
-            fingerPointInPanel: fingerPointInPanel,
-            previousCorner: previousCorner,
-            topSafeInset: topSafeInset,
-            horizontalLeadingInset: horizontalLeadingInset,
-            horizontalTrailingInset: horizontalTrailingInset
+            MultiGridLoupeRequest(
+                template: template,
+                sourcePanel: sourcePanel,
+                containerBounds: containerBounds,
+                containerOrientation: containerOrientation,
+                handedness: handedness,
+                fingerPointInPanel: fingerPointInPanel,
+                previousCorner: previousCorner,
+                topSafeInset: topSafeInset,
+                horizontalLeadingInset: horizontalLeadingInset,
+                horizontalTrailingInset: horizontalTrailingInset
+            )
         )?.frame
     }
 
-    static func multiGridLoupeResolution(
-        template: MultiGridTemplate,
-        sourcePanel: PanelId,
-        containerBounds: CGRect,
-        containerOrientation: MultiGridOrientation? = nil,
-        handedness: LandscapeHandedness = .rightHanded,
-        fingerPointInPanel: CGPoint? = nil,
-        previousCorner: LoupeCorner? = nil,
-        topSafeInset: CGFloat = 24,
-        horizontalLeadingInset: CGFloat = 0,
-        horizontalTrailingInset: CGFloat = 0
-    ) -> (frame: CGRect, corner: LoupeCorner?)? {
-        guard isValidPositiveSingleRect(containerBounds),
-              containerBounds.maxX.isFinite, containerBounds.maxY.isFinite,
-              let slotIndex = template.panelIds.firstIndex(of: sourcePanel) else {
+    static func multiGridLoupeResolution(_ request: MultiGridLoupeRequest) -> MultiGridBandLoupeResult? {
+        guard isValidPositiveSingleRect(request.containerBounds),
+              request.containerBounds.maxX.isFinite, request.containerBounds.maxY.isFinite,
+              let slotIndex = request.template.panelIds.firstIndex(of: request.sourcePanel),
+              let safeRect = validatedSafeRect(
+                containerBounds: request.containerBounds,
+                leadingInset: request.horizontalLeadingInset,
+                trailingInset: request.horizontalTrailingInset
+              ) else {
             return nil
         }
 
-        let leading = positiveFiniteValue(horizontalLeadingInset)
-        let trailing = positiveFiniteValue(horizontalTrailingInset)
+        let resolvedOrientation = request.containerOrientation
+            ?? (safeRect.size.width > safeRect.size.height ? .landscape : .portrait)
+        let column = slotIndex % request.template.columns
+        let row = slotIndex / request.template.columns
+
+        switch resolvedOrientation {
+        case .landscape:
+            return landscapeMultiGridLoupeFrame(
+                columns: request.template.columns,
+                sourceColumn: column,
+                safeRect: safeRect,
+                handedness: request.handedness,
+                request: request
+            )
+        case .portrait:
+            return portraitMultiGridLoupeFrame(
+                rows: request.template.rows,
+                sourceRow: row,
+                safeRect: safeRect,
+                request: request
+            )
+        }
+    }
+
+    private static func validatedSafeRect(
+        containerBounds: CGRect,
+        leadingInset: CGFloat,
+        trailingInset: CGFloat
+    ) -> CGRect? {
+        let leading = positiveFiniteValue(leadingInset)
+        let trailing = positiveFiniteValue(trailingInset)
         let safeRect = CGRect(
             x: containerBounds.minX + leading,
             y: containerBounds.minY,
@@ -72,32 +115,7 @@ extension DrawingLoupeLayout {
               safeRect.size.height > horizontalInset * 2 else {
             return nil
         }
-
-        let resolvedOrientation = containerOrientation
-            ?? (safeRect.size.width > safeRect.size.height ? .landscape : .portrait)
-        let column = slotIndex % template.columns
-        let row = slotIndex / template.columns
-
-        switch resolvedOrientation {
-        case .landscape:
-            return landscapeMultiGridLoupeFrame(
-                columns: template.columns,
-                sourceColumn: column,
-                safeRect: safeRect,
-                handedness: handedness,
-                fingerPointInPanel: fingerPointInPanel,
-                previousCorner: previousCorner
-            )
-        case .portrait:
-            return portraitMultiGridLoupeFrame(
-                rows: template.rows,
-                sourceRow: row,
-                safeRect: safeRect,
-                fingerPointInPanel: fingerPointInPanel,
-                previousCorner: previousCorner,
-                topSafeInset: topSafeInset
-            )
-        }
+        return safeRect
     }
 
     private static func landscapeMultiGridLoupeFrame(
@@ -105,131 +123,132 @@ extension DrawingLoupeLayout {
         sourceColumn: Int,
         safeRect: CGRect,
         handedness: LandscapeHandedness,
-        fingerPointInPanel: CGPoint?,
-        previousCorner: LoupeCorner?
-    ) -> (frame: CGRect, corner: LoupeCorner?)? {
-        switch columns {
-        case 1:
-            let hysteresis: CGFloat = 20
-            let maxWidth = safeRect.size.width - horizontalInset * 2
-            let loupeHeight = safeRect.size.height - horizontalInset * 2
-            guard maxWidth > 0, loupeHeight > 0 else { return nil }
-            let deadbandSafeMaxWidth = floor(safeRect.size.width * 0.5 - horizontalInset - hysteresis - 8)
-            let oneThirdWidth = floor(safeRect.size.width / 3.0)
-            let loupeWidth = min(
-                oneThirdWidth,
-                deadbandSafeMaxWidth > 0 ? min(maxWidth, deadbandSafeMaxWidth) : maxWidth
-            )
-            guard loupeWidth > 0 else { return nil }
-            let corner = resolvedSinglePaneCorner(
-                fingerPointInPanel: fingerPointInPanel,
-                midX: safeRect.size.width * 0.5,
-                hysteresis: hysteresis,
-                previousCorner: previousCorner
-            )
-            let x = corner == .topRight
-                ? safeRect.maxX - horizontalInset - loupeWidth
-                : safeRect.minX + horizontalInset
-            let rect = CGRect(
-                x: x,
-                y: safeRect.minY + horizontalInset,
-                width: loupeWidth,
-                height: loupeHeight
-            )
-            return isValidPositiveSingleRect(rect) ? (rect, corner) : nil
-
-        case 2:
-            let targetColumn = (sourceColumn == 0) ? 1 : 0
-            guard let rect = bandLoupeRect(
-                safeRect: safeRect,
-                index: targetColumn,
-                count: 2,
-                alongColumns: true
-            ) else { return nil }
-            return (rect, nil)
-
-        default:
-            let targetColumn: Int
-            switch sourceColumn {
-            case 0, 2:
-                targetColumn = 1
-            default:
-                targetColumn = (handedness == .rightHanded) ? 0 : 2
-            }
-            guard let rect = bandLoupeRect(
-                safeRect: safeRect,
-                index: targetColumn,
-                count: 3,
-                alongColumns: true
-            ) else { return nil }
-            return (rect, nil)
+        request: MultiGridLoupeRequest
+    ) -> MultiGridBandLoupeResult? {
+        if columns == 1 {
+            return singleColumnLandscapeLoupeFrame(safeRect: safeRect, request: request)
         }
+        let count = (columns == 2) ? 2 : 3
+        let targetColumn = (columns == 2)
+            ? (sourceColumn == 0 ? 1 : 0)
+            : threeColumnLandscapeTargetColumn(sourceColumn: sourceColumn, handedness: handedness)
+        guard let rect = bandLoupeRect(
+            safeRect: safeRect,
+            index: targetColumn,
+            count: count,
+            alongColumns: true
+        ) else {
+            return nil
+        }
+        return MultiGridBandLoupeResult(frame: rect, corner: nil)
+    }
+
+    private static func threeColumnLandscapeTargetColumn(
+        sourceColumn: Int,
+        handedness: LandscapeHandedness
+    ) -> Int {
+        switch sourceColumn {
+        case 0, 2:
+            return 1
+        default:
+            return (handedness == .rightHanded) ? 0 : 2
+        }
+    }
+
+    private static func singleColumnLandscapeLoupeFrame(
+        safeRect: CGRect,
+        request: MultiGridLoupeRequest
+    ) -> MultiGridBandLoupeResult? {
+        let hysteresis: CGFloat = 20
+        let maxWidth = safeRect.size.width - horizontalInset * 2
+        let loupeHeight = safeRect.size.height - horizontalInset * 2
+        guard maxWidth > 0, loupeHeight > 0 else { return nil }
+        let deadbandSafeMaxWidth = floor(safeRect.size.width * 0.5 - horizontalInset - hysteresis - 8)
+        let cap = deadbandSafeMaxWidth > 0 ? min(maxWidth, deadbandSafeMaxWidth) : maxWidth
+        let loupeWidth = min(floor(safeRect.size.width / 3.0), cap)
+        guard loupeWidth > 0 else { return nil }
+        let corner = resolvedSinglePaneCorner(
+            fingerPointInPanel: request.fingerPointInPanel,
+            midX: safeRect.size.width * 0.5,
+            hysteresis: hysteresis,
+            previousCorner: request.previousCorner
+        )
+        let x = (corner == .topRight)
+            ? safeRect.maxX - horizontalInset - loupeWidth
+            : safeRect.minX + horizontalInset
+        let rect = CGRect(
+            x: x,
+            y: safeRect.minY + horizontalInset,
+            width: loupeWidth,
+            height: loupeHeight
+        )
+        return isValidPositiveSingleRect(rect) ? MultiGridBandLoupeResult(frame: rect, corner: corner) : nil
     }
 
     private static func portraitMultiGridLoupeFrame(
         rows: Int,
         sourceRow: Int,
         safeRect: CGRect,
-        fingerPointInPanel: CGPoint?,
-        previousCorner: LoupeCorner?,
-        topSafeInset: CGFloat
-    ) -> (frame: CGRect, corner: LoupeCorner?)? {
-        switch rows {
-        case 1:
-            let topClearance = max(positiveFiniteValue(topSafeInset, fallback: 24) + 4, 28)
-            let loupeWidth = safeRect.size.width - horizontalInset * 2
-            let availableVertical = safeRect.size.height - topClearance - bottomInset
-            let loupeHeight = min(floor(safeRect.size.height / 3.0), availableVertical)
-            guard loupeWidth > 0, availableVertical > 0, loupeHeight > 0 else {
-                return nil
-            }
-            let corner = resolvedPortraitPlacement(
-                fingerPointInPanel: fingerPointInPanel,
-                midY: safeRect.size.height * 0.5,
-                hysteresis: 20,
-                previousCorner: previousCorner
-            )
-            let minAllowedY = safeRect.minY + topClearance
-            let maxAllowedY = safeRect.maxY - bottomInset - loupeHeight
-            let y = corner == .bottomFullWidth
-                ? max(minAllowedY, maxAllowedY)
-                : min(minAllowedY, max(safeRect.minY, maxAllowedY))
-            let rect = CGRect(
-                x: safeRect.minX + horizontalInset,
-                y: y,
-                width: loupeWidth,
-                height: loupeHeight
-            )
-            return isValidPositiveSingleRect(rect) ? (rect, corner) : nil
-
-        case 2:
-            let targetRow = (sourceRow == 0) ? 1 : 0
-            guard let rect = bandLoupeRect(
-                safeRect: safeRect,
-                index: targetRow,
-                count: 2,
-                alongColumns: false
-            ) else { return nil }
-            return (rect, nil)
-
-        default:
-            let targetRow: Int
-            switch sourceRow {
-            case 2:
-                targetRow = 1
-            case 1:
-                targetRow = 0
-            default:
-                targetRow = 1
-            }
-            guard let rect = bandLoupeRect(
-                safeRect: safeRect,
-                index: targetRow,
-                count: 3,
-                alongColumns: false
-            ) else { return nil }
-            return (rect, nil)
+        request: MultiGridLoupeRequest
+    ) -> MultiGridBandLoupeResult? {
+        if rows == 1 {
+            return singleRowPortraitLoupeFrame(safeRect: safeRect, request: request)
         }
+        let count = (rows == 2) ? 2 : 3
+        let targetRow = (rows == 2)
+            ? (sourceRow == 0 ? 1 : 0)
+            : threeRowPortraitTargetRow(sourceRow: sourceRow)
+        guard let rect = bandLoupeRect(
+            safeRect: safeRect,
+            index: targetRow,
+            count: count,
+            alongColumns: false
+        ) else {
+            return nil
+        }
+        return MultiGridBandLoupeResult(frame: rect, corner: nil)
+    }
+
+    private static func threeRowPortraitTargetRow(sourceRow: Int) -> Int {
+        switch sourceRow {
+        case 2:
+            return 1
+        case 1:
+            return 0
+        default:
+            return 1
+        }
+    }
+
+    private static func singleRowPortraitLoupeFrame(
+        safeRect: CGRect,
+        request: MultiGridLoupeRequest
+    ) -> MultiGridBandLoupeResult? {
+        let topClearance = max(positiveFiniteValue(request.topSafeInset, fallback: 24) + 4, 28)
+        let loupeWidth = safeRect.size.width - horizontalInset * 2
+        let availableVertical = safeRect.size.height - topClearance - bottomInset
+        let loupeHeight = min(floor(safeRect.size.height / 3.0), availableVertical)
+        guard loupeWidth > 0, availableVertical > 0, loupeHeight > 0 else {
+            return nil
+        }
+        let corner = resolvedPortraitPlacement(
+            fingerPointInPanel: request.fingerPointInPanel,
+            midY: safeRect.size.height * 0.5,
+            hysteresis: 20,
+            previousCorner: request.previousCorner
+        )
+        let minAllowedY = safeRect.minY + topClearance
+        let maxAllowedY = safeRect.maxY - bottomInset - loupeHeight
+        let y = (corner == .bottomFullWidth)
+            ? max(minAllowedY, maxAllowedY)
+            : min(minAllowedY, max(safeRect.minY, maxAllowedY))
+        let rect = CGRect(
+            x: safeRect.minX + horizontalInset,
+            y: y,
+            width: loupeWidth,
+            height: loupeHeight
+        )
+        return isValidPositiveSingleRect(rect) ? MultiGridBandLoupeResult(frame: rect, corner: corner) : nil
     }
 
     private static func bandLoupeRect(

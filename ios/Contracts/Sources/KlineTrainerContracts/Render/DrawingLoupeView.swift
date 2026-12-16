@@ -370,7 +370,7 @@ struct DrawingLoupeHostView: UIViewRepresentable {
     var horizontalTrailingInset: CGFloat = 0
     var singlePanePeriodBarHeight: CGFloat = 0
     var handedness: LandscapeHandedness = .rightHanded
-    var zoomedPanelFrame: CGRect? = nil
+    var zoomedPanelFrame: CGRect?
 
     func makeCoordinator() -> Coordinator {
         let coordinator = Coordinator(
@@ -382,9 +382,11 @@ struct DrawingLoupeHostView: UIViewRepresentable {
             horizontalLeadingInset: horizontalLeadingInset,
             horizontalTrailingInset: horizontalTrailingInset
         )
-        coordinator.singlePanePeriodBarHeight = singlePanePeriodBarHeight
-        coordinator.handedness = handedness
-        coordinator.zoomedPanelFrame = zoomedPanelFrame
+        coordinator.applyConfiguration(
+            handedness: handedness,
+            zoomedPanelFrame: zoomedPanelFrame,
+            singlePanePeriodBarHeight: singlePanePeriodBarHeight
+        )
         return coordinator
     }
 
@@ -400,9 +402,11 @@ struct DrawingLoupeHostView: UIViewRepresentable {
         coordinator.deviceFamily = deviceFamily
         coordinator.horizontalLeadingInset = horizontalLeadingInset
         coordinator.horizontalTrailingInset = horizontalTrailingInset
-        coordinator.singlePanePeriodBarHeight = singlePanePeriodBarHeight
-        coordinator.handedness = handedness
-        coordinator.zoomedPanelFrame = zoomedPanelFrame
+        coordinator.applyConfiguration(
+            handedness: handedness,
+            zoomedPanelFrame: zoomedPanelFrame,
+            singlePanePeriodBarHeight: singlePanePeriodBarHeight
+        )
         container.onBoundsChange = { [weak coordinator] in
             coordinator?.reapplyCurrentState()
         }
@@ -425,9 +429,11 @@ struct DrawingLoupeHostView: UIViewRepresentable {
         coordinator.deviceFamily = deviceFamily
         coordinator.horizontalLeadingInset = horizontalLeadingInset
         coordinator.horizontalTrailingInset = horizontalTrailingInset
-        coordinator.singlePanePeriodBarHeight = singlePanePeriodBarHeight
-        coordinator.handedness = handedness
-        coordinator.zoomedPanelFrame = zoomedPanelFrame
+        coordinator.applyConfiguration(
+            handedness: handedness,
+            zoomedPanelFrame: zoomedPanelFrame,
+            singlePanePeriodBarHeight: singlePanePeriodBarHeight
+        )
         uiView.onBoundsChange = { [weak coordinator] in
             coordinator?.reapplyCurrentState()
         }
@@ -455,7 +461,7 @@ struct DrawingLoupeHostView: UIViewRepresentable {
         var horizontalTrailingInset: CGFloat
         var singlePanePeriodBarHeight: CGFloat = 0
         var handedness: LandscapeHandedness = .rightHanded
-        var zoomedPanelFrame: CGRect? = nil
+        var zoomedPanelFrame: CGRect?
         var previousSinglePaneCorner: LoupeCorner?
 
         init(
@@ -519,16 +525,8 @@ struct DrawingLoupeHostView: UIViewRepresentable {
                 )
             case .single(let visiblePanel):
                 guard state.sourcePanel == visiblePanel else { return nil }
-                let candidatePanelFrame: CGRect?
-                if visiblePanel == .upper {
-                    candidatePanelFrame = upperFrame
-                } else if visiblePanel == .lower {
-                    candidatePanelFrame = lowerFrame
-                } else {
-                    candidatePanelFrame = zoomedPanelFrame
-                }
                 guard let visibleFrame = DrawingLoupeLayout.resolvedSinglePanelFrame(
-                    panelFrame: candidatePanelFrame,
+                    panelFrame: resolvedCandidateSingleFrame(for: visiblePanel),
                     containerBounds: container.bounds,
                     horizontalLeadingInset: horizontalLeadingInset,
                     horizontalTrailingInset: horizontalTrailingInset,
@@ -541,23 +539,11 @@ struct DrawingLoupeHostView: UIViewRepresentable {
                 previousSinglePaneCorner = resolved.corner
                 return resolved.frame
             case .multiGrid(let template):
-                guard let resolved = DrawingLoupeLayout.multiGridLoupeResolution(
+                return resolvedMultiGridLoupeFrame(
                     template: template,
-                    sourcePanel: state.sourcePanel,
-                    containerBounds: container.bounds,
-                    containerOrientation: nil,
-                    handedness: handedness,
-                    fingerPointInPanel: state.focalPointInPanel,
-                    previousCorner: previousSinglePaneCorner,
-                    topSafeInset: state.topSafeInset,
-                    horizontalLeadingInset: horizontalLeadingInset,
-                    horizontalTrailingInset: horizontalTrailingInset
-                ) else {
-                    previousSinglePaneCorner = nil
-                    return nil
-                }
-                previousSinglePaneCorner = resolved.corner
-                return resolved.frame
+                    state: state,
+                    containerBounds: container.bounds
+                )
             }
         }
     }

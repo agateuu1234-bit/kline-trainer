@@ -77,16 +77,14 @@ struct PeriodSwipeMultiGridLayoutTests {
                     swipe: .up,
                     containerSize: size,
                     reduceMotion: false,
-                    velocityY: 200,
-                    animationProfile: standardProfile
+                    motion: MultiGridStripMotion(velocityY: 200, animationProfile: standardProfile)
                 ))
                 let specSlow = try #require(PeriodSwipeMultiGridLayout.makeMultiGridStripSpec(
                     template: template,
                     swipe: .up,
                     containerSize: size,
                     reduceMotion: false,
-                    velocityY: 200,
-                    animationProfile: slowProfile
+                    motion: MultiGridStripMotion(velocityY: 200, animationProfile: slowProfile)
                 ))
 
                 let bounceStandard = try #require(PeriodSwipeMultiGridLayout.makeMultiGridBoundaryBounceSpec(
@@ -203,11 +201,8 @@ struct PeriodSwipeMultiGridLayoutTests {
             swipe: .up,
             containerSize: CGSize(width: 768, height: 801),
             reduceMotion: false,
-            velocityY: 200,
-            animationProfile: profile,
-            upperRowHeight: 400,
-            lowerRowHeight: 400,
-            dividerHeight: 1
+            motion: MultiGridStripMotion(velocityY: 200, animationProfile: profile),
+            dualRowMetrics: MultiGridDualRowMetrics(upperHeight: 400, lowerHeight: 400, dividerHeight: 1)
         ))
         let expectedRoles: [PeriodConveyorSlotRole] = [.exitingUpper, .newUpper, .newLower]
         #expect(spec.slots.map { $0.role } == expectedRoles)
