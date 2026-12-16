@@ -60,6 +60,10 @@ extension IndicatorLegendLayout {
         static let fusedLeadingPeriodReserve: CGFloat = 54
         static let fusedTrailingToggleReserve: CGFloat = 32
         static let fusedMinSingleRowHeight: CGFloat = 24
+        static let compactFontSize: CGFloat = 8.5
+        static let compactItemGap: CGFloat = 4
+        static let compactFusedLeadingPeriodReserve: CGFloat = 42
+        static let compactFusedTrailingToggleReserve: CGFloat = 38
         static let minInteractiveBandHeight: CGFloat = 14
     }
 
@@ -73,8 +77,12 @@ extension IndicatorLegendLayout {
         return width
     }
 
-    public static func singleRowContentWidth(_ items: [IndicatorLegendItem]) -> CGFloat {
-        rowItemsWidth(items)
+    public static func singleRowContentWidth(
+        _ items: [IndicatorLegendItem],
+        fontSize: CGFloat = 10,
+        itemGap: CGFloat = 8
+    ) -> CGFloat {
+        rowItemsWidth(items, fontSize: fontSize, itemGap: itemGap)
     }
 
     public static func maxHorizontalScrollOffset(contentWidth: CGFloat, viewportWidth: CGFloat) -> CGFloat {
@@ -111,10 +119,15 @@ extension IndicatorLegendLayout {
         items: [IndicatorLegendItem],
         mainFrame: CGRect,
         hasPeriodLabel: Bool,
-        topBarStyle: MainLegendTopBarStyle = .legacyTrailingPeriod
+        topBarStyle: MainLegendTopBarStyle = .legacyTrailingPeriod,
+        compactMainLegend: Bool = false
     ) -> MainLegendBandLayout {
         if topBarStyle == .fusedLeadingPeriodTrailingToggle {
-            return resolveFusedMainBand(items: items, mainFrame: mainFrame)
+            return resolveFusedMainBand(
+                items: items,
+                mainFrame: mainFrame,
+                compactMainLegend: compactMainLegend
+            )
         }
         let effectiveHasPeriodLabel = (topBarStyle == .legendOnly) ? false : hasPeriodLabel
         return resolveLegacyMainBand(
@@ -179,12 +192,16 @@ extension IndicatorLegendLayout {
         )
     }
 
-    static func rowItemsWidth(_ items: [IndicatorLegendItem]) -> CGFloat {
+    static func rowItemsWidth(
+        _ items: [IndicatorLegendItem],
+        fontSize: CGFloat = MainLegendMetrics.fontSize,
+        itemGap: CGFloat = MainLegendMetrics.itemGap
+    ) -> CGFloat {
         guard !items.isEmpty else { return 0 }
         let totalText = items.reduce(CGFloat(0)) { partial, item in
-            partial + measureTextWidth(item.text, fontSize: MainLegendMetrics.fontSize)
+            partial + measureTextWidth(item.text, fontSize: fontSize)
         }
-        return totalText + CGFloat(max(0, items.count - 1)) * MainLegendMetrics.itemGap
+        return totalText + CGFloat(max(0, items.count - 1)) * itemGap
     }
 
     private static func bandHeight(forRowCount rowCount: Int) -> CGFloat {

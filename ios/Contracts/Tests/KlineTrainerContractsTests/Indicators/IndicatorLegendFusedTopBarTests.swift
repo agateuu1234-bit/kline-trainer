@@ -120,4 +120,33 @@ struct IndicatorLegendFusedTopBarTests {
         #expect(emptyBand.topBarRect == .zero)
         #expect(emptyBand.toggleIconRect == .zero)
     }
+
+    @Test("Compact multi-grid fused top bar uses tighter reserves and narrower content width")
+    func compactMultiGridFusedTopBarReservesAndWidth() {
+        let items = [
+            IndicatorLegendItem(text: "BOLL(20,2)", colorRole: .slot(0)),
+            IndicatorLegendItem(text: "UPPER:10.50", colorRole: .slot(1)),
+            IndicatorLegendItem(text: "MID:10.00", colorRole: .slot(2)),
+            IndicatorLegendItem(text: "LOWER:9.50", colorRole: .slot(3))
+        ]
+        let frame = CGRect(x: 0, y: 0, width: 320, height: 200)
+        let standard = IndicatorLegendLayout.resolveMainBand(
+            items: items,
+            mainFrame: frame,
+            hasPeriodLabel: true,
+            topBarStyle: .fusedLeadingPeriodTrailingToggle,
+            compactMainLegend: false
+        )
+        let compact = IndicatorLegendLayout.resolveMainBand(
+            items: items,
+            mainFrame: frame,
+            hasPeriodLabel: true,
+            topBarStyle: .fusedLeadingPeriodTrailingToggle,
+            compactMainLegend: true
+        )
+        #expect(compact.topBarRect == CGRect(x: 0, y: 0, width: 320, height: 24))
+        #expect(compact.mainScrollRect == CGRect(x: 42, y: 0, width: 240, height: 24))
+        #expect(compact.toggleIconRect == CGRect(x: 320 - 38, y: 0, width: 38, height: 24))
+        #expect(compact.mainContentWidth < standard.mainContentWidth)
+    }
 }

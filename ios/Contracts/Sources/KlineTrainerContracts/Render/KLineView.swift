@@ -40,6 +40,13 @@ public final class KLineView: UIView {
         }
     }
 
+    public var isCompactMultiGridLegend: Bool = false {
+        didSet {
+            guard isCompactMultiGridLegend != oldValue else { return }
+            setNeedsDisplay()
+        }
+    }
+
     public var showsLegacyPeriodBadge: Bool = true {
         didSet {
             guard showsLegacyPeriodBadge != oldValue else { return }

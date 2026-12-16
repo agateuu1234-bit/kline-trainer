@@ -227,6 +227,17 @@ public struct ReviewControlBar: View {
             ?? (activePanel == .upper ? upperPeriod : lowerPeriod).shortLabel
     }
 
+    static func resolvedSinglePeriodLabel(
+        visiblePanel: PanelId,
+        upperPeriod: Period,
+        lowerPeriod: Period,
+        visiblePanelPeriods: [(panel: PanelId, period: Period)]
+    ) -> String {
+        let period = visiblePanelPeriods.first(where: { $0.panel == visiblePanel })?.period
+            ?? (visiblePanel == .upper ? upperPeriod : lowerPeriod)
+        return period.shortLabel
+    }
+
     @ViewBuilder
     private var periodSelectorView: some View {
         switch paneMode {
@@ -239,7 +250,12 @@ public struct ReviewControlBar: View {
             .frame(width: 104)
             .accessibilityLabel("步进周期")
         case .single(let visiblePanel):
-            let label = (visiblePanel == .upper ? upperPeriod : lowerPeriod).shortLabel
+            let label = Self.resolvedSinglePeriodLabel(
+                visiblePanel: visiblePanel,
+                upperPeriod: upperPeriod,
+                lowerPeriod: lowerPeriod,
+                visiblePanelPeriods: effectivePanelPeriods
+            )
             singlePeriodPill(label: label)
         case .multiGrid(let template):
             let items = effectivePanelPeriods
@@ -261,11 +277,11 @@ public struct ReviewControlBar: View {
                         Button {
                             selectActivePanelAction(item.panel)
                         } label: {
-                            let prefix = "\(item.panel.slotIndex + 1). \(item.period.shortLabel)"
+                            let labelText = item.period.shortLabel
                             if item.panel == activePanel {
-                                Label(prefix, systemImage: "checkmark")
+                                Label(labelText, systemImage: "checkmark")
                             } else {
-                                Text(prefix)
+                                Text(labelText)
                             }
                         }
                     }

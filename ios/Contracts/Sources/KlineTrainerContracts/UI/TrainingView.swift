@@ -87,8 +87,9 @@ public struct TrainingView: View {
     @State private var typeRowExpanded = true      // 画线类型行收/展
     // 1a-iii 切片2 Task3：常驻样式面板替代长按卡片；面板上/下半区位置（Task4 已接 ⇅ 真行为——onTogglePosition
     // 在 .top/.bottom 间切换，DrawingStylePanel 据此镜像「参数/类型行」两大块顺序）。
-    @State private var stylePanelPosition: DrawingStylePanelPosition = .bottom
-    @State private var landscapeStylePanelSide: DrawingLandscapeDockSide = .trailing
+    @State internal var stylePanelPosition: DrawingStylePanelPosition = .bottom
+    @State internal var multiGridVerticalDock: MultiGridVerticalDockPlacement?
+    @State internal var landscapeStylePanelSide: DrawingLandscapeDockSide = .trailing
     @State private var landscapeDualUpperPanelWidth: CGFloat? = nil
     @State private var landscapePanelsContainerWidth: CGFloat? = nil
     @State private var toast = ToastState()      // §B.1：latest-wins 调度核（host-tested）
@@ -96,6 +97,7 @@ public struct TrainingView: View {
         enum Target {
             case combo(direction: PeriodDirection, swipe: SwipeDirection?, velocityY: CGFloat)
             case singlePane(Period)
+            case togglePane(PanelId)
         }
         let target: Target
         let canFinish: Bool
@@ -162,7 +164,7 @@ public struct TrainingView: View {
 
     internal var engine: TrainingEngine { lifecycle.engine }
 
-    private var layoutConfig: TrainingLayoutConfiguration {
+    internal var layoutConfig: TrainingLayoutConfiguration {
         TrainingLayoutConfiguration.resolve(
             containerSize: viewportSize,
             isRegularWidthAndHeight: horizontalSizeClass == .regular && verticalSizeClass == .regular,
@@ -239,6 +241,19 @@ public struct TrainingView: View {
             landscapeStylePanelSide = nextSide
         }
 
+        if engine.drawingSession.drawingModeActive,
+           layoutConfig.dualPaneAxis == .vertical,
+           case .multiGrid(let template) = engine.paneMode,
+           let nextDock = DrawingStylePanelLayout.resolvedPortraitMultiGridDock(
+               template: template,
+               sourcePanel: panel
+           ) {
+            if multiGridVerticalDock != nextDock {
+                multiGridVerticalDock = nextDock
+            }
+            return
+        }
+
         let nextPosition = DrawingStylePanelLayout.resolvedVerticalDockPosition(
             drawingModeActive: engine.drawingSession.drawingModeActive,
             touch: VerticalDockTouchContext(
@@ -254,7 +269,7 @@ public struct TrainingView: View {
             stylePanelPosition = nextPosition
         }
     }
-    private var activePanel: PanelId { engine.activePanel }
+    internal var activePanel: PanelId { engine.activePanel }
     private var activePanelBinding: Binding<PanelId> {
         Binding(get: { engine.activePanel }, set: { engine.setActivePanel($0) })
     }
@@ -274,10 +289,10 @@ public struct TrainingView: View {
     private var showsDrawingShell: Bool { showsTradeButtons || engine.flow.mode == .review }
     // activePanel 红框**保留原语义**（showsTradeButtons || review）——绝不可改 review-only，
     // 否则训练/replay 丢掉「当前对哪个面板下单」的唯一提示（下错面板 autosave 不可逆）。
-    private var showsActivePanelHighlight: Bool { showsTradeButtons || engine.flow.mode == .review }
+    internal var showsActivePanelHighlight: Bool { showsTradeButtons || engine.flow.mode == .review }
 
     /// 某 panel 当前下单周期（codex R2-high：买卖条捕获/比对用）。
-    private var isExplicitPadSingleCell: Bool {
+    internal var isExplicitPadSingleCell: Bool {
         PadGridSyncDecision.isExplicitSingleCell(
             deviceFamily: deviceFamily,
             containerSize: viewportSize,
@@ -285,7 +300,7 @@ public struct TrainingView: View {
         )
     }
 
-    private func currentPeriod(of id: PanelId) -> Period {
+    internal func currentPeriod(of id: PanelId) -> Period {
         engine.period(of: id)
     }
 
@@ -347,7 +362,8 @@ public struct TrainingView: View {
             lastSyncKey: lastPadGridSyncKey,
             currentSyncKey: syncKey,
             isExplicitTrigger: isExplicitTrigger,
-            config: engine.sessionMultiGridConfig
+            config: engine.sessionMultiGridConfig,
+            isTemporarilyZoomedFromMultiGrid: engine.isTemporarilyZoomedFromMultiGrid
         ) {
             lastPadGridSyncKey = syncKey
             engine.applyPadGridLayout(resolved)
@@ -395,6 +411,7 @@ public struct TrainingView: View {
     // 堵死后续画线，且没有任何 onPreferenceChange 会来解开它）。真正的卸载语义（.onDisappear）不经此
     // 方法，仍无条件调 clearAllShields()。
     private func syncPanelShields() {
+        syncPortraitMultiGridDock()
         if stylePanelWillBeVisible {
             if engine.paneMode.isMultiGrid {
                 engine.drawingSession.setStylePanelPending(panels: engine.paneMode.visiblePanels)
@@ -558,7 +575,7 @@ public struct TrainingView: View {
         .toastOverlay(toast.message)             // §B.1 复用呈现壳（消费 ToastState.message）
     }
 
-    private var activeChartSkin: AppChartSkin {
+    internal var activeChartSkin: AppChartSkin {
         lifecycle.coordinator.settings.settings.chartSkin
     }
 
@@ -600,6 +617,9 @@ public struct TrainingView: View {
             .onChange(of: lifecycle.coordinator.settings.settings.copySanitizationMode) { _, newMode in
                 engine.copySanitizationMode = newMode
             }
+            .onChange(of: lifecycle.coordinator.settings.settings.padSubChartCapacityConfig) { _, nextCapacity in
+                engine.padSubChartCapacityConfig = nextCapacity
+            }
     }
 
     private var trainingObservedContent: some View {
@@ -608,6 +628,7 @@ public struct TrainingView: View {
             engine.candleGlyphStyle = lifecycle.coordinator.settings.settings.candleGlyphStyle
             engine.subChartBarStyle = lifecycle.coordinator.settings.settings.subChartBarStyle
             engine.copySanitizationMode = lifecycle.coordinator.settings.settings.copySanitizationMode
+            engine.padSubChartCapacityConfig = lifecycle.coordinator.settings.settings.padSubChartCapacityConfig
             let initialSkin = lifecycle.coordinator.settings.settings.chartSkin
             engine.chartSkin = initialSkin
             periodSwipeController.chartSkin = initialSkin
@@ -695,7 +716,7 @@ public struct TrainingView: View {
     }
 
     private func attachSecondaryObservers<Content: View>(to content: Content) -> some View {
-        content
+        attachPadGridObservers(to: content)
         .onChange(of: engine.drawingSession.nodeDragOwner != nil) { _, isDragging in
             if isDragging { drawingSettingsPresented = false }
         }
@@ -704,7 +725,11 @@ public struct TrainingView: View {
         .onChange(of: DrawingEditRouter.isReadOnlySelection(engine: engine)) { _, _ in
             syncPanelShields()
         }
+        .onChange(of: multiGridVerticalDock) { _, _ in
+            syncPanelShields()
+        }
         .onChange(of: engine.paneMode) { _, _ in
+            syncPortraitMultiGridDock()
             tradeStrip = nil
             drawingSettingsPresented = false
             clearAllCrosshairs()
@@ -715,19 +740,6 @@ public struct TrainingView: View {
             drawingSettingsPresented = false
             clearAllCrosshairs()
             lifecycle.autosave(immediate: false)
-        }
-        .onChange(of: viewportSize) { _, _ in
-            refreshLandscapeIslandEdge()
-            syncPadGridLayout(isExplicitTrigger: false)
-        }
-        .onChange(of: horizontalSizeClass) { _, _ in
-            syncPadGridLayout(isExplicitTrigger: false)
-        }
-        .onChange(of: engine.sessionMultiGridConfig) { _, _ in
-            syncPadGridLayout(isExplicitTrigger: false)
-        }
-        .onChange(of: engine.sessionPeriodOrder) { _, _ in
-            syncPadGridLayout(isExplicitTrigger: false)
         }
         .onChange(of: scenePhase) { _, newPhase in
             handleScenePhaseChange(newPhase)
@@ -758,10 +770,28 @@ public struct TrainingView: View {
         .onDisappear {
             clearAllCrosshairs()
             pendingDraftPeriodSwitch = nil
+            engine.drawingSession.setDraftSwitchAlertShieldActive(false)
             periodSwipeController.cancelTransition()
             engine.drawingSession.clearAllShields()
             engine.drawingSession.clearTextInputShields()
         }
+    }
+
+    private func attachPadGridObservers<Content: View>(to content: Content) -> some View {
+        content
+            .onChange(of: viewportSize) { _, _ in
+                refreshLandscapeIslandEdge()
+                syncPadGridLayout(isExplicitTrigger: false)
+            }
+            .onChange(of: horizontalSizeClass) { _, _ in
+                syncPadGridLayout(isExplicitTrigger: false)
+            }
+            .onChange(of: engine.sessionMultiGridConfig) { _, _ in
+                syncPadGridLayout(isExplicitTrigger: false)
+            }
+            .onChange(of: engine.sessionPeriodOrder) { _, _ in
+                syncPadGridLayout(isExplicitTrigger: false)
+            }
     }
 
     private var trainingStackWithOverlays: some View {
@@ -811,6 +841,7 @@ public struct TrainingView: View {
                 globalConfig: lifecycle.coordinator.settings.settings.periodPaneConfig,
                 globalMultiGridConfig: lifecycle.coordinator.settings.settings.multiGridLayoutConfig,
                 chartSkin: activeChartSkin,
+                settings: lifecycle.coordinator.settings,
                 onFlushAutosave: { lifecycle.autosave(immediate: true) },
                 onMultiGridConfigChanged: { _ in syncPadGridLayout(isExplicitTrigger: true) }
             )
@@ -1348,23 +1379,11 @@ public struct TrainingView: View {
                                  DrawingEditRouter.applyPanelTextStyleMutation(mutate, engine: engine)
                              },
                              onSelectTool: { tool in DrawingEditRouter.selectOrToggleTool(tool, engine: engine) },
-                             onTogglePosition: {
-                                 if layoutConfig.isCompactLandscape || layoutConfig.dualPaneAxis == .horizontal {
-                                     landscapeStylePanelSide = landscapeStylePanelSide.toggled
-                                 } else {
-                                     stylePanelPosition = (stylePanelPosition == .bottom ? .top : .bottom)
-                                 }
-                             },
+                             onTogglePosition: { handleToggleStylePanelPosition() },
                              showsTextInputBar: showsDrawingShell && isDrawingActive && engine.drawingSession.isTextEditingActive,
                              onSelectSinglePanePeriod: { handleSelectSinglePanePeriod($0) },
                              allowsReturnToDual: !isExplicitPadSingleCell,
-                             onReturnToDual: isExplicitPadSingleCell ? nil : {
-                                 tradeStrip = nil
-                                 drawingSettingsPresented = false
-                                 if case .single(let visible) = engine.paneMode {
-                                     handleTogglePane(for: visible)
-                                 }
-                             },
+                             onReturnToDual: resolvedReturnToDualCallback,
                              periodSwipeController: periodSwipeController,
                              deviceFamily: deviceFamily,
                              dualPaneAxis: layoutConfig.dualPaneAxis,
@@ -1375,43 +1394,50 @@ public struct TrainingView: View {
                              onTogglePadPortraitHorizontalSide: {
                                  padPortraitStylePanelSideRaw = padPortraitStylePanelSide.toggled.rawValue
                              },
-                             suppressStylePanelForLoupe: DrawingStylePanelLayout.shouldSuppressForLoupe(
-                                 isCompactLandscape: layoutConfig.isCompactLandscape,
-                                 drawingModeActive: engine.drawingSession.drawingModeActive,
-                                 isLoupeActive: engine.drawingSession.isLoupeActive,
-                                 paneMode: engine.paneMode,
-                                 dualPaneAxis: layoutConfig.dualPaneAxis,
-                                 deviceFamily: deviceFamily
-                             ),
+                             suppressStylePanelForLoupe: shouldSuppressStylePanelForLoupe,
                              horizontalLeadingInset: chartHorizontalInsets.leading,
                              horizontalTrailingInset: chartHorizontalInsets.trailing,
                              bottomBarHeight: effectiveBottomBarHeight,
+                             landscapeHandedness: landscapeHandedness,
+                             multiGridVerticalDock: multiGridVerticalDock,
                              onHorizontalDualMetricsChanged: { upperWidth, totalWidth in
                                  landscapeDualUpperPanelWidth = upperWidth
                                  landscapePanelsContainerWidth = totalWidth
                              },
                              multiGridPanel: { template in
-                                 AnyView(
-                                     MultiGridChartContainer(
-                                         template: template,
-                                         paneMode: engine.paneMode,
-                                         activePanel: activePanel,
-                                         showsActivePanelHighlight: showsActivePanelHighlight,
-                                         chartSkin: activeChartSkin,
-                                         cellPeriod: { currentPeriod(of: $0) },
-                                         onActivateCell: { engine.setActivePanel($0) },
-                                         cellContent: { panel($0) }
-                                     )
-                                 )
+                                 multiGridPanelContent(template: template) { panel($0) }
                              },
+                             singlePanel: { AnyView(panel($0)) },
                              upperPanel: { panel(.upper) }, lowerPanel: { panel(.lower) })
             .defersSystemGestures(on: isDrawingActive ? .all : [.leading, .trailing])
+    }
+
+    private var shouldSuppressStylePanelForLoupe: Bool {
+        DrawingStylePanelLayout.shouldSuppressForLoupe(
+            isCompactLandscape: layoutConfig.isCompactLandscape,
+            drawingModeActive: engine.drawingSession.drawingModeActive,
+            isLoupeActive: engine.drawingSession.isLoupeActive,
+            paneMode: engine.paneMode,
+            dualPaneAxis: layoutConfig.dualPaneAxis,
+            deviceFamily: deviceFamily
+        )
+    }
+
+    private var resolvedReturnToDualCallback: (() -> Void)? {
+        guard !isExplicitPadSingleCell else { return nil }
+        return {
+            tradeStrip = nil
+            drawingSettingsPresented = false
+            if case .single(let visible) = engine.paneMode {
+                handleTogglePane(for: visible)
+            }
+        }
     }
 
     private func panel(_ id: PanelId) -> some View {
         ChartContainerView(panel: id, engine: engine, crosshairOwner: $crosshairOwner,
                            drawingTapBridge: drawingTapBridge,
-                           onTogglePane: engine.paneMode.isMultiGrid ? nil : { handleTogglePane(for: id) },
+                           onTogglePane: isExplicitPadSingleCell ? nil : { handleTogglePane(for: id) },
                            onActivatePanel: { if engine.paneMode.isMultiPanel { engine.setActivePanel(id) } },
                            periodSwipeController: periodSwipeController,
                            dualPaneAxis: layoutConfig.dualPaneAxis,
@@ -1463,20 +1489,24 @@ public struct TrainingView: View {
                     .id(TradeBoxContent.boxIdentity(panel: strip.panel, action: strip.action, tick: strip.tick))
                 }
             }
-            .overlay {
-                if !engine.paneMode.isMultiGrid,
-                   TrainingPanelHighlight.shouldShowRedBorder(
-                    showsActivePanelHighlight: showsActivePanelHighlight,
-                    paneMode: engine.paneMode,
-                    panel: id,
-                    activePanel: activePanel
-                ) {
-                    let accent = activeChartSkin == .normal
-                        ? Color.red
-                        : activeSkinPalette.skinTokens.chrome.activePanelAccent.swiftUIColor
-                    Rectangle().strokeBorder(accent.opacity(0.45), lineWidth: 2).allowsHitTesting(false)
-                }
-            }
+            .overlay { panelActiveBorderOverlay(for: id) }
+    }
+
+    @ViewBuilder
+    private func panelActiveBorderOverlay(for id: PanelId) -> some View {
+        if !engine.paneMode.isMultiGrid,
+           TrainingPanelHighlight.shouldShowRedBorder(
+            showsActivePanelHighlight: showsActivePanelHighlight,
+            paneMode: engine.paneMode,
+            panel: id,
+            activePanel: activePanel,
+            isTemporarilyZoomedFromMultiGrid: engine.isTemporarilyZoomedFromMultiGrid
+        ) {
+            let accent = activeChartSkin == .normal
+                ? Color.red
+                : activeSkinPalette.skinTokens.chrome.activePanelAccent.swiftUIColor
+            Rectangle().strokeBorder(accent.opacity(0.45), lineWidth: 2).allowsHitTesting(false)
+        }
     }
 
     private var hasBlockingDrawingModal: Bool {
@@ -1556,8 +1586,16 @@ public struct TrainingView: View {
         crosshairSyncBridge.clear()
     }
 
-    private func handleTogglePane(for panel: PanelId) {
+    internal func handleTogglePane(for panel: PanelId) {
         guard !isExplicitPadSingleCell else { return }
+        if requestPeriodSwitchIfNeeded(.togglePane(panel)) { return }
+        performTogglePane(for: panel)
+    }
+
+    private func performTogglePane(for panel: PanelId) {
+        tradeStrip = nil
+        drawingSettingsPresented = false
+        clearAllCrosshairs()
         periodSwipeController.cancelTransition()
         if engine.togglePaneMode(for: panel) == .stayedSingleOnlyOnePeriod {
             presentToast("当前训练集仅 1 个可用周期，保持单屏显示")
@@ -1601,21 +1639,32 @@ public struct TrainingView: View {
     private func attachDraftPeriodSwitchAlert<Content: View>(to content: Content) -> some View {
         content.alert("当前有未完成的划线草稿", isPresented: Binding(
             get: { pendingDraftPeriodSwitch != nil },
-            set: { if !$0 { pendingDraftPeriodSwitch = nil } }
+            set: {
+                if !$0 {
+                    pendingDraftPeriodSwitch = nil
+                    engine.drawingSession.setDraftSwitchAlertShieldActive(false)
+                }
+            }
         ), presenting: pendingDraftPeriodSwitch) { draft in
             if draft.canFinish {
                 Button("完成并切换") {
                     pendingDraftPeriodSwitch = nil
+                    engine.drawingSession.setDraftSwitchAlertShieldActive(false)
                     guard DrawingEditRouter.finishPolylineDraft(engine: engine) else { return }
                     executePeriodSwitch(draft.target)
                 }
             }
             Button("放弃草稿并切换", role: .destructive) {
                 pendingDraftPeriodSwitch = nil
+                engine.drawingSession.setDraftSwitchAlertShieldActive(false)
+                if case .togglePane = draft.target {
+                    engine.drawingSession.discardPendingAnchors()
+                }
                 executePeriodSwitch(draft.target)
             }
             Button("取消", role: .cancel) {
                 pendingDraftPeriodSwitch = nil
+                engine.drawingSession.setDraftSwitchAlertShieldActive(false)
             }
         } message: { draft in
             if draft.canFinish {
@@ -1633,7 +1682,11 @@ public struct TrainingView: View {
             guard engine.canSwitchPeriodCombo(direction: direction) else { return false }
         case .singlePane(let period):
             guard engine.canSelectSinglePanePeriod(period) else { return false }
+        case .togglePane(let panel):
+            guard !isExplicitPadSingleCell else { return false }
+            guard engine.togglePaneRequiresDraftConfirmation(for: panel) else { return false }
         }
+        engine.drawingSession.setDraftSwitchAlertShieldActive(true)
         pendingDraftPeriodSwitch = PendingDraftPeriodSwitch(
             target: target,
             canFinish: DrawingEditRouter.canFinishUnfinishedDraftForPeriodSwitch(engine: engine)
@@ -1656,6 +1709,8 @@ public struct TrainingView: View {
             clearAllCrosshairs()
             engine.selectSinglePanePeriod(period)
             lifecycle.autosave(immediate: true)
+        case .togglePane(let panel):
+            performTogglePane(for: panel)
         }
     }
 
@@ -1836,15 +1891,19 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
     var horizontalLeadingInset: CGFloat = 0
     var horizontalTrailingInset: CGFloat = 0
     var bottomBarHeight: CGFloat = BottomBarMetrics.height
+    var landscapeHandedness: LandscapeHandedness = .rightHanded
+    var multiGridVerticalDock: MultiGridVerticalDockPlacement?
     var onHorizontalDualMetricsChanged: ((CGFloat?, CGFloat?) -> Void)? = nil
     var multiGridPanel: ((MultiGridTemplate) -> AnyView)? = nil
+    var singlePanel: ((PanelId) -> AnyView)?
     @ViewBuilder let upperPanel: () -> Upper
     @ViewBuilder let lowerPanel: () -> Lower
-    @State private var upperPanelChartFrame: CGRect?
-    @State private var lowerPanelChartFrame: CGRect?
-    @State private var multiGridPanelFrames: [PanelId: CGRect] = [:]
-    @State private var stylePanelChartFrame: CGRect?
-    @State private var textInputChartFrame: CGRect?
+    @State internal var upperPanelChartFrame: CGRect?
+    @State internal var lowerPanelChartFrame: CGRect?
+    @State internal var zoomedSinglePanelChartFrame: CGRect?
+    @State internal var multiGridPanelFrames: [PanelId: CGRect] = [:]
+    @State internal var stylePanelChartFrame: CGRect?
+    @State internal var textInputChartFrame: CGRect?
     @State private var panelsAreaWidth: CGFloat = 0
 
     @ViewBuilder
@@ -1901,14 +1960,19 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
     }
 
     private var singlePaneTopClearance: CGFloat {
-        (!usesHorizontalSideDock && stylePanelPosition == .top && engine.paneMode != .dual) ? singlePanePeriodBarHeight : 0
+        guard case .single = engine.paneMode,
+              !usesHorizontalSideDock,
+              stylePanelPosition == .top else {
+            return 0
+        }
+        return singlePanePeriodBarHeight
     }
 
     @ViewBuilder
-    private var stylePanelCard: some View {
+    var stylePanelCard: some View {
         DrawingStylePanel(session: engine.drawingSession, scheme: scheme,
                           chartSkin: chartSkin,
-                          position: stylePanelPosition,
+                          position: resolvedStylePanelPosition,
                           style: style, styleEnabled: styleEnabled, toolType: toolType,
                           textStyle: textStyle,
                           onStyleChange: onStyleChange,
@@ -1916,7 +1980,7 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
                           onSelectTool: onSelectTool, onTogglePosition: onTogglePosition,
                           isCompactLandscape: isCompactLandscape,
                           isHorizontalSideDocked: !isCompactLandscape && dualPaneAxis == .horizontal,
-                          isVerticalMidlineDocked: usesPadVerticalMidlineDock,
+                          isVerticalMidlineDocked: usesPadVerticalMidlineDock || portraitMultiGridRowDockTemplate != nil,
                           isPadPortraitSideLocked: usesPadPortraitSideLock,
                           onToggleHorizontalSide: usesPadPortraitSideLock ? onTogglePadPortraitHorizontalSide : nil,
                           compactLandscapeWidth: compactLandscapeStylePanelWidth)
@@ -1931,6 +1995,7 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
                 }
                 .id(stylePanelShieldIdentity)
                 .id(usesPadPortraitSideLock ? padPortraitStylePanelSide : .trailing)
+                .id(portraitMultiGridRowDockTemplate != nil ? multiGridVerticalDock : nil)
             )
             // 真机修复：仅切 .overlay(alignment:) 且面板尺寸不变时，GeometryReader 仅原点变化可能不重跑闭包；
             // 叠加 iOS 16+ 单参 .onGeometryChange(for: CGRect.self) 监听 .named("chart") 坐标原点+尺寸，
@@ -1953,7 +2018,7 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
     }
 
     @ViewBuilder
-    private var dualPanelsView: some View {
+    var dualPanelsView: some View {
         let dualLayout = dualPaneAxis == .horizontal
             ? AnyLayout(HStackLayout(spacing: 0))
             : AnyLayout(VStackLayout(spacing: 0))
@@ -1970,22 +2035,7 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
                 singlePanePeriodBar
             }
             ZStack(alignment: .top) {
-                switch engine.paneMode {
-                case .dual:
-                    dualPanelsView
-                case .single(.upper):
-                    upperPanelWithFrameTracking
-                case .single(.lower):
-                    lowerPanelWithFrameTracking
-                case .single:
-                    EmptyView()
-                case .multiGrid(let template):
-                    if deviceFamily == .padOrDesktop {
-                        multiGridPanel?(template)
-                    } else {
-                        dualPanelsView
-                    }
-                }
+                activePaneContent
                 conveyorOverlay
             }
             .onGeometryChange(for: CGFloat.self) { proxy in
@@ -2001,9 +2051,7 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
             .padding(.leading, horizontalLeadingInset)
             .padding(.trailing, horizontalTrailingInset)
         }
-        .overlay(alignment: stylePanelOverlayAlignment) {
-            stylePanelOverlayContent
-        }
+        .overlay(alignment: stylePanelOverlayAlignment) { stylePanelOverlayContent }
         .accessibilityIdentifier("chartPanels")
         .overlay(alignment: .bottom) {
             if showsTextInputBar {
@@ -2035,17 +2083,15 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
                 paneMode: engine.paneMode,
                 dualAxis: dualPaneAxis,
                 deviceFamily: deviceFamily,
-                horizontalLeadingInset: horizontalLeadingInset, horizontalTrailingInset: horizontalTrailingInset,
-                singlePanePeriodBarHeight: singlePanePeriodBarHeight
+                horizontalLeadingInset: horizontalLeadingInset,
+                horizontalTrailingInset: horizontalTrailingInset,
+                singlePanePeriodBarHeight: singlePanePeriodBarHeight,
+                handedness: landscapeHandedness,
+                zoomedPanelFrame: zoomedSinglePanelChartFrame
             )
             .allowsHitTesting(false)
         }
-        // `.coordinateSpace(name: "chart")` 必须包住上述全部 `.overlay(...)`（stylePanelCard 与 DrawingTextInputBar）；
-        // 若只包内层主内容而不包 overlay，overlay 里的 `frame(in: .named("chart"))` 会找不到命名空间而回退到 `.global`，
-        // 叠加顶栏偏移导致 `.bottom` 下方隐形死区与 `.top` 时下面板顶部 1/8 残盾。
         .coordinateSpace(name: "chart")
-        // 三个 frame **任一**变化都重算盾：不假设 preference 的到达顺序（切片1 只在 shield frame 变化时算、
-        // 把 panel frame 当已知值读——若 panel frame 后到，盾会被算成 nil 并永远停在那，是一条靠收敛顺序侥幸的隐患）。
         .onPreferenceChange(DrawingUpperPanelFrameKey.self) {
             upperPanelChartFrame = $0
             refreshShields()
@@ -2061,6 +2107,11 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
             refreshShields()
             refreshTextInputShields()
         }
+        .onPreferenceChange(SingleZoomedPanelFrameKey.self) {
+            zoomedSinglePanelChartFrame = $0
+            refreshShields()
+            refreshTextInputShields()
+        }
         .onPreferenceChange(DrawingShieldFrameKey.self) {
             stylePanelChartFrame = stylePanelVisible ? $0 : nil
             refreshShields()
@@ -2069,25 +2120,15 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
             textInputChartFrame = $0
             refreshTextInputShields()
         }
-        // codex R2-medium：`.pending` 的唯一退出路径是上面三条 onPreferenceChange——但 SwiftUI 只在**新值
-        // 与旧值不相等**时才回调它们。切 stylePanelPosition（.top⇄.bottom）在容器高度恰等于「样式面板高 +
-        // 16pt 竖直 padding」时（大字号/iPad/横屏可达），overlay 未加 padding 的 frame 在两态下算出**同一个**
-        // CGRect（上/下贴边对齐退化成同一位置）——三个 preference 值全都不变，三条 onPreferenceChange 一条都
-        // 不触发，refreshShields() 从此再也不会重跑；而 TrainingView.syncPanelShields() 在此之前已把两面板摁
-        // 进 `.pending`，于是永远卡住（见 DrawingSession.setStylePanelVisible 文档注释）。`.task(id:)` 在
-        // id **变化后**独立重跑，不依赖三个 preference 是否真的变了——几何真变时 preference 那条已经跑过
-        // 一次，这里只是无害的幂等重算；几何未变时（本 bug 场景）@State 里缓存的三帧仍是正确值，正是这条
-        // 负责用它们把 .pending 收敛掉。两个 id 各自独立触发，覆盖「位置切换」与「面板可见性切换」两类
-        // 可能不改几何却需要重新收敛的转场。
         .task(id: stylePanelPosition) { refreshShields() }
+        .task(id: multiGridVerticalDock) { refreshShields() }
         .task(id: landscapeStylePanelSide) { refreshShields() }
         .task(id: padPortraitStylePanelSide) { refreshShields() }
         .task(id: suppressStylePanelForLoupe) { refreshShields() }
+        .task(id: engine.drawingSession.isLoupeActive) { refreshShields() }
         .task(id: stylePanelVisible) { refreshShields() }
         .onChange(of: stylePanelVisible) { _, visible in
-            if !visible {
-                stylePanelChartFrame = nil
-            }
+            if !visible { stylePanelChartFrame = nil }
             refreshShields()
         }
         .task(id: dualPaneAxis) {
@@ -2097,25 +2138,7 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
         }
         .task(id: showsTextInputBar) { refreshTextInputShields() }
         .onChange(of: engine.paneMode) { _, newMode in
-            periodSwipeController?.cancelTransition()
-            let visibleSet = Set(newMode.visiblePanels)
-            multiGridPanelFrames = multiGridPanelFrames.filter { visibleSet.contains($0.key) }
-            switch newMode {
-            case .dual:
-                break
-            case .single(.upper):
-                lowerPanelChartFrame = nil
-            case .single(.lower):
-                upperPanelChartFrame = nil
-            case .single:
-                upperPanelChartFrame = nil
-                lowerPanelChartFrame = nil
-            case .multiGrid:
-                upperPanelChartFrame = nil
-                lowerPanelChartFrame = nil
-            }
-            refreshShields()
-            refreshTextInputShields()
+            handlePaneModeGeometryChange(newMode)
         }
     }
 
@@ -2125,68 +2148,32 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
         if stylePanelVisible {
             if usesPadVerticalMidlineDock {
                 padVerticalMidlineDockedStylePanel
+            } else if let template = portraitMultiGridRowDockTemplate {
+                padPortraitMultiGridRowDockedStylePanel(template: template)
             } else {
                 stylePanelCard
             }
         }
     }
 
-    private var padVerticalMidlineDockedStylePanel: some View {
-        GeometryReader { geo in
-            let halfHeight = max(0, (geo.size.height - 1) * 0.5)
-            let isLeading = padPortraitStylePanelSide == .leading
-            let sideAlignment: HorizontalAlignment = isLeading ? .leading : .trailing
-            let topFrameAlignment: Alignment = isLeading ? .bottomLeading : .bottomTrailing
-            let bottomFrameAlignment: Alignment = isLeading ? .topLeading : .topTrailing
-            VStack(alignment: sideAlignment, spacing: 0) {
-                if stylePanelPosition == .top {
-                    VStack(alignment: sideAlignment, spacing: 0) {
-                        Spacer(minLength: 0)
-                        stylePanelCard
-                    }
-                    .frame(height: halfHeight, alignment: topFrameAlignment)
-                    .frame(maxWidth: .infinity, alignment: topFrameAlignment)
-                    Spacer(minLength: 0)
-                } else {
-                    Color.clear
-                        .frame(height: halfHeight + 1)
-                        .allowsHitTesting(false)
-                    stylePanelCard
-                    Spacer(minLength: 0)
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: bottomFrameAlignment)
+    var upperPanelWithFrameTracking: some View {
+        trackedChartPanelFrame(upperPanel(), key: DrawingUpperPanelFrameKey.self) { newFrame in
+            upperPanelChartFrame = newFrame
+            onHorizontalDualMetricsChanged?(
+                newFrame.width > 0 ? newFrame.width : nil,
+                panelsAreaWidth > 0 ? panelsAreaWidth : nil
+            )
+            refreshShields()
+            refreshTextInputShields()
         }
     }
 
-    private var upperPanelWithFrameTracking: some View {
-        upperPanel()
-            .background(GeometryReader { p in Color.clear
-                .preference(key: DrawingUpperPanelFrameKey.self, value: p.frame(in: .named("chart"))) })
-            .onGeometryChange(for: CGRect.self) { proxy in
-                proxy.frame(in: .named("chart"))
-            } action: { newFrame in
-                upperPanelChartFrame = newFrame
-                onHorizontalDualMetricsChanged?(
-                    newFrame.width > 0 ? newFrame.width : nil,
-                    panelsAreaWidth > 0 ? panelsAreaWidth : nil
-                )
-                refreshShields()
-                refreshTextInputShields()
-            }
-    }
-
-    private var lowerPanelWithFrameTracking: some View {
-        lowerPanel()
-            .background(GeometryReader { p in Color.clear
-                .preference(key: DrawingLowerPanelFrameKey.self, value: p.frame(in: .named("chart"))) })
-            .onGeometryChange(for: CGRect.self) { proxy in
-                proxy.frame(in: .named("chart"))
-            } action: { newFrame in
-                lowerPanelChartFrame = newFrame
-                refreshShields()
-                refreshTextInputShields()
-            }
+    var lowerPanelWithFrameTracking: some View {
+        trackedChartPanelFrame(lowerPanel(), key: DrawingLowerPanelFrameKey.self) { newFrame in
+            lowerPanelChartFrame = newFrame
+            refreshShields()
+            refreshTextInputShields()
+        }
     }
 
     func resolvedReturnToDualAction(for visiblePanel: PanelId) -> (() -> Void)? {
@@ -2205,7 +2192,7 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
         if case .single(let visiblePanel) = engine.paneMode {
             SinglePanePeriodBar(
                 periods: engine.availableSessionPeriodOrder,
-                currentPeriod: visiblePanel == .upper ? engine.upperPanel.period : engine.lowerPanel.period,
+                currentPeriod: engine.period(of: visiblePanel),
                 onSelectPeriod: { period in
                     if let onSelectSinglePanePeriod {
                         onSelectSinglePanePeriod(period)
@@ -2214,6 +2201,7 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
                     }
                 },
                 onReturnToDual: resolvedReturnToDualAction(for: visiblePanel),
+                isTemporarilyZoomedFromMultiGrid: engine.isTemporarilyZoomedFromMultiGrid,
                 barHeight: singlePanePeriodBarHeight,
                 horizontalLeadingInset: horizontalLeadingInset,
                 horizontalTrailingInset: horizontalTrailingInset
@@ -2239,24 +2227,8 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
     }
 
     @MainActor
-    private func refreshTextInputShields() {
-        if case .multiGrid = engine.paneMode {
-            let visible = engine.paneMode.visiblePanels
-            switch DrawingShieldGeometry.resolveMultiGridTextInputShields(
-                visiblePanels: visible,
-                showsTextInputBar: showsTextInputBar,
-                overlayFrame: textInputChartFrame,
-                panelFrames: multiGridPanelFrames
-            ) {
-            case .clearAll:
-                engine.drawingSession.clearTextInputShields()
-            case .pendingAll:
-                engine.drawingSession.setTextInputShieldPending(panels: visible)
-            case .resolved(let shields):
-                engine.drawingSession.applyResolvedTextInputShields(shields)
-            }
-            return
-        }
+    func refreshTextInputShields() {
+        if refreshMultiGridOrZoomedTextInputShieldsIfNeeded() { return }
         let panelFrames = validatedPanelFramesForShields()
         switch DrawingShieldGeometry.resolveTextInputShields(
             paneMode: engine.paneMode,
@@ -2275,30 +2247,9 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
         }
     }
 
-    /// codex 计划-R15-F1/R17-F2 唯一权威实现：判据是「计算所需的几何全部到齐」——不齐时**什么都不写**
-    /// （两面板保持 `.pending`，fail-closed），不得在缺帧时写 `.unshielded`（那正是裸奔窗口）。
-    /// 判据是**几何相交**，不是「面板停在上/下半区就挡对应面板」——面板变高/上下切/跨越两面板时全自动正确。
-    /// `stylePanelVisible == false` → 一次清掉两面板（对齐 `setStylePanelVisible(false)`/`clearAllShields()`
-    /// 语义）；`true` 但几何未到齐 → `setStylePanelVisible(true)` 置两面板 `.pending`（fail-closed 窗口）。
     @MainActor
-    private func refreshShields() {
-        if case .multiGrid = engine.paneMode {
-            let visible = engine.paneMode.visiblePanels
-            switch DrawingShieldGeometry.resolveMultiGridStyleShields(
-                visiblePanels: visible,
-                stylePanelVisible: stylePanelVisible && !suppressStylePanelForLoupe,
-                overlayFrame: stylePanelChartFrame,
-                panelFrames: multiGridPanelFrames
-            ) {
-            case .clearAll:
-                engine.drawingSession.clearAllShields()
-            case .pendingAll:
-                engine.drawingSession.setStylePanelPending(panels: visible)
-            case .resolved(let shields):
-                engine.drawingSession.applyResolvedStyleShields(shields)
-            }
-            return
-        }
+    func refreshShields() {
+        if refreshMultiGridOrZoomedStyleShieldsIfNeeded() { return }
         let panelFrames = validatedPanelFramesForShields()
         switch DrawingShieldGeometry.resolveStyleShields(
             paneMode: engine.paneMode,

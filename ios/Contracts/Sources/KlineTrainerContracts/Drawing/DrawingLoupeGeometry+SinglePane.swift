@@ -65,7 +65,7 @@ extension DrawingLoupeLayout {
         return safeBounds
     }
 
-    private static func positiveFiniteValue(_ value: CGFloat, fallback: CGFloat = 0) -> CGFloat {
+    static func positiveFiniteValue(_ value: CGFloat, fallback: CGFloat = 0) -> CGFloat {
         (value.isFinite && value > 0) ? value : fallback
     }
 
@@ -93,7 +93,7 @@ extension DrawingLoupeLayout {
         return rect
     }
 
-    private static func isValidPositiveSingleRect(_ rect: CGRect) -> Bool {
+    static func isValidPositiveSingleRect(_ rect: CGRect) -> Bool {
         let coords = [rect.origin.x, rect.origin.y, rect.size.width, rect.size.height]
         return !rect.isNull
             && coords.allSatisfy(\.isFinite)
@@ -173,7 +173,7 @@ extension DrawingLoupeLayout {
         return (rect, corner)
     }
 
-    private static func resolvedPortraitPlacement(
+    static func resolvedPortraitPlacement(
         fingerPointInPanel: CGPoint?,
         midY: CGFloat,
         hysteresis: CGFloat,
@@ -192,7 +192,7 @@ extension DrawingLoupeLayout {
         }
     }
 
-    private static func resolvedSinglePaneCorner(
+    static func resolvedSinglePaneCorner(
         fingerPointInPanel: CGPoint?,
         midX: CGFloat,
         hysteresis: CGFloat,

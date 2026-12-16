@@ -109,6 +109,7 @@ extension TrainingSessionCoordinator {
         engine.subChartBarStyle = settings.settings.subChartBarStyle
         engine.chartSkin = settings.settings.chartSkin
         engine.copySanitizationMode = settings.settings.copySanitizationMode
+        engine.padSubChartCapacityConfig = settings.settings.padSubChartCapacityConfig
     }
 
     func resolvePeriodPaneInit(

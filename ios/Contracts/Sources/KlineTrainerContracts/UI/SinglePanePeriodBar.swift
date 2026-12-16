@@ -8,9 +8,11 @@ public enum TrainingPanelHighlight {
         showsActivePanelHighlight: Bool,
         paneMode: PaneDisplayMode,
         panel: PanelId,
-        activePanel: PanelId
+        activePanel: PanelId,
+        isTemporarilyZoomedFromMultiGrid: Bool = false
     ) -> Bool {
-        showsActivePanelHighlight && paneMode.isMultiPanel && panel == activePanel
+        guard showsActivePanelHighlight, panel == activePanel else { return false }
+        return paneMode.isMultiPanel || isTemporarilyZoomedFromMultiGrid
     }
 }
 
@@ -28,6 +30,7 @@ struct SinglePanePeriodBar: View {
     let currentPeriod: Period
     let onSelectPeriod: (Period) -> Void
     let onReturnToDual: (() -> Void)?
+    var isTemporarilyZoomedFromMultiGrid: Bool = false
     var barHeight: CGFloat = SinglePanePeriodBarMetrics.height
     var horizontalLeadingInset: CGFloat = 0
     var horizontalTrailingInset: CGFloat = 0
@@ -77,7 +80,9 @@ struct SinglePanePeriodBar: View {
                 }
                 if let onReturnToDual {
                     Button(action: onReturnToDual) {
-                        Image(systemName: "arrow.down.right.and.arrow.up.left")
+                        Image(systemName: isTemporarilyZoomedFromMultiGrid
+                              ? "square.grid.2x2"
+                              : "arrow.down.right.and.arrow.up.left")
                             .font(.system(size: isCompactBar ? 14 : 13, weight: .semibold))
                             .foregroundStyle(.secondary)
                             .frame(width: 36, height: barHeight)
@@ -85,7 +90,7 @@ struct SinglePanePeriodBar: View {
                     }
                     .buttonStyle(.plain)
                     .padding(.trailing, 4)
-                    .accessibilityLabel("返回双屏")
+                    .accessibilityLabel(isTemporarilyZoomedFromMultiGrid ? "还原多宫格" : "返回双屏")
                     .accessibilityIdentifier("singlePaneReturnToDualButton")
                 }
             }

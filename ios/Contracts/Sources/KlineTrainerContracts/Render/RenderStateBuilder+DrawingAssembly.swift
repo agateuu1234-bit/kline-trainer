@@ -94,7 +94,8 @@ extension RenderStateBuilder {
             tick: tick,
             revealingHiddenOriginals: ctx.engine.drawingSession.revealingHiddenOriginals,
             upperPeriodOverride: ctx.options.previewPanelPeriods?.upper,
-            lowerPeriodOverride: ctx.options.previewPanelPeriods?.lower
+            lowerPeriodOverride: ctx.options.previewPanelPeriods?.lower,
+            slotPeriodOverrides: ctx.options.previewSlotPeriods
         )
         let visible = layered.entries.map(\.drawing)
         let pendingAnchors = isPreview ? [] : visiblePendingAnchors(engine: ctx.engine, panel: ctx.panel)

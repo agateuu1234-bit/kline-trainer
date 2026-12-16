@@ -894,7 +894,7 @@ struct PeriodConveyorOverlayView: UIViewRepresentable {
 @Observable
 @MainActor
 public final class PeriodSwipeTransitionController {
-    private struct OwnedSnapshotProvider {
+    struct OwnedSnapshotProvider {
         let ownerID: ObjectIdentifier?
         let provider: () -> PanelSnapshot?
     }
@@ -928,15 +928,15 @@ public final class PeriodSwipeTransitionController {
     @ObservationIgnored public var hapticsSink: (any PeriodSwipeHapticsSink)?
     @ObservationIgnored internal private(set) var generation: UInt64 = 0
     @ObservationIgnored internal private(set) var isAnimating: Bool = false
-    @ObservationIgnored internal private(set) var activeStripSpec: PeriodConveyorStripSpec?
-    @ObservationIgnored internal private(set) var activeBoundaryBounceSpec: PeriodBoundaryBounceSpec?
-    @ObservationIgnored internal private(set) var activeHorizontalStripSpec: PeriodConveyorHorizontalDualStripSpec?
-    @ObservationIgnored internal private(set) var activeHorizontalBoundaryBounceSpec: PeriodConveyorHorizontalDualBounceSpec?
-    @ObservationIgnored private var preSwitchProviders: [PanelId: OwnedSnapshotProvider] = [:]
-    @ObservationIgnored private var postSwitchProviders: [PanelId: OwnedSnapshotProvider] = [:]
+    @ObservationIgnored internal var activeStripSpec: PeriodConveyorStripSpec?
+    @ObservationIgnored internal var activeBoundaryBounceSpec: PeriodBoundaryBounceSpec?
+    @ObservationIgnored internal var activeHorizontalStripSpec: PeriodConveyorHorizontalDualStripSpec?
+    @ObservationIgnored internal var activeHorizontalBoundaryBounceSpec: PeriodConveyorHorizontalDualBounceSpec?
+    @ObservationIgnored var preSwitchProviders: [PanelId: OwnedSnapshotProvider] = [:]
+    @ObservationIgnored var postSwitchProviders: [PanelId: OwnedSnapshotProvider] = [:]
     @ObservationIgnored private var previewProviders: [PanelId: OwnedPreviewProvider] = [:]
     @ObservationIgnored private var dragSession: InteractiveDragSession?
-    @ObservationIgnored private weak var hostView: PeriodConveyorHostView?
+    @ObservationIgnored weak var hostView: PeriodConveyorHostView?
     @ObservationIgnored private let isReduceMotionEnabled: @MainActor () -> Bool
     @ObservationIgnored private lazy var defaultHapticsSink: SystemPeriodSwipeHapticsSink = SystemPeriodSwipeHapticsSink()
 
@@ -1033,7 +1033,7 @@ public final class PeriodSwipeTransitionController {
                 allCandles: engine.allCandles
             ) != nil
         case .single(let visible):
-            let current = (visible == .upper) ? engine.upperPanel.period : engine.lowerPanel.period
+            let current = engine.period(of: visible)
             return SessionPeriodPlanner.stepSingle(
                 current: current,
                 direction: direction,
@@ -1083,45 +1083,55 @@ public final class PeriodSwipeTransitionController {
         }
 
         let exitingSnap = captureExitingSnapshot(mode: mode, swipe: swipe)
-        let before = (engine.upperPanel.period, engine.lowerPanel.period)
+        let beforePeriods = mode.visiblePanels.map { engine.period(of: $0) }
+        let beforeWindowStart = engine.multiGridWindowStartIndex
         engine.switchPeriodCombo(direction: dir)
-        let changed = (engine.upperPanel.period, engine.lowerPanel.period) != before
-        guard changed, let exitingSnap else {
+        guard hasVerticalSwitchStateChanged(beforePeriods: beforePeriods, beforeWindowStart: beforeWindowStart, mode: mode, engine: engine),
+              let exitingSnap else {
             cancelTransition()
             return
         }
         emitCommitHaptic(config: config)
+        playVerticalConveyorSwitch(mode: mode, swipe: swipe, exiting: exitingSnap, velocityY: velocityY, profile: profile)
+    }
 
-        guard let payload = capturePostSwitchPayload(mode: mode, swipe: swipe, exiting: exitingSnap) else {
+    private func hasVerticalSwitchStateChanged(
+        beforePeriods: [Period],
+        beforeWindowStart: Int,
+        mode: PaneDisplayMode,
+        engine: TrainingEngine
+    ) -> Bool {
+        let afterPeriods = engine.paneMode.visiblePanels.map { engine.period(of: $0) }
+        return engine.paneMode != mode
+            || afterPeriods != beforePeriods
+            || engine.multiGridWindowStartIndex != beforeWindowStart
+    }
+
+    private func playVerticalConveyorSwitch(
+        mode: PaneDisplayMode,
+        swipe: SwipeDirection,
+        exiting: PanelSnapshot,
+        velocityY: CGFloat,
+        profile: PeriodSwipeAnimationProfile
+    ) {
+        guard let payload = capturePostSwitchPayload(mode: mode, swipe: swipe, exiting: exiting) else {
             cancelTransition()
             return
         }
-        let dividerHeight = resolvedDividerHeight(
-            paneMode: mode,
-            upperHeight: payload.upperHeight,
-            lowerHeight: payload.lowerHeight
-        )
-        guard let spec = PeriodSwipeTransitionLayout.makeStripSpec(
-            paneMode: mode,
-            swipe: swipe,
-            upperHeight: payload.upperHeight,
-            lowerHeight: payload.lowerHeight,
-            dividerHeight: dividerHeight,
-            reduceMotion: false,
-            velocityY: velocityY,
-            animationProfile: profile
+        let dividerHeight = resolvedDividerHeight(paneMode: mode, upperHeight: payload.upperHeight, lowerHeight: payload.lowerHeight)
+        guard let spec = buildVerticalStripSpec(
+            mode: mode, swipe: swipe, payload: payload,
+            dividerHeight: dividerHeight, velocityY: velocityY, profile: profile
         ) else {
             cancelTransition()
             return
         }
-
         let token = generation
         isAnimating = true
         activeStripSpec = spec
         activeBoundaryBounceSpec = nil
         activeHorizontalStripSpec = nil
         activeHorizontalBoundaryBounceSpec = nil
-
         hostView?.play(spec: spec, swipe: swipe, images: payload.images, velocityY: velocityY, token: token) { [weak self] finishedToken in
             self?.completeTransition(forToken: finishedToken)
         }
@@ -1228,6 +1238,49 @@ public final class PeriodSwipeTransitionController {
         dragSession = session
     }
 
+    private func buildVerticalStripSpec(
+        mode: PaneDisplayMode,
+        swipe: SwipeDirection,
+        payload: VerticalConveyorPayload,
+        dividerHeight: CGFloat,
+        velocityY: CGFloat,
+        profile: PeriodSwipeAnimationProfile
+    ) -> PeriodConveyorStripSpec? {
+        if case .multiGrid(let template) = mode {
+            return buildMultiGridStripSpec(
+                template: template,
+                swipe: swipe,
+                payload: payload,
+                dividerHeight: dividerHeight,
+                velocityY: velocityY,
+                profile: profile
+            )
+        }
+        return PeriodSwipeTransitionLayout.makeStripSpec(
+            paneMode: mode,
+            swipe: swipe,
+            upperHeight: payload.upperHeight,
+            lowerHeight: payload.lowerHeight,
+            dividerHeight: dividerHeight,
+            reduceMotion: false,
+            velocityY: velocityY,
+            animationProfile: profile
+        )
+    }
+
+    private func resolvedDragSwipeDirection(
+        translationY: CGFloat,
+        session: InteractiveDragSession?
+    ) -> SwipeDirection {
+        if translationY != 0 {
+            return translationY < 0 ? .up : .down
+        }
+        switch session?.mountedKind {
+        case .step(_, let s), .boundary(let s): return s
+        case .none: return .up
+        }
+    }
+
     public func endInteractiveDrag(
         translationY: CGFloat,
         velocityY: CGFloat,
@@ -1235,15 +1288,7 @@ public final class PeriodSwipeTransitionController {
     ) {
         let config = feelConfigProvider()
         let session = dragSession
-        let swipe: SwipeDirection
-        if translationY != 0 {
-            swipe = translationY < 0 ? .up : .down
-        } else {
-            switch session?.mountedKind {
-            case .step(_, let s), .boundary(let s): swipe = s
-            case .none: swipe = .up
-            }
-        }
+        let swipe = resolvedDragSwipeDirection(translationY: translationY, session: session)
         let dir = periodDirection(for: swipe)
         let hasTarget = canStep(direction: dir, engine: engine)
         let currentSnaps = session?.currentSnapshots ?? captureVisibleSnapshots(paneMode: engine.paneMode)
@@ -1255,7 +1300,6 @@ public final class PeriodSwipeTransitionController {
             containerHeight: containerHeight,
             hasTargetForCandidateDirection: hasTarget
         )
-
         guard !isReduceMotionEnabled() else {
             dragSession = nil
             if shouldCommit {
@@ -1264,29 +1308,29 @@ public final class PeriodSwipeTransitionController {
             }
             return
         }
-
-        let targetDelta: CGFloat
-        if shouldCommit {
-            engine.switchPeriodCombo(direction: dir)
-            emitCommitHaptic(config: config)
-            targetDelta = (session?.mountedKind == .step(direction: dir, swipe: swipe) && session?.mountedSlideDeltaY != 0)
-                ? (session?.mountedSlideDeltaY ?? 0)
-                : (swipe == .up ? -containerHeight : containerHeight)
-        } else {
-            targetDelta = 0
-        }
-
+        let targetDelta = resolvedInteractiveTargetDelta(
+            shouldCommit: shouldCommit,
+            swipe: swipe,
+            containerHeight: containerHeight,
+            session: session,
+            config: config,
+            engine: engine
+        )
         guard hostView?.activeStripViewForTesting != nil else {
             dragSession = nil
             return
         }
-
         generation &+= 1
         let token = generation
         isAnimating = true
         dragSession = nil
-
-        let profile = config.animationProfile(velocityY: velocityY)
+        let profile = resolvedMultiGridSettlementProfile(
+            baseProfile: config.animationProfile(velocityY: velocityY),
+            paneMode: engine.paneMode,
+            hasTarget: hasTarget,
+            shouldCommit: shouldCommit,
+            containerHeight: containerHeight
+        )
         hostView?.animateInteractiveSettle(
             toValue: targetDelta,
             velocityY: velocityY,
@@ -1297,11 +1341,56 @@ public final class PeriodSwipeTransitionController {
         }
     }
 
+    private func resolvedInteractiveTargetDelta(
+        shouldCommit: Bool,
+        swipe: SwipeDirection,
+        containerHeight: CGFloat,
+        session: InteractiveDragSession?,
+        config: PeriodSwipeFeelConfig,
+        engine: TrainingEngine
+    ) -> CGFloat {
+        guard shouldCommit else { return 0 }
+        let direction = periodDirection(for: swipe)
+        engine.switchPeriodCombo(direction: direction)
+        emitCommitHaptic(config: config)
+        if session?.mountedKind == .step(direction: direction, swipe: swipe),
+           let mounted = session?.mountedSlideDeltaY, mounted != 0 {
+            return mounted
+        }
+        return swipe == .up ? -containerHeight : containerHeight
+    }
+
     public func cancelInteractiveDrag() {
         cancelTransition()
     }
 
     // MARK: - Private Conveyor & Preview Builders
+
+    private func captureVerticalBoundaryPayload(mode: PaneDisplayMode) -> VerticalConveyorPayload? {
+        switch mode {
+        case .dual:
+            guard let upperSnap = preSwitchProviders[.upper]?.provider(),
+                  let lowerSnap = preSwitchProviders[.lower]?.provider() else {
+                return nil
+            }
+            return VerticalConveyorPayload(
+                images: [.currentUpper: upperSnap.image, .currentLower: lowerSnap.image],
+                upperHeight: upperSnap.size.height,
+                lowerHeight: lowerSnap.size.height
+            )
+        case .single(let visible):
+            guard let singleSnap = preSwitchProviders[visible]?.provider() else {
+                return nil
+            }
+            return VerticalConveyorPayload(
+                images: [.currentSingle: singleSnap.image],
+                upperHeight: (visible == .lower) ? 0 : singleSnap.size.height,
+                lowerHeight: (visible == .lower) ? singleSnap.size.height : 0
+            )
+        case .multiGrid(let template):
+            return captureMultiGridBoundaryPayload(template: template, from: preSwitchProviders)
+        }
+    }
 
     private func performBoundaryBounce(
         swipe: SwipeDirection,
@@ -1321,43 +1410,20 @@ public final class PeriodSwipeTransitionController {
             performHorizontalDualBoundaryBounce(swipe: swipe, velocityY: velocityY, config: config, profile: profile)
             return
         }
-        let images: [PeriodConveyorSlotRole: UIImage]
-        let upperHeight: CGFloat
-        let lowerHeight: CGFloat
-
-        switch mode {
-        case .dual:
-            guard let upperSnap = preSwitchProviders[.upper]?.provider(),
-                  let lowerSnap = preSwitchProviders[.lower]?.provider() else {
-                cancelTransition()
-                return
-            }
-            images = [.currentUpper: upperSnap.image, .currentLower: lowerSnap.image]
-            upperHeight = upperSnap.size.height
-            lowerHeight = lowerSnap.size.height
-        case .single(let visible):
-            guard let singleSnap = preSwitchProviders[visible]?.provider() else {
-                cancelTransition()
-                return
-            }
-            images = [.currentSingle: singleSnap.image]
-            upperHeight = (visible == .upper) ? singleSnap.size.height : 0
-            lowerHeight = (visible == .lower) ? singleSnap.size.height : 0
-        case .multiGrid:
+        guard let payload = captureVerticalBoundaryPayload(mode: mode) else {
             cancelTransition()
             return
         }
-
         let dividerHeight = resolvedDividerHeight(
             paneMode: mode,
-            upperHeight: upperHeight,
-            lowerHeight: lowerHeight
+            upperHeight: payload.upperHeight,
+            lowerHeight: payload.lowerHeight
         )
         guard let spec = PeriodSwipeTransitionLayout.makeBoundaryBounceSpec(
             paneMode: mode,
             swipe: swipe,
-            upperHeight: upperHeight,
-            lowerHeight: lowerHeight,
+            upperHeight: payload.upperHeight,
+            lowerHeight: payload.lowerHeight,
             dividerHeight: dividerHeight,
             reduceMotion: false,
             velocityY: velocityY,
@@ -1375,7 +1441,7 @@ public final class PeriodSwipeTransitionController {
         activeHorizontalStripSpec = nil
         activeHorizontalBoundaryBounceSpec = nil
 
-        hostView?.playBoundaryBounce(spec: spec, images: images, token: token) { [weak self] finishedToken in
+        hostView?.playBoundaryBounce(spec: spec, images: payload.images, token: token) { [weak self] finishedToken in
             self?.completeTransition(forToken: finishedToken)
         }
     }
@@ -1385,14 +1451,17 @@ public final class PeriodSwipeTransitionController {
             return inFlight
         }
         switch (mode, swipe) {
-        case (.dual, .up):
+        case (.dual, .up), (.multiGrid(.grid2x1), .up):
             return preSwitchProviders[.upper]?.provider()
-        case (.dual, .down):
+        case (.dual, .down), (.multiGrid(.grid2x1), .down):
             return preSwitchProviders[.lower]?.provider()
         case (.single(let visible), _):
             return preSwitchProviders[visible]?.provider()
-        case (.multiGrid(_), _):
-            return nil
+        case (.multiGrid(let template), _):
+            guard let slotSnaps = collectMultiGridSnapshots(template: template, from: preSwitchProviders) else {
+                return nil
+            }
+            return composeMultiGridSnapshot(template: template, snapshots: slotSnaps)
         }
     }
 
@@ -1405,21 +1474,19 @@ public final class PeriodSwipeTransitionController {
         }
         let region: CGRect
         switch (mode, swipe) {
-        case (.single(_), _):
-            region = CGRect(origin: .zero, size: hostView.bounds.size)
-        case (.dual, .up):
+        case (.dual, .up), (.multiGrid(.grid2x1), .up):
             let upperH = activeStripSpec?.slots.first(where: { $0.role == .newUpper })?.height
                 ?? activeBoundaryBounceSpec?.slots.first(where: { $0.role == .currentUpper })?.height
                 ?? max(1, (hostView.bounds.height - 1) / 2)
             region = CGRect(x: 0, y: 0, width: hostView.bounds.width, height: min(hostView.bounds.height, upperH))
-        case (.dual, .down):
+        case (.dual, .down), (.multiGrid(.grid2x1), .down):
             let lowerH = activeStripSpec?.slots.first(where: { $0.role == .newLower })?.height
                 ?? activeBoundaryBounceSpec?.slots.first(where: { $0.role == .currentLower })?.height
                 ?? max(1, (hostView.bounds.height - 1) / 2)
             let clampedH = min(hostView.bounds.height, lowerH)
             region = CGRect(x: 0, y: max(0, hostView.bounds.height - clampedH), width: hostView.bounds.width, height: clampedH)
-        case (.multiGrid(_), _):
-            return nil
+        case (.single(_), _), (.multiGrid(_), _):
+            region = CGRect(origin: .zero, size: hostView.bounds.size)
         }
         return hostView.capturePresentedSnapshot(in: region)
     }
@@ -1453,15 +1520,15 @@ public final class PeriodSwipeTransitionController {
         mode: PaneDisplayMode,
         swipe: SwipeDirection,
         exiting: PanelSnapshot
-    ) -> (images: [PeriodConveyorSlotRole: UIImage], upperHeight: CGFloat, lowerHeight: CGFloat)? {
+    ) -> VerticalConveyorPayload? {
         switch mode {
-        case .dual:
+        case .dual, .multiGrid(.grid2x1):
             guard let newUpper = postSwitchProviders[.upper]?.provider(),
                   let newLower = postSwitchProviders[.lower]?.provider() else {
                 return nil
             }
             let exitingRole: PeriodConveyorSlotRole = (swipe == .up) ? .exitingUpper : .exitingLower
-            return (
+            return VerticalConveyorPayload(
                 images: [exitingRole: exiting.image, .newUpper: newUpper.image, .newLower: newLower.image],
                 upperHeight: newUpper.size.height,
                 lowerHeight: newLower.size.height
@@ -1470,13 +1537,13 @@ public final class PeriodSwipeTransitionController {
             guard let newSingle = postSwitchProviders[visible]?.provider() else {
                 return nil
             }
-            return (
+            return VerticalConveyorPayload(
                 images: [.exitingSingle: exiting.image, .newSingle: newSingle.image],
-                upperHeight: (visible == .upper) ? newSingle.size.height : 0,
+                upperHeight: (visible == .lower) ? 0 : newSingle.size.height,
                 lowerHeight: (visible == .lower) ? newSingle.size.height : 0
             )
-        case .multiGrid:
-            return nil
+        case .multiGrid(let template):
+            return captureMultiGridPostSwitchPayload(template: template, exiting: exiting)
         }
     }
 
@@ -1627,168 +1694,15 @@ public final class PeriodSwipeTransitionController {
                 return nil
             }
             result[visible] = s
-        case .multiGrid:
-            return nil
+        case .multiGrid(let template):
+            for slot in template.panelIds {
+                guard let snap = previewProviders[slot]?.provider(direction) else {
+                    return nil
+                }
+                result[slot] = snap
+            }
         }
         return result
-    }
-
-    private func mountInteractiveStepStrip(
-        swipe: SwipeDirection,
-        paneMode: PaneDisplayMode,
-        current: [PanelId: PanelSnapshot],
-        target: [PanelId: PanelSnapshot],
-        profile: PeriodSwipeAnimationProfile,
-        outSlideDeltaY: inout CGFloat
-    ) -> Bool {
-        if paneMode == .dual, dualPaneAxis == .horizontal {
-            guard let oldLeft = current[.upper],
-                  let oldRight = current[.lower],
-                  let newLeft = target[.upper],
-                  let newRight = target[.lower] else {
-                return false
-            }
-            let panelHeight = min(oldLeft.size.height, oldRight.size.height, newLeft.size.height, newRight.size.height)
-            let dividerWidth = resolvedDividerWidth(leftWidth: oldLeft.size.width, rightWidth: oldRight.size.width)
-            guard let spec = PeriodSwipeTransitionLayout.makeHorizontalDualStripSpec(
-                swipe: swipe,
-                leftWidth: oldLeft.size.width,
-                rightWidth: oldRight.size.width,
-                panelHeight: panelHeight,
-                dividerWidth: dividerWidth,
-                reduceMotion: false,
-                animationProfile: profile
-            ) else {
-                return false
-            }
-            let images: [PeriodConveyorSlotRole: UIImage] = [
-                .exitingUpper: oldLeft.image,
-                .exitingLower: oldRight.image,
-                .newUpper: newLeft.image,
-                .newLower: newRight.image
-            ]
-            outSlideDeltaY = spec.slideDeltaY
-            activeHorizontalStripSpec = spec
-            return hostView?.mountInteractiveHorizontalDualStrip(spec: spec, images: images) ?? false
-        }
-
-        switch paneMode {
-        case .dual:
-            guard let oldUpper = current[.upper],
-                  let oldLower = current[.lower],
-                  let newUpper = target[.upper],
-                  let newLower = target[.lower] else {
-                return false
-            }
-            let dividerHeight = resolvedDividerHeight(paneMode: .dual, upperHeight: oldUpper.size.height, lowerHeight: oldLower.size.height)
-            guard let spec = PeriodSwipeTransitionLayout.makeStripSpec(
-                paneMode: .dual,
-                swipe: swipe,
-                upperHeight: oldUpper.size.height,
-                lowerHeight: oldLower.size.height,
-                dividerHeight: dividerHeight,
-                reduceMotion: false,
-                animationProfile: profile
-            ) else {
-                return false
-            }
-            let exitingRole: PeriodConveyorSlotRole = (swipe == .up) ? .exitingUpper : .exitingLower
-            let exitingSnap = (swipe == .up) ? oldUpper : oldLower
-            let images: [PeriodConveyorSlotRole: UIImage] = [
-                exitingRole: exitingSnap.image,
-                .newUpper: newUpper.image,
-                .newLower: newLower.image
-            ]
-            outSlideDeltaY = spec.slideDeltaY
-            activeStripSpec = spec
-            return hostView?.mountInteractiveStrip(spec: spec, images: images) ?? false
-        case .single(let visible):
-            guard let oldSingle = current[visible],
-                  let newSingle = target[visible] else {
-                return false
-            }
-            guard let spec = PeriodSwipeTransitionLayout.makeStripSpec(
-                paneMode: .single(visible),
-                swipe: swipe,
-                upperHeight: (visible == .upper) ? oldSingle.size.height : 0,
-                lowerHeight: (visible == .lower) ? oldSingle.size.height : 0,
-                dividerHeight: 0,
-                reduceMotion: false,
-                animationProfile: profile
-            ) else {
-                return false
-            }
-            let images: [PeriodConveyorSlotRole: UIImage] = [
-                .exitingSingle: oldSingle.image,
-                .newSingle: newSingle.image
-            ]
-            outSlideDeltaY = spec.slideDeltaY
-            activeStripSpec = spec
-            return hostView?.mountInteractiveStrip(spec: spec, images: images) ?? false
-        case .multiGrid:
-            return false
-        }
-    }
-
-    private func mountInteractiveBoundaryStrip(
-        swipe: SwipeDirection,
-        paneMode: PaneDisplayMode,
-        current: [PanelId: PanelSnapshot],
-        profile: PeriodSwipeAnimationProfile
-    ) -> Bool {
-        if paneMode == .dual, dualPaneAxis == .horizontal {
-            guard let left = current[.upper], let right = current[.lower] else { return false }
-            let panelHeight = min(left.size.height, right.size.height)
-            let dividerWidth = resolvedDividerWidth(leftWidth: left.size.width, rightWidth: right.size.width)
-            guard let spec = PeriodSwipeTransitionLayout.makeHorizontalDualBounceSpec(
-                swipe: swipe,
-                leftWidth: left.size.width,
-                rightWidth: right.size.width,
-                panelHeight: panelHeight,
-                dividerWidth: dividerWidth,
-                reduceMotion: false,
-                animationProfile: profile
-            ) else {
-                return false
-            }
-            activeHorizontalBoundaryBounceSpec = spec
-            return hostView?.mountInteractiveHorizontalDualBoundaryBackdrop(
-                spec: spec,
-                images: [.currentUpper: left.image, .currentLower: right.image]
-            ) ?? false
-        }
-
-        let images: [PeriodConveyorSlotRole: UIImage]
-        let upperH: CGFloat
-        let lowerH: CGFloat
-        switch paneMode {
-        case .dual:
-            guard let u = current[.upper], let l = current[.lower] else { return false }
-            images = [.currentUpper: u.image, .currentLower: l.image]
-            upperH = u.size.height
-            lowerH = l.size.height
-        case .single(let visible):
-            guard let s = current[visible] else { return false }
-            images = [.currentSingle: s.image]
-            upperH = (visible == .upper) ? s.size.height : 0
-            lowerH = (visible == .lower) ? s.size.height : 0
-        case .multiGrid:
-            return false
-        }
-        let dividerH = resolvedDividerHeight(paneMode: paneMode, upperHeight: upperH, lowerHeight: lowerH)
-        guard let spec = PeriodSwipeTransitionLayout.makeBoundaryBounceSpec(
-            paneMode: paneMode,
-            swipe: swipe,
-            upperHeight: upperH,
-            lowerHeight: lowerH,
-            dividerHeight: dividerH,
-            reduceMotion: false,
-            animationProfile: profile
-        ) else {
-            return false
-        }
-        activeBoundaryBounceSpec = spec
-        return hostView?.mountInteractiveBoundaryBackdrop(spec: spec, images: images) ?? false
     }
 
     private func clampInteractiveTranslation(_ translationY: CGFloat, targetSlideDeltaY: CGFloat) -> CGFloat {
@@ -1811,9 +1725,9 @@ public final class PeriodSwipeTransitionController {
             return sum > 0 ? sum : 300
         case .single(let visible):
             return max(snapshots[visible]?.size.height ?? 300, 1)
-        case .multiGrid:
-            let fallback = snapshots.values.map(\.size.height).max() ?? 300
-            return max(fallback, 1)
+        case .multiGrid(let template):
+            let fallback = snapshots.values.map(\.size.height).max() ?? 100
+            return max(fallback * CGFloat(template.rows), 1)
         }
     }
 
@@ -1827,7 +1741,7 @@ public final class PeriodSwipeTransitionController {
         (hapticsSink ?? defaultHapticsSink).triggerBoundaryFeedback(for: config.preset)
     }
 
-    private func resolvedDividerWidth(leftWidth: CGFloat, rightWidth: CGFloat) -> CGFloat {
+    internal func resolvedDividerWidth(leftWidth: CGFloat, rightWidth: CGFloat) -> CGFloat {
         if let hostView, hostView.bounds.width > 0 {
             let rawGap = hostView.bounds.width - leftWidth - rightWidth
             if rawGap > 0 && rawGap <= 2.0 {
@@ -1838,12 +1752,13 @@ public final class PeriodSwipeTransitionController {
         return 1.0
     }
 
-    private func resolvedDividerHeight(
+    internal func resolvedDividerHeight(
         paneMode: PaneDisplayMode,
         upperHeight: CGFloat,
         lowerHeight: CGFloat
     ) -> CGFloat {
-        guard paneMode == .dual else { return 0 }
+        guard paneMode == .dual || paneMode == .multiGrid(.grid2x1),
+              upperHeight > 0, lowerHeight > 0 else { return 0 }
         if let hostView, hostView.bounds.height > 0 {
             let rawGap = hostView.bounds.height - upperHeight - lowerHeight
             if rawGap > 0 && rawGap <= 2.0 {

@@ -18,6 +18,7 @@ struct MultiGridChartContainer<CellContent: View>: View {
     var chartSkin: AppChartSkin = .default
     let cellPeriod: (PanelId) -> Period
     let onActivateCell: (PanelId) -> Void
+    var onTogglePane: ((PanelId) -> Void)?
     @ViewBuilder let cellContent: (PanelId) -> CellContent
 
     @Environment(\.colorScheme) private var colorScheme
@@ -79,27 +80,10 @@ struct MultiGridChartContainer<CellContent: View>: View {
             panel: panelId,
             activePanel: activePanel
         )
-        ZStack(alignment: .topTrailing) {
+        ZStack {
             cellContent(panelId)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .clipped()
-
-            if paneMode.isMultiPanel {
-                Button {
-                    activateCellAction(panelId)
-                } label: {
-                    Text("\(panelId.slotIndex + 1)·\(cellPeriod(panelId).shortLabel)")
-                        .font(.system(size: 10, weight: .semibold, design: .rounded))
-                        .foregroundStyle(panelId == activePanel ? activeBorderColor : .secondary)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 2)
-                        .background(.ultraThinMaterial, in: Capsule())
-                }
-                .buttonStyle(.plain)
-                .padding(.top, 3)
-                .padding(.trailing, 4)
-                .accessibilityLabel("切换到第\(panelId.slotIndex + 1)格 \(cellPeriod(panelId).shortLabel)")
-            }
         }
         .frame(width: width, height: height)
         .background(

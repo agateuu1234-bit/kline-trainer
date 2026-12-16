@@ -4,37 +4,27 @@ import Foundation
 extension IndicatorLegendLayout {
     static func resolveFusedMainBand(
         items: [IndicatorLegendItem],
-        mainFrame: CGRect
+        mainFrame: CGRect,
+        compactMainLegend: Bool = false
     ) -> MainLegendBandLayout {
-        let minFusedWidth = MainLegendMetrics.fusedLeadingPeriodReserve
-            + MainLegendMetrics.fusedTrailingToggleReserve
+        let (leadingReserve, trailingReserve) = fusedReserves(compact: compactMainLegend)
         guard mainFrame.width.isFinite, mainFrame.height.isFinite,
-              mainFrame.width > minFusedWidth, mainFrame.height >= 40 else {
+              mainFrame.width > leadingReserve + trailingReserve,
+              mainFrame.height >= 40 else {
             return .empty
         }
 
         let singleRowHeight = fusedSingleRowHeight(for: mainFrame)
         let toggleRect = CGRect(
-            x: mainFrame.maxX - MainLegendMetrics.fusedTrailingToggleReserve,
+            x: mainFrame.maxX - trailingReserve,
             y: mainFrame.minY,
-            width: MainLegendMetrics.fusedTrailingToggleReserve,
+            width: trailingReserve,
             height: min(singleRowHeight, MainLegendMetrics.fusedMinSingleRowHeight)
         )
-        let topBarRect = CGRect(
-            x: mainFrame.minX,
-            y: mainFrame.minY,
-            width: mainFrame.width,
-            height: singleRowHeight
-        )
-        let scrollX = mainFrame.minX + MainLegendMetrics.fusedLeadingPeriodReserve
-        let scrollWidth = max(
-            0,
-            mainFrame.width
-                - MainLegendMetrics.fusedLeadingPeriodReserve
-                - MainLegendMetrics.fusedTrailingToggleReserve
-        )
+        let topBarRect = CGRect(x: mainFrame.minX, y: mainFrame.minY, width: mainFrame.width, height: singleRowHeight)
+        let scrollWidth = max(0, mainFrame.width - leadingReserve - trailingReserve)
         let mainScrollRect = CGRect(
-            x: scrollX,
+            x: mainFrame.minX + leadingReserve,
             y: mainFrame.minY,
             width: scrollWidth,
             height: singleRowHeight
@@ -52,20 +42,46 @@ extension IndicatorLegendLayout {
                 topBarRect: topBarRect
             )
         }
+        return makePopulatedFusedBand(
+            items: items,
+            mainScrollRect: mainScrollRect,
+            toggleRect: toggleRect,
+            topBarRect: topBarRect,
+            compactMainLegend: compactMainLegend
+        )
+    }
 
-        let firstRowTopPad = max(2, floor((singleRowHeight - MainLegendMetrics.rowHeight) * 0.5))
+    private static func fusedReserves(compact: Bool) -> (leading: CGFloat, trailing: CGFloat) {
+        let leading = compact
+            ? MainLegendMetrics.compactFusedLeadingPeriodReserve
+            : MainLegendMetrics.fusedLeadingPeriodReserve
+        let trailing = compact
+            ? MainLegendMetrics.compactFusedTrailingToggleReserve
+            : MainLegendMetrics.fusedTrailingToggleReserve
+        return (leading, trailing)
+    }
+
+    private static func makePopulatedFusedBand(
+        items: [IndicatorLegendItem],
+        mainScrollRect: CGRect,
+        toggleRect: CGRect,
+        topBarRect: CGRect,
+        compactMainLegend: Bool
+    ) -> MainLegendBandLayout {
+        let firstRowTopPad = max(2, floor((topBarRect.height - MainLegendMetrics.rowHeight) * 0.5))
         let rowFrame = CGRect(
-            x: scrollX,
-            y: mainFrame.minY + firstRowTopPad,
-            width: scrollWidth,
+            x: mainScrollRect.minX,
+            y: mainScrollRect.minY + firstRowTopPad,
+            width: mainScrollRect.width,
             height: MainLegendMetrics.rowHeight
         )
-        let contentWidth = singleRowContentWidth(items)
-        let maxScroll = maxHorizontalScrollOffset(contentWidth: contentWidth, viewportWidth: scrollWidth)
-
+        let fontSize = compactMainLegend ? MainLegendMetrics.compactFontSize : MainLegendMetrics.fontSize
+        let itemGap = compactMainLegend ? MainLegendMetrics.compactItemGap : MainLegendMetrics.itemGap
+        let contentWidth = singleRowContentWidth(items, fontSize: fontSize, itemGap: itemGap)
+        let maxScroll = maxHorizontalScrollOffset(contentWidth: contentWidth, viewportWidth: mainScrollRect.width)
         return MainLegendBandLayout(
             rows: [IndicatorLegendRow(items: items, frame: rowFrame)],
-            safeBandHeight: singleRowHeight,
+            safeBandHeight: topBarRect.height,
             hitRect: topBarRect,
             mainScrollRect: mainScrollRect,
             mainContentWidth: contentWidth,
