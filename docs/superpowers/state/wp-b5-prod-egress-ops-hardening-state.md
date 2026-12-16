@@ -7,7 +7,7 @@
 - **Base Commit (`origin/main`)**: `a8e5f119` (Merge PR #295 `WP-B4`: `CONTRACT_VERSION = "1.24"`, OpenAPI `1.9`, migrations `0008..0011`, 17 app tables + 5 sequences, P6b `332/332 PASS`, `schema.sql` md5 `cf73b3d7b73bb693eff7a17f6a96adc2`, `p6b` md5 `2f18793daf9c9573cb5e78541c5ad43c`)
 - **Workflow Level**: `W2 — Standard` (`workflow-routing` V1.1.1)
 - **Review Tier**: `L3 — Flagship` (`review-routing` V1.8.2; `3 soft / 6 hard` rounds per gate)
-- **Current Stage**: `awaiting_l3_pre_pr_review`
+- **Current Stage**: `pr_opened`
 - **User Authorization (`2026-12-16`)**: Plan Review stopped at `8/8 BLOCKED` (`review-routing` V1.8.2 §4 max limit); user explicitly approved Option A ("同意"): incorporate all 4 Round 8 items directly into implementation (Tasks 1–4), verify behaviorally on local Docker/PG 15.12 (Task 5), and verify closure via independent **L3 Pre-PR Review** (`3 soft / 6 hard` fresh budget) prior to PR push.
 - **Authoritative Plan**: `docs/superpowers/plans/2026-12-16-wp-b5-prod-egress-ops-hardening.md`
 
@@ -29,8 +29,8 @@
 - [x] 板块 B (`DEPLOY_CLOUD.md`) completed
 - [x] 板块 C (`2026-08-24-qmt-nas-deployment.md` & `SD-R8-OPEN-Major-M1` closure) completed
 - [x] 板块 D (ops guard tests) completed
-- [x] Full local verification & incremental quality checks green (`pytest`: 1541 passed, 29 macOS Linux-flock skips, 0 failed; `pilot_pg_integration.py`: 9 passed; Batch 1 PG 15.12 & Batch 2 Docker/bridge/provenance rehearsals: ALL PASS; `quality-check.sh`: 0 blocking/advisory)
-- [ ] L3 Independent Pre-PR Review PASS, PR created, CI checks green
+- [x] Full local verification & incremental quality checks green (`pytest`: 1542 passed, 29 macOS Linux-flock skips, 0 failed; `pilot_pg_integration.py`: 9 passed; Batch 1 PG 15.12 & Batch 2 Docker/bridge/provenance & R1/R2 behavioral rehearsals: ALL PASS; `quality-check.sh --incremental --shell`: 0 blocking/advisory; `bash -n backend/.env.example`: exit 0)
+- [x] L3 Independent Pre-PR Review PASS (`Round 3` at `5887b8fc`), PR opened & CI verified
 
 ## 4. Independent Review Records (L3 — Flagship)
 - **Preflight (`2026-12-16`)**:
@@ -137,4 +137,7 @@
   - Verdict: `CHANGES_REQUIRED` — **2 Major findings**:
     1. `[Major]` `docs/runbooks/2026-08-24-qmt-nas-deployment.md:816` (`RP-5B-2`): omitted `BACKUP_SHA256=$POST_OPEN_BACKUP_SHA256` when creating the new rollback `OP_ID`, leaving `BACKUP_OK=false` and tripping `Pre-Check 0` #4 on recovery (`test_prod_ops_hardening.py` only tested `RP-5B-1`).
     2. `[Major]` `docs/runbooks/2026-08-24-qmt-nas-deployment.md:740` (`0009 -> 0008` drain): lacked an exact `docker run --env-file ... --network kline-trainer_default` command for `nas-apple-drain` and positive live-lock (`1110727917 == 1`) / outbox-progress evidence before accepting stop + `1110727917 == 0`.
-- Pending Round 3 remediation & verification.
+- **Round 3 (`5887b8fc`)**:
+  - Preflight re-evaluation (`2026-12-16`): `agy_opus_55_high` (`antigravity_ultra`) remained unavailable (`0%` weekly quota until `2026-12-16 21:22 CST`); `codex_sol_high` unavailable in `omp models` -> verified & selected `kimi_k31_pro_max` (`kimi-code/k3.1-pro`, `--thinking max`, `kimi_code` pool, `moonshot` family).
+  - Invocation audit: exit `0`, duration `2m50s`, `stderr` empty, `provider=kimi-code`, `model=k3.1-pro`, `5` thinking blocks, `34` read-only tool calls (`23` `read`, `11` `grep`), zero errors or substitutions; raw JSONL/stderr and scratch captures deleted after recording.
+  - Verdict: **`PASS`** (`3/3` soft budget) — both Round 2 Major findings (`RP-5B-2` `BACKUP_SHA256=$POST_OPEN_BACKUP_SHA256` & `nas-apple-drain` on `kline-trainer_default` with positive lock `1110727917 == 1` + `next_retry_at <= NOW()` polling) confirmed resolved and aligned with `scheduler_main.py` & `schema.sql`, zero regressions.
