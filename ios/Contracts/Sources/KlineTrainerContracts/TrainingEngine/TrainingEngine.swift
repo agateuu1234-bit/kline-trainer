@@ -147,6 +147,8 @@ public final class TrainingEngine {
     public private(set) var singlePaneReturnSide: PanelId
     public var sessionMultiGridConfig: MultiGridLayoutConfig
     public private(set) var multiGridWindowStartIndex: Int
+    public var sessionGlobalPeriodOrderBaseline: [Period]?
+    public var sessionGlobalMultiGridConfigBaseline: MultiGridLayoutConfig?
     public private(set) var periodStateRevision: Int = 0
     public private(set) var tradeOperations: [TradeOperation]
 
@@ -166,7 +168,9 @@ public final class TrainingEngine {
             activePanel: activePanel,
             singlePaneReturnSide: singlePaneReturnSide,
             multiGridConfig: sessionMultiGridConfig == .default ? nil : sessionMultiGridConfig,
-            multiGridWindowStartIndex: hasMultiGrid ? multiGridWindowStartIndex : nil
+            multiGridWindowStartIndex: hasMultiGrid ? multiGridWindowStartIndex : nil,
+            globalPeriodOrderBaseline: sessionGlobalPeriodOrderBaseline,
+            globalMultiGridConfigBaseline: sessionGlobalMultiGridConfigBaseline
         )
     }
 
@@ -265,6 +269,8 @@ public final class TrainingEngine {
         initialSinglePaneReturnSide: PanelId = .lower,
         initialMultiGridConfig: MultiGridLayoutConfig? = nil,
         initialMultiGridWindowStartIndex: Int? = nil,
+        initialGlobalPeriodOrderBaseline: [Period]? = nil,
+        initialGlobalMultiGridConfigBaseline: MultiGridLayoutConfig? = nil,
         decelerationDriverFactory: @escaping (@escaping @MainActor (CGFloat) -> Bool) -> FrameDriving = { onTick in
             RealFrameDriver(onTick: onTick)
         }
@@ -346,6 +352,8 @@ public final class TrainingEngine {
             ? initialSinglePaneReturnSide
             : .lower
         self.sessionMultiGridConfig = initialMultiGridConfig ?? .default
+        self.sessionGlobalPeriodOrderBaseline = initialGlobalPeriodOrderBaseline
+        self.sessionGlobalMultiGridConfigBaseline = initialGlobalMultiGridConfigBaseline
         let resolvedAvailable = SessionPeriodPlanner.availableOrder(from: resolvedOrder, allCandles: allCandles)
         let templateCellCount = initialPaneMode.multiGridTemplate?.cellCount ?? 2
         let maxStart = max(0, resolvedAvailable.count - templateCellCount)
@@ -424,7 +432,9 @@ public final class TrainingEngine {
         initialActivePanel: PanelId = .lower,
         initialSinglePaneReturnSide: PanelId = .lower,
         initialMultiGridConfig: MultiGridLayoutConfig? = nil,
-        initialMultiGridWindowStartIndex: Int? = nil
+        initialMultiGridWindowStartIndex: Int? = nil,
+        initialGlobalPeriodOrderBaseline: [Period]? = nil,
+        initialGlobalMultiGridConfigBaseline: MultiGridLayoutConfig? = nil
     ) throws -> TrainingEngine {
         // 内部建 flow，先验 maxTick>=0 —— 杜绝外部非法 flow 在读 allowedTickRange 时 trap（final-R8-F1）。
         let maxTick: Int
@@ -500,7 +510,9 @@ public final class TrainingEngine {
             initialActivePanel: initialActivePanel,
             initialSinglePaneReturnSide: initialSinglePaneReturnSide,
             initialMultiGridConfig: initialMultiGridConfig,
-            initialMultiGridWindowStartIndex: initialMultiGridWindowStartIndex)
+            initialMultiGridWindowStartIndex: initialMultiGridWindowStartIndex,
+            initialGlobalPeriodOrderBaseline: initialGlobalPeriodOrderBaseline,
+            initialGlobalMultiGridConfigBaseline: initialGlobalMultiGridConfigBaseline)
     }
 
     // MARK: - 派生 accessor（只读纯值计算属性；买卖可用门见 E5b / D4）
@@ -795,7 +807,9 @@ public final class TrainingEngine {
             activePanel: activePanel,
             singlePaneReturnSide: singlePaneReturnSide,
             multiGridConfig: sessionMultiGridConfig == .default ? nil : sessionMultiGridConfig,
-            multiGridWindowStartIndex: multiGridWindowStartIndex
+            multiGridWindowStartIndex: multiGridWindowStartIndex,
+            globalPeriodOrderBaseline: sessionGlobalPeriodOrderBaseline,
+            globalMultiGridConfigBaseline: sessionGlobalMultiGridConfigBaseline
         )
         let resolved = SessionPeriodPlanner.reconcileAfterOrderChange(
             newOrder: desiredOrder,
@@ -909,6 +923,12 @@ public final class TrainingEngine {
             : .lower
         if let nextConfig = resolved.state.multiGridConfig {
             sessionMultiGridConfig = nextConfig
+        }
+        if let nextPeriodBaseline = resolved.state.globalPeriodOrderBaseline {
+            sessionGlobalPeriodOrderBaseline = nextPeriodBaseline
+        }
+        if let nextGridBaseline = resolved.state.globalMultiGridConfigBaseline {
+            sessionGlobalMultiGridConfigBaseline = nextGridBaseline
         }
         multiGridWindowStartIndex = resolvedStart
         periodStateRevision &+= 1

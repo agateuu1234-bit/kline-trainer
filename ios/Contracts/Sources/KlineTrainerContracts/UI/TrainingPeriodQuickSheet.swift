@@ -289,6 +289,8 @@ public struct TrainingPeriodQuickSheet: View {
     private func resetToGlobal() {
         engine.sessionMultiGridConfig = globalMultiGridConfig
         engine.resetSessionPeriodOrderToGlobal(globalConfig)
+        engine.sessionGlobalPeriodOrderBaseline = globalConfig.normalized().enabledOrder
+        engine.sessionGlobalMultiGridConfigBaseline = globalMultiGridConfig
         onMultiGridConfigChanged?(globalMultiGridConfig)
         onFlushAutosave()
         presentToast("已恢复全局周期设置")

@@ -207,7 +207,9 @@ extension TrainingSessionCoordinator {
                 initialActivePanel: periodInit.state.activePanel,
                 initialSinglePaneReturnSide: periodInit.state.singlePaneReturnSide,
                 initialMultiGridConfig: periodInit.state.multiGridConfig,
-                initialMultiGridWindowStartIndex: periodInit.state.multiGridWindowStartIndex
+                initialMultiGridWindowStartIndex: periodInit.state.multiGridWindowStartIndex,
+                initialGlobalPeriodOrderBaseline: periodInit.state.globalPeriodOrderBaseline,
+                initialGlobalMultiGridConfigBaseline: periodInit.state.globalMultiGridConfigBaseline
             )
             seedDrawingGlobalDefaults(on: engine)
             seedChartIndicatorConfig(on: engine)
@@ -282,7 +284,9 @@ extension TrainingSessionCoordinator {
             initialActivePanel: periodInit.state.activePanel,
             initialSinglePaneReturnSide: periodInit.state.singlePaneReturnSide,
             initialMultiGridConfig: periodInit.state.multiGridConfig,
-            initialMultiGridWindowStartIndex: periodInit.state.multiGridWindowStartIndex
+            initialMultiGridWindowStartIndex: periodInit.state.multiGridWindowStartIndex,
+            initialGlobalPeriodOrderBaseline: periodInit.state.globalPeriodOrderBaseline,
+            initialGlobalMultiGridConfigBaseline: periodInit.state.globalMultiGridConfigBaseline
         )
     }
 

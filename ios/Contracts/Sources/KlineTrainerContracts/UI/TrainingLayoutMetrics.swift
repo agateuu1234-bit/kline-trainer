@@ -350,8 +350,8 @@ public struct TrainingLayoutConfiguration: Equatable, Sendable {
 
         if deviceFamily == .padOrDesktop {
             let dualPaneAxis: DualPaneLayoutAxis = orientation == .landscape ? .horizontal : .vertical
-            let isWideTopBar = hasValidBounds ? containerSize.width >= 900 : true
-            let isSpaciousBottomBar = hasValidBounds ? containerSize.width >= 560 : true
+            let isWideTopBar = hasValidBounds ? containerSize.width >= 960 : false
+            let isSpaciousBottomBar = hasValidBounds ? containerSize.width >= 560 : false
             let actionButtonWidth = hasValidBounds
                 ? padTradeActionButtonWidth(containerWidth: containerSize.width)
                 : 112

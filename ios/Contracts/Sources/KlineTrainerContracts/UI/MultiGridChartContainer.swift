@@ -40,24 +40,39 @@ struct MultiGridChartContainer<CellContent: View>: View {
         let cols = template.columns
         let dividerColor = Color.secondary.opacity(0.22)
 
-        VStack(spacing: 1) {
-            ForEach(0..<rows, id: \.self) { row in
-                HStack(spacing: 1) {
-                    ForEach(0..<cols, id: \.self) { col in
-                        let slotIdx = row * cols + col
-                        if let panelId = PanelId(slotIndex: slotIdx) {
-                            gridCell(for: panelId)
+        GeometryReader { proxy in
+            let dividerThickness: CGFloat = 1
+            let totalW = max(0, proxy.size.width)
+            let totalH = max(0, proxy.size.height)
+            let colDividers = CGFloat(max(0, cols - 1)) * dividerThickness
+            let rowDividers = CGFloat(max(0, rows - 1)) * dividerThickness
+            let cellWidth = cols > 0 ? max(0, (totalW - colDividers) / CGFloat(cols)) : 0
+            let cellHeight = rows > 0 ? max(0, (totalH - rowDividers) / CGFloat(rows)) : 0
+
+            VStack(spacing: 0) {
+                ForEach(0..<rows, id: \.self) { row in
+                    HStack(spacing: 0) {
+                        ForEach(0..<cols, id: \.self) { col in
+                            let slotIdx = row * cols + col
+                            if let panelId = PanelId(slotIndex: slotIdx) {
+                                gridCell(for: panelId, width: cellWidth, height: cellHeight)
+                            }
+                            if col < cols - 1 {
+                                dividerColor.frame(width: dividerThickness, height: cellHeight)
+                            }
                         }
                     }
+                    if row < rows - 1 {
+                        dividerColor.frame(width: totalW, height: dividerThickness)
+                    }
                 }
-                .background(dividerColor)
             }
+            .frame(width: totalW, height: totalH, alignment: .topLeading)
         }
-        .background(dividerColor)
     }
 
     @ViewBuilder
-    private func gridCell(for panelId: PanelId) -> some View {
+    private func gridCell(for panelId: PanelId, width: CGFloat, height: CGFloat) -> some View {
         let isHighlighted = TrainingPanelHighlight.shouldShowRedBorder(
             showsActivePanelHighlight: showsActivePanelHighlight,
             paneMode: paneMode,
@@ -86,6 +101,7 @@ struct MultiGridChartContainer<CellContent: View>: View {
                 .accessibilityLabel("切换到第\(panelId.slotIndex + 1)格 \(cellPeriod(panelId).shortLabel)")
             }
         }
+        .frame(width: width, height: height)
         .background(
             GeometryReader { proxy in
                 Color.clear.preference(

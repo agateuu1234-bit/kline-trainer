@@ -96,6 +96,8 @@ public struct SessionPeriodPaneState: Codable, Equatable, Sendable {
     public var singlePaneReturnSide: PanelId
     public var multiGridConfig: MultiGridLayoutConfig?
     public var multiGridWindowStartIndex: Int?
+    public var globalPeriodOrderBaseline: [Period]?
+    public var globalMultiGridConfigBaseline: MultiGridLayoutConfig?
 
     public init(
         periodOrder: [Period],
@@ -103,7 +105,9 @@ public struct SessionPeriodPaneState: Codable, Equatable, Sendable {
         activePanel: PanelId,
         singlePaneReturnSide: PanelId,
         multiGridConfig: MultiGridLayoutConfig? = nil,
-        multiGridWindowStartIndex: Int? = nil
+        multiGridWindowStartIndex: Int? = nil,
+        globalPeriodOrderBaseline: [Period]? = nil,
+        globalMultiGridConfigBaseline: MultiGridLayoutConfig? = nil
     ) {
         self.periodOrder = periodOrder
         self.paneMode = paneMode
@@ -111,6 +115,8 @@ public struct SessionPeriodPaneState: Codable, Equatable, Sendable {
         self.singlePaneReturnSide = singlePaneReturnSide
         self.multiGridConfig = multiGridConfig
         self.multiGridWindowStartIndex = multiGridWindowStartIndex
+        self.globalPeriodOrderBaseline = globalPeriodOrderBaseline
+        self.globalMultiGridConfigBaseline = globalMultiGridConfigBaseline
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -120,6 +126,8 @@ public struct SessionPeriodPaneState: Codable, Equatable, Sendable {
         case singlePaneReturnSide
         case multiGridConfig
         case multiGridWindowStartIndex
+        case globalPeriodOrderBaseline
+        case globalMultiGridConfigBaseline
     }
 
     public init(from decoder: Decoder) throws {
@@ -130,6 +138,11 @@ public struct SessionPeriodPaneState: Codable, Equatable, Sendable {
         self.singlePaneReturnSide = try c.decode(PanelId.self, forKey: .singlePaneReturnSide)
         self.multiGridConfig = try c.decodeIfPresent(MultiGridLayoutConfig.self, forKey: .multiGridConfig)
         self.multiGridWindowStartIndex = try c.decodeIfPresent(Int.self, forKey: .multiGridWindowStartIndex)
+        self.globalPeriodOrderBaseline = try c.decodeIfPresent([Period].self, forKey: .globalPeriodOrderBaseline)
+        self.globalMultiGridConfigBaseline = try c.decodeIfPresent(
+            MultiGridLayoutConfig.self,
+            forKey: .globalMultiGridConfigBaseline
+        )
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -140,6 +153,8 @@ public struct SessionPeriodPaneState: Codable, Equatable, Sendable {
         try c.encode(singlePaneReturnSide, forKey: .singlePaneReturnSide)
         try c.encodeIfPresent(multiGridConfig, forKey: .multiGridConfig)
         try c.encodeIfPresent(multiGridWindowStartIndex, forKey: .multiGridWindowStartIndex)
+        try c.encodeIfPresent(globalPeriodOrderBaseline, forKey: .globalPeriodOrderBaseline)
+        try c.encodeIfPresent(globalMultiGridConfigBaseline, forKey: .globalMultiGridConfigBaseline)
     }
 }
 
@@ -226,40 +241,157 @@ public enum SessionPeriodPlanner {
         }
 
         if let saved = savedPending {
-            let available = availableOrder(from: saved.periodOrder, allCandles: allCandles)
-            let upperValid = !(allCandles[fallbackUpper] ?? []).isEmpty ? fallbackUpper : (available.first ?? fallbackUpper)
-            let lowerValid = !(allCandles[fallbackLower] ?? []).isEmpty ? fallbackLower : (available.last ?? fallbackLower)
-            if deviceFamily == .phone,
-               case .multiGrid(let savedTemplate) = saved.paneMode {
-                return normalizeRestoredMultiGridForPhone(
-                    saved: saved,
-                    savedTemplate: savedTemplate,
-                    available: available,
-                    fallbackConfig: normalizedConfig,
-                    fallbackUpper: upperValid,
-                    allCandles: allCandles
-                )
-            }
-            return reconcileAfterOrderChange(
-                newOrder: available,
-                currentState: SessionPeriodPaneState(
-                    periodOrder: saved.periodOrder,
-                    paneMode: saved.paneMode,
-                    activePanel: saved.activePanel,
-                    singlePaneReturnSide: saved.singlePaneReturnSide,
-                    multiGridConfig: saved.multiGridConfig,
-                    multiGridWindowStartIndex: saved.multiGridWindowStartIndex
-                ),
-                upper: upperValid,
-                lower: lowerValid,
+            return resolveSavedSessionResume(
+                saved: saved,
+                normalizedConfig: normalizedConfig,
+                configAvailable: configAvailable,
+                multiGridConfig: multiGridConfig,
+                deviceFamily: deviceFamily,
+                fallbackUpper: fallbackUpper,
+                fallbackLower: fallbackLower,
                 allCandles: allCandles
             )
         }
 
         return resolveLegacyV119Resume(
             configAvailable: configAvailable,
+            globalEnabledOrder: normalizedConfig.enabledOrder,
+            multiGridConfig: multiGridConfig,
+            deviceFamily: deviceFamily,
             fallbackUpper: fallbackUpper,
             fallbackLower: fallbackLower,
+            allCandles: allCandles
+        )
+    }
+
+    private static func resolveSavedSessionResume(
+        saved: SessionPeriodPaneState,
+        normalizedConfig: PeriodPaneConfig,
+        configAvailable: [Period],
+        multiGridConfig: MultiGridLayoutConfig?,
+        deviceFamily: AppDeviceFamily,
+        fallbackUpper: Period,
+        fallbackLower: Period,
+        allCandles: [Period: [KLineCandle]]
+    ) -> (state: SessionPeriodPaneState, upper: Period, lower: Period) {
+        let available = availableOrder(from: saved.periodOrder, allCandles: allCandles)
+        let upperValid = !(allCandles[fallbackUpper] ?? []).isEmpty ? fallbackUpper : (available.first ?? fallbackUpper)
+        let lowerValid = !(allCandles[fallbackLower] ?? []).isEmpty ? fallbackLower : (available.last ?? fallbackLower)
+
+        let globalMultiGrid = multiGridConfig ?? .default
+        let globalEnabledOrder = normalizedConfig.enabledOrder
+        let multiGridChangedInGlobal: Bool
+        if deviceFamily == .padOrDesktop {
+            if let baseGrid = saved.globalMultiGridConfigBaseline {
+                multiGridChangedInGlobal = (baseGrid != globalMultiGrid)
+            } else {
+                multiGridChangedInGlobal = (globalMultiGrid != .default) && (saved.multiGridConfig != globalMultiGrid)
+            }
+        } else {
+            multiGridChangedInGlobal = false
+        }
+
+        let savedSessionPeriodOrderCustomized: Bool
+        if let baseOrder = saved.globalPeriodOrderBaseline {
+            let baseAvailable = availableOrder(from: baseOrder, allCandles: allCandles)
+            savedSessionPeriodOrderCustomized = (available != baseAvailable)
+        } else {
+            savedSessionPeriodOrderCustomized = false
+        }
+
+        let periodChangedInGlobal: Bool
+        if let baseOrder = saved.globalPeriodOrderBaseline {
+            periodChangedInGlobal = (baseOrder != globalEnabledOrder)
+                && (multiGridChangedInGlobal || !savedSessionPeriodOrderCustomized)
+        } else {
+            periodChangedInGlobal = multiGridChangedInGlobal
+                || (globalEnabledOrder != PeriodPaneConfig.default.enabledOrder && configAvailable != available)
+        }
+
+        let resolvedPeriodBaseline = (multiGridChangedInGlobal || periodChangedInGlobal)
+            ? globalEnabledOrder
+            : saved.globalPeriodOrderBaseline
+        let resolvedMultiGridBaseline = (multiGridChangedInGlobal || periodChangedInGlobal)
+            ? (deviceFamily == .padOrDesktop ? globalMultiGrid : saved.globalMultiGridConfigBaseline)
+            : saved.globalMultiGridConfigBaseline
+
+        if deviceFamily == .phone,
+           case .multiGrid(let savedTemplate) = saved.paneMode {
+            let normalizedPhone = normalizeRestoredMultiGridForPhone(
+                saved: saved,
+                savedTemplate: savedTemplate,
+                available: available,
+                fallbackConfig: normalizedConfig,
+                fallbackUpper: upperValid,
+                allCandles: allCandles
+            )
+            if periodChangedInGlobal {
+                var syncedState = normalizedPhone.state
+                syncedState.globalPeriodOrderBaseline = resolvedPeriodBaseline
+                return reconcileAfterOrderChange(
+                    newOrder: configAvailable,
+                    currentState: syncedState,
+                    upper: normalizedPhone.upper,
+                    lower: normalizedPhone.lower,
+                    allCandles: allCandles
+                )
+            }
+            return normalizedPhone
+        }
+
+        let targetOrder = periodChangedInGlobal ? configAvailable : available
+        let targetMultiGrid: MultiGridLayoutConfig? = multiGridChangedInGlobal
+            ? (globalMultiGrid == .default ? nil : globalMultiGrid)
+            : saved.multiGridConfig
+
+        if multiGridChangedInGlobal,
+           globalMultiGrid == .default,
+           case .multiGrid(let savedTemplate) = saved.paneMode {
+            let activeSavedPeriod = resolvedSlotPeriods(
+                template: savedTemplate,
+                availableOrder: available,
+                windowStartIndex: saved.multiGridWindowStartIndex ?? 0,
+                fallbackPeriod: upperValid
+            )[saved.activePanel] ?? upperValid
+            let targetMode: PaneDisplayMode = (normalizedConfig.defaultPaneMode == .single || targetOrder.count < 2)
+                ? .single(.upper)
+                : .dual
+            let targetActive: PanelId = (targetMode == .dual) ? .lower : .upper
+            let revertedState = SessionPeriodPaneState(
+                periodOrder: saved.periodOrder,
+                paneMode: targetMode,
+                activePanel: targetActive,
+                singlePaneReturnSide: targetActive,
+                multiGridConfig: nil,
+                multiGridWindowStartIndex: nil,
+                globalPeriodOrderBaseline: resolvedPeriodBaseline,
+                globalMultiGridConfigBaseline: resolvedMultiGridBaseline
+            )
+            return reconcileAfterOrderChange(
+                newOrder: targetOrder,
+                currentState: revertedState,
+                upper: activeSavedPeriod,
+                lower: activeSavedPeriod,
+                allCandles: allCandles
+            )
+        }
+
+        let currentState = SessionPeriodPaneState(
+            periodOrder: saved.periodOrder,
+            paneMode: saved.paneMode,
+            activePanel: saved.activePanel,
+            singlePaneReturnSide: saved.singlePaneReturnSide,
+            multiGridConfig: targetMultiGrid,
+            multiGridWindowStartIndex: saved.multiGridWindowStartIndex
+                ?? ((targetMultiGrid != nil && deviceFamily == .padOrDesktop) ? 0 : nil),
+            globalPeriodOrderBaseline: resolvedPeriodBaseline,
+            globalMultiGridConfigBaseline: resolvedMultiGridBaseline
+        )
+        return reconcileAfterOrderChange(
+            newOrder: targetOrder,
+            currentState: currentState,
+            upper: upperValid,
+            lower: lowerValid,
             allCandles: allCandles
         )
     }
@@ -288,7 +420,9 @@ public enum SessionPeriodPlanner {
             activePanel: targetActive,
             singlePaneReturnSide: targetActive,
             multiGridConfig: saved.multiGridConfig,
-            multiGridWindowStartIndex: saved.multiGridWindowStartIndex
+            multiGridWindowStartIndex: saved.multiGridWindowStartIndex,
+            globalPeriodOrderBaseline: saved.globalPeriodOrderBaseline,
+            globalMultiGridConfigBaseline: saved.globalMultiGridConfigBaseline
         )
         return reconcileAfterOrderChange(
             newOrder: available,
@@ -397,7 +531,9 @@ public enum SessionPeriodPlanner {
                 activePanel: currentState.activePanel,
                 singlePaneReturnSide: currentState.singlePaneReturnSide,
                 multiGridConfig: currentState.multiGridConfig,
-                multiGridWindowStartIndex: currentState.multiGridWindowStartIndex
+                multiGridWindowStartIndex: currentState.multiGridWindowStartIndex,
+                globalPeriodOrderBaseline: currentState.globalPeriodOrderBaseline,
+                globalMultiGridConfigBaseline: currentState.globalMultiGridConfigBaseline
             )
             return (fallbackState, upper, lower)
         }
@@ -408,7 +544,9 @@ public enum SessionPeriodPlanner {
                 activePanel: .upper,
                 singlePaneReturnSide: .upper,
                 multiGridConfig: currentState.multiGridConfig,
-                multiGridWindowStartIndex: currentState.multiGridWindowStartIndex != nil ? 0 : nil
+                multiGridWindowStartIndex: currentState.multiGridWindowStartIndex != nil ? 0 : nil,
+                globalPeriodOrderBaseline: currentState.globalPeriodOrderBaseline,
+                globalMultiGridConfigBaseline: currentState.globalMultiGridConfigBaseline
             )
             return (state, firstAvailable, firstAvailable)
         }
@@ -449,15 +587,19 @@ public enum SessionPeriodPlanner {
 private extension SessionPeriodPlanner {
     static func resolveLegacyV119Resume(
         configAvailable: [Period],
+        globalEnabledOrder: [Period],
+        multiGridConfig: MultiGridLayoutConfig?,
+        deviceFamily: AppDeviceFamily,
         fallbackUpper: Period,
         fallbackLower: Period,
         allCandles: [Period: [KLineCandle]]
     ) -> (state: SessionPeriodPaneState, upper: Period, lower: Period) {
         let targetPair = PeriodPair(upper: fallbackUpper, lower: fallbackLower)
         let commonAvailable = availableOrder(from: PeriodPaneConfig.commonPreset, allCandles: allCandles)
-        let order = adjacentPairs(from: configAvailable).contains(targetPair)
+        let hasPadMultiGrid = (deviceFamily == .padOrDesktop) && (multiGridConfig != nil && multiGridConfig != .default)
+        let order = hasPadMultiGrid
             ? configAvailable
-            : commonAvailable
+            : (adjacentPairs(from: configAvailable).contains(targetPair) ? configAvailable : commonAvailable)
 
         let upperHasData = !(allCandles[fallbackUpper] ?? []).isEmpty
         let lowerHasData = !(allCandles[fallbackLower] ?? []).isEmpty
@@ -465,7 +607,11 @@ private extension SessionPeriodPlanner {
             periodOrder: order,
             paneMode: .dual,
             activePanel: .lower,
-            singlePaneReturnSide: .lower
+            singlePaneReturnSide: .lower,
+            multiGridConfig: hasPadMultiGrid ? multiGridConfig : nil,
+            multiGridWindowStartIndex: hasPadMultiGrid ? 0 : nil,
+            globalPeriodOrderBaseline: hasPadMultiGrid ? globalEnabledOrder : nil,
+            globalMultiGridConfigBaseline: hasPadMultiGrid ? multiGridConfig : nil
         )
         if order.count >= 2 && upperHasData && lowerHasData {
             return (state, fallbackUpper, fallbackLower)
@@ -501,7 +647,9 @@ private extension SessionPeriodPlanner {
             activePanel: side,
             singlePaneReturnSide: currentState.singlePaneReturnSide,
             multiGridConfig: currentState.multiGridConfig,
-            multiGridWindowStartIndex: currentState.multiGridWindowStartIndex
+            multiGridWindowStartIndex: currentState.multiGridWindowStartIndex,
+            globalPeriodOrderBaseline: currentState.globalPeriodOrderBaseline,
+            globalMultiGridConfigBaseline: currentState.globalMultiGridConfigBaseline
         )
         return (state, resolvedUpper, resolvedLower)
     }
@@ -524,7 +672,9 @@ private extension SessionPeriodPlanner {
                 activePanel: clampedActive,
                 singlePaneReturnSide: clampedActive,
                 multiGridConfig: currentState.multiGridConfig,
-                multiGridWindowStartIndex: currentState.multiGridWindowStartIndex
+                multiGridWindowStartIndex: currentState.multiGridWindowStartIndex,
+                globalPeriodOrderBaseline: currentState.globalPeriodOrderBaseline,
+                globalMultiGridConfigBaseline: currentState.globalMultiGridConfigBaseline
             )
             return (state, upper, lower)
         }
@@ -541,7 +691,9 @@ private extension SessionPeriodPlanner {
                 activePanel: repaired.landedPanel,
                 singlePaneReturnSide: repaired.landedPanel,
                 multiGridConfig: currentState.multiGridConfig,
-                multiGridWindowStartIndex: currentState.multiGridWindowStartIndex
+                multiGridWindowStartIndex: currentState.multiGridWindowStartIndex,
+                globalPeriodOrderBaseline: currentState.globalPeriodOrderBaseline,
+                globalMultiGridConfigBaseline: currentState.globalMultiGridConfigBaseline
             )
             return (state, repaired.pair.upper, repaired.pair.lower)
         }
@@ -551,7 +703,9 @@ private extension SessionPeriodPlanner {
             activePanel: .lower,
             singlePaneReturnSide: .lower,
             multiGridConfig: currentState.multiGridConfig,
-            multiGridWindowStartIndex: currentState.multiGridWindowStartIndex
+            multiGridWindowStartIndex: currentState.multiGridWindowStartIndex,
+            globalPeriodOrderBaseline: currentState.globalPeriodOrderBaseline,
+            globalMultiGridConfigBaseline: currentState.globalMultiGridConfigBaseline
         )
         return (state, available[0], available[1])
     }
@@ -591,7 +745,9 @@ private extension SessionPeriodPlanner {
                 activePanel: .upper,
                 singlePaneReturnSide: .upper,
                 multiGridConfig: currentState.multiGridConfig,
-                multiGridWindowStartIndex: 0
+                multiGridWindowStartIndex: 0,
+                globalPeriodOrderBaseline: currentState.globalPeriodOrderBaseline,
+                globalMultiGridConfigBaseline: currentState.globalMultiGridConfigBaseline
             )
             return (state, visible, other)
         }
@@ -626,7 +782,9 @@ private extension SessionPeriodPlanner {
             activePanel: clampedActive,
             singlePaneReturnSide: returnSide,
             multiGridConfig: currentState.multiGridConfig,
-            multiGridWindowStartIndex: clampedStart
+            multiGridWindowStartIndex: clampedStart,
+            globalPeriodOrderBaseline: currentState.globalPeriodOrderBaseline,
+            globalMultiGridConfigBaseline: currentState.globalMultiGridConfigBaseline
         )
         return (state, resolvedUpper, resolvedLower)
     }
@@ -652,6 +810,8 @@ private extension SessionPeriodPlanner {
             ? nil
             : multiGridConfig
         let initialWindowStart: Int? = persistedMultiGridConfig != nil ? 0 : nil
+        let periodBaseline = config.enabledOrder
+        let multiGridBaseline = multiGridConfig ?? .default
         guard let first = available.first else {
             let isSingle = config.defaultPaneMode == .single
             let active: PanelId = isSingle ? .upper : .lower
@@ -661,7 +821,9 @@ private extension SessionPeriodPlanner {
                 activePanel: active,
                 singlePaneReturnSide: active,
                 multiGridConfig: persistedMultiGridConfig,
-                multiGridWindowStartIndex: initialWindowStart
+                multiGridWindowStartIndex: initialWindowStart,
+                globalPeriodOrderBaseline: periodBaseline,
+                globalMultiGridConfigBaseline: multiGridBaseline
             )
             return (state, fallbackUpper, fallbackLower)
         }
@@ -672,7 +834,9 @@ private extension SessionPeriodPlanner {
                 activePanel: .upper,
                 singlePaneReturnSide: .upper,
                 multiGridConfig: persistedMultiGridConfig,
-                multiGridWindowStartIndex: initialWindowStart
+                multiGridWindowStartIndex: initialWindowStart,
+                globalPeriodOrderBaseline: periodBaseline,
+                globalMultiGridConfigBaseline: multiGridBaseline
             )
             return (state, first, first)
         }
@@ -685,7 +849,9 @@ private extension SessionPeriodPlanner {
                 activePanel: .lower,
                 singlePaneReturnSide: .lower,
                 multiGridConfig: persistedMultiGridConfig,
-                multiGridWindowStartIndex: initialWindowStart
+                multiGridWindowStartIndex: initialWindowStart,
+                globalPeriodOrderBaseline: periodBaseline,
+                globalMultiGridConfigBaseline: multiGridBaseline
             )
             return (state, pair.upper, pair.lower)
         case .single:
@@ -699,7 +865,9 @@ private extension SessionPeriodPlanner {
                 activePanel: .upper,
                 singlePaneReturnSide: .upper,
                 multiGridConfig: persistedMultiGridConfig,
-                multiGridWindowStartIndex: initialWindowStart
+                multiGridWindowStartIndex: initialWindowStart,
+                globalPeriodOrderBaseline: periodBaseline,
+                globalMultiGridConfigBaseline: multiGridBaseline
             )
             return (state, target, hiddenLower)
         }

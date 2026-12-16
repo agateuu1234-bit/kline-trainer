@@ -768,6 +768,210 @@ struct MultiGridRenderAndSyncUIKitTests {
         #expect(mountedPhonePanels == [.upper, .lower])
     }
 
+    @Test("iPad portrait 3x3 and 2x3 dark mode: no top/bottom bar overflow, equal column widths per row, and clear KLineView without gray haze")
+    func iPadPortraitDarkModeOverflowEqualColumnsAndNoGrayHaze() throws {
+        func collectViews<T: UIView>(of type: T.Type, in root: UIView) -> [T] {
+            var results: [T] = []
+            if let match = root as? T {
+                results.append(match)
+            }
+            for child in root.subviews {
+                results.append(contentsOf: collectViews(of: type, in: child))
+            }
+            return results
+        }
+
+        func collectVisibleViewFrames(in root: UIView, rootCoordinateView: UIView) -> [CGRect] {
+            guard !root.isHidden, root.alpha > 0.01 else { return [] }
+            var rects: [CGRect] = []
+            if root.bounds.width > 0.5, root.bounds.height > 0.5 {
+                rects.append(root.convert(root.bounds, to: rootCoordinateView))
+            }
+            // Do not inspect internal sublayers/children of KLineView; check outer cell bounds and UI bars.
+            if root is KLineView {
+                return rects
+            }
+            for child in root.subviews {
+                rects.append(contentsOf: collectVisibleViewFrames(in: child, rootCoordinateView: rootCoordinateView))
+            }
+            return rects
+        }
+
+        func hasSemiOpaqueGrayColor(_ color: UIColor?) -> Bool {
+            guard let color else { return false }
+            var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+            if color.getRed(&r, green: &g, blue: &b, alpha: &a) {
+                return a > 0.01 && a < 0.99 && (r + g + b) / 3.0 > 0.02
+            }
+            return false
+        }
+
+        let cases: [(CGSize, MultiGridTemplate)] = [
+            (CGSize(width: 744, height: 1133), .grid3x3),
+            (CGSize(width: 834, height: 1194), .grid2x3)
+        ]
+
+        for (size, template) in cases {
+            let config = MultiGridLayoutConfig(portraitTemplate: template, landscapeTemplate: template)
+            let engine = Self.makeMultiPeriodEngine(
+                paneMode: .multiGrid(template),
+                activePanel: .upper,
+                config: config
+            )
+            let coordinator = TrainingSessionCoordinator.preview()
+            let lifecycle = TrainingSessionLifecycle(engine: engine, coordinator: coordinator)
+
+            let hostedRoot = TrainingView(
+                lifecycle: lifecycle,
+                onExit: {},
+                onSessionEnded: { _ in },
+                onReplaySettlement: { _ in },
+                deviceFamily: .padOrDesktop
+            )
+            .environment(\.colorScheme, .dark)
+            .environment(\.horizontalSizeClass, .regular)
+            .environment(\.verticalSizeClass, .regular)
+
+            let hostVC = UIHostingController(rootView: hostedRoot)
+            hostVC.overrideUserInterfaceStyle = .dark
+            hostVC.view.frame = CGRect(origin: .zero, size: size)
+            hostVC.view.setNeedsLayout()
+            hostVC.view.layoutIfNeeded()
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.1))
+            hostVC.view.layoutIfNeeded()
+
+            let fitted = hostVC.sizeThatFits(in: size)
+            #expect(fitted.width <= size.width + 0.5)
+            #expect(hostVC.view.bounds.size == size)
+
+            // Every visible materialized subview must stay strictly inside [0, size.width]
+            let allFrames = collectVisibleViewFrames(in: hostVC.view, rootCoordinateView: hostVC.view)
+            for rect in allFrames {
+                #expect(rect.minX >= -1.0)
+                #expect(rect.maxX <= size.width + 1.0)
+            }
+
+            // Verify TrainingView renders cleanly on iPad portrait dark mode
+            let trainingRenderer = ImageRenderer(content: hostedRoot.frame(width: size.width, height: size.height))
+            trainingRenderer.scale = 1
+            #expect(trainingRenderer.uiImage != nil)
+
+            // Direct KLineView transparency & non-opaque guarantee
+            let sampleKLine = KLineView(frame: CGRect(x: 0, y: 0, width: 240, height: 280))
+            #expect(sampleKLine.isOpaque == false)
+            #expect(sampleKLine.backgroundColor == nil || sampleKLine.backgroundColor == .clear)
+
+            // If headless UIHostingController materialized KLineViews, validate every cell & ancestor too
+            let klineViews = collectViews(of: KLineView.self, in: hostVC.view)
+                .filter { !$0.isHidden && $0.bounds.width > 1 && $0.bounds.height > 1 }
+            if !klineViews.isEmpty {
+                #expect(klineViews.count == template.cellCount)
+                var rowsByY: [(midY: CGFloat, frames: [CGRect])] = []
+                for kline in klineViews {
+                    #expect(kline.isOpaque == false)
+                    #expect(kline.backgroundColor == nil || kline.backgroundColor == .clear)
+
+                    var ancestor = kline.superview
+                    while let current = ancestor, current !== hostVC.view {
+                        #expect(!hasSemiOpaqueGrayColor(current.backgroundColor))
+                        if let layerBg = current.layer.backgroundColor {
+                            #expect(!hasSemiOpaqueGrayColor(UIColor(cgColor: layerBg)))
+                        }
+                        ancestor = current.superview
+                    }
+
+                    let frame = kline.convert(kline.bounds, to: hostVC.view)
+                    if let idx = rowsByY.firstIndex(where: { abs($0.midY - frame.midY) <= 12 }) {
+                        rowsByY[idx].frames.append(frame)
+                    } else {
+                        rowsByY.append((midY: frame.midY, frames: [frame]))
+                    }
+                }
+                #expect(rowsByY.count == template.rows)
+                for row in rowsByY {
+                    #expect(row.frames.count == template.columns)
+                    let firstWidth = try #require(row.frames.first?.width)
+                    for frame in row.frames {
+                        #expect(abs(frame.width - firstWidth) <= 1.0)
+                    }
+                }
+            }
+
+            // Deterministic MultiGridChartContainer equal-width GeometryReader & pixel-level dark-mode black check
+            var reportedFrames: [PanelId: CGRect] = [:]
+            let containerHeight: CGFloat = 880
+            let container = ZStack {
+                Color.black
+                MultiGridChartContainer(
+                    template: template,
+                    paneMode: .multiGrid(template),
+                    activePanel: .upper,
+                    showsActivePanelHighlight: false,
+                    cellPeriod: { engine.period(of: $0) },
+                    onActivateCell: { _ in },
+                    cellContent: { panel in
+                        Color.clear.id(panel)
+                    }
+                )
+            }
+            .coordinateSpace(name: "chart")
+            .onPreferenceChange(MultiGridPanelFramesKey.self) { next in
+                reportedFrames = next
+            }
+            .frame(width: size.width, height: containerHeight)
+
+            let renderer = ImageRenderer(content: container)
+            renderer.scale = 1
+            let renderedGridImage = try #require(renderer.uiImage)
+            let cgGridImage = try #require(renderedGridImage.cgImage)
+            #expect(reportedFrames.count == template.cellCount)
+
+            // Sample pixel at center of each cell in rendered image: must be pure black (0,0,0), zero gray haze
+            let bytesPerPixel = 4
+            let widthPx = cgGridImage.width
+            let heightPx = cgGridImage.height
+            var pixelData = [UInt8](repeating: 0, count: widthPx * heightPx * bytesPerPixel)
+            let colorSpace = CGColorSpaceCreateDeviceRGB()
+            let ctx = try #require(
+                CGContext(
+                    data: &pixelData,
+                    width: widthPx,
+                    height: heightPx,
+                    bitsPerComponent: 8,
+                    bytesPerRow: widthPx * bytesPerPixel,
+                    space: colorSpace,
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                )
+            )
+            ctx.draw(cgGridImage, in: CGRect(x: 0, y: 0, width: widthPx, height: heightPx))
+
+            for panel in template.panelIds {
+                let rect = try #require(reportedFrames[panel])
+                let cx = min(max(0, Int(rect.midX)), widthPx - 1)
+                let cy = min(max(0, Int(rect.midY)), heightPx - 1)
+                let offset = (cy * widthPx + cx) * bytesPerPixel
+                let r = pixelData[offset]
+                let g = pixelData[offset + 1]
+                let b = pixelData[offset + 2]
+                #expect(r <= 2 && g <= 2 && b <= 2)
+            }
+
+            for r in 0..<template.rows {
+                let rowPanels = (0..<template.columns).map { c in
+                    template.panelIds[r * template.columns + c]
+                }
+                let widths = rowPanels.compactMap { reportedFrames[$0]?.width }
+                #expect(widths.count == template.columns)
+                let baselineWidth = try #require(widths.first)
+                for w in widths {
+                    #expect(abs(w - baselineWidth) <= 1.0)
+                }
+                let totalRowWidth = widths.reduce(0, +) + CGFloat(max(0, template.columns - 1))
+                #expect(abs(totalRowWidth - size.width) <= 1.5)
+            }
+        }
+    }
+
     @Test("UIKit 键盘桥接：1-9 数字键直达多宫格活跃格切换，且 UITextField 聚焦时不抢占数字输入")
     func multiGridUIKitKeyboardBridgeNumericAndTextFieldIsolation() async throws {
         @MainActor

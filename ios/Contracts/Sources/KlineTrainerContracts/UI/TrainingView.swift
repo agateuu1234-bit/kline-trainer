@@ -765,34 +765,34 @@ public struct TrainingView: View {
     }
 
     private var trainingStackWithOverlays: some View {
-        ZStack {
-            Color.clear
-                .onGeometryChange(for: EdgeInsets.self) { proxy in
-                    proxy.safeAreaInsets
-                } action: { newInsets in
-                    rootSafeAreaInsets = newInsets
-                }
-                .ignoresSafeArea(.container, edges: .horizontal)
-                .allowsHitTesting(false)
-
-            Color.clear
-                .onGeometryChange(for: CGSize.self) { proxy in
-                    proxy.size
-                } action: { newSize in
-                    viewportSize = newSize
-                }
-                .ignoresSafeArea(.keyboard, edges: .bottom)
-                .allowsHitTesting(false)
-
-            VStack(spacing: 0) {
-                topBar
-                chartPanels
-                bottomBarContent
+        Color.clear
+            .onGeometryChange(for: CGSize.self) { proxy in
+                proxy.size
+            } action: { newSize in
+                viewportSize = newSize
             }
             .ignoresSafeArea(.keyboard, edges: .bottom)
-            .ignoresSafeArea(.container, edges: layoutConfig.isCompactLandscape ? [.horizontal, .bottom] : [])
-            .overlay(alignment: .bottomTrailing) { drawingSettingsOverlay }
-        }
+            .background {
+                Color.clear
+                    .onGeometryChange(for: EdgeInsets.self) { proxy in
+                        proxy.safeAreaInsets
+                    } action: { newInsets in
+                        rootSafeAreaInsets = newInsets
+                    }
+                    .ignoresSafeArea(.container, edges: .horizontal)
+                    .allowsHitTesting(false)
+            }
+            .overlay {
+                VStack(spacing: 0) {
+                    topBar
+                    chartPanels
+                    bottomBarContent
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .ignoresSafeArea(.keyboard, edges: .bottom)
+                .ignoresSafeArea(.container, edges: layoutConfig.isCompactLandscape ? [.horizontal, .bottom] : [])
+                .overlay(alignment: .bottomTrailing) { drawingSettingsOverlay }
+            }
         .toolbar(layoutConfig.isCompactLandscape ? .hidden : .automatic, for: .navigationBar)
         .statusBarHidden(layoutConfig.isCompactLandscape)
         .background((activeChartSkin.usesOpaqueCanvasBackground ? activeSkinPalette.background.swiftUIColor : Color.clear).ignoresSafeArea())
@@ -1160,8 +1160,8 @@ public struct TrainingView: View {
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
-                    .minimumScaleFactor(0.85)
-                    .fixedSize(horizontal: true, vertical: false)
+                    .minimumScaleFactor(0.8)
+                    .truncationMode(.tail)
             }
             .layoutPriority(1)
             Spacer(minLength: 8)
