@@ -2014,14 +2014,32 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
     }
 
     private var singlePaneTopClearance: CGFloat {
-        (!usesHorizontalSideDock && stylePanelPosition == .top && engine.paneMode != .dual) ? singlePanePeriodBarHeight : 0
+        guard case .single = engine.paneMode,
+              !usesHorizontalSideDock,
+              stylePanelPosition == .top else {
+            return 0
+        }
+        return singlePanePeriodBarHeight
+    }
+
+    private var resolvedStylePanelPosition: DrawingStylePanelPosition {
+        guard let template = portraitMultiGridRowDockTemplate else {
+            return stylePanelPosition
+        }
+        let placement = multiGridVerticalDock
+            ?? DrawingStylePanelLayout.resolvedPortraitMultiGridDock(
+                template: template,
+                sourcePanel: engine.activePanel
+            )
+            ?? MultiGridVerticalDockPlacement(targetRow: 0, edge: .bottomOfRow)
+        return placement.edge == .topOfRow ? .bottom : .top
     }
 
     @ViewBuilder
     private var stylePanelCard: some View {
         DrawingStylePanel(session: engine.drawingSession, scheme: scheme,
                           chartSkin: chartSkin,
-                          position: stylePanelPosition,
+                          position: resolvedStylePanelPosition,
                           style: style, styleEnabled: styleEnabled, toolType: toolType,
                           textStyle: textStyle,
                           onStyleChange: onStyleChange,

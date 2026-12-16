@@ -195,7 +195,11 @@ extension ChartContainerView.Coordinator {
             panel: panel,
             bounds: bounds,
             crosshairInput: CrosshairRenderInput(primaryPoint: clamped, syncedTarget: nil),
-            options: RenderBuildOptions(topBarStyle: topBarStyle, maxVisibleSubCharts: maxVisibleSubs)
+            options: RenderBuildOptions(
+                topBarStyle: topBarStyle,
+                maxVisibleSubCharts: maxVisibleSubs,
+                compactMainLegend: engine.paneMode.isMultiGrid
+            )
         )
     }
 

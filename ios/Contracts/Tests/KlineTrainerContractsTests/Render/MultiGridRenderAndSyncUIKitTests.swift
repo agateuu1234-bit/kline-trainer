@@ -1181,5 +1181,41 @@ struct MultiGridRenderAndSyncUIKitTests {
         }
         #expect(image.size == bounds.size)
     }
+
+    @Test("Block 7: sticky crosshair clamping across bounds resize preserves compact multi-grid legend reserves")
+    func stickyCrosshairClampPreservesCompactMultiGridLegend() throws {
+        let engine = Self.makeMultiPeriodEngine(
+            paneMode: .multiGrid(.grid3x3),
+            activePanel: .cell4,
+            config: MultiGridLayoutConfig(portraitTemplate: .grid3x3, landscapeTemplate: .grid3x3)
+        )
+        let initialBounds = CGRect(x: 0, y: 0, width: 380, height: 260)
+        let view = KLineView(frame: initialBounds)
+        let coord = ChartContainerView(
+            panel: .cell4,
+            engine: engine,
+            drawingTapBridge: nil,
+            onTogglePane: {},
+            onActivatePanel: {}
+        ).makeCoordinator()
+        coord.attach(to: view)
+        coord.sync(panel: .cell4, engine: engine, view: view, onTogglePane: {}, onActivatePanel: {})
+        coord.rebuildRenderState(bounds: initialBounds)
+
+        // Activate sticky crosshair near the right plot edge so shrinking bounds forces clamping
+        let initialPlot = view.renderState.viewport.mainChartFrame
+        let edgePoint = CGPoint(x: initialPlot.maxX - 8, y: initialPlot.midY)
+        coord.enterCrosshair(at: edgePoint)
+        #expect(coord.crosshairActive == true)
+
+        let shrunkBounds = CGRect(x: 0, y: 0, width: 220, height: 180)
+        view.frame = shrunkBounds
+        coord.rebuildRenderState(bounds: shrunkBounds)
+
+        let legend = try #require(view.renderState.indicatorLegend)
+        #expect(view.isCompactMultiGridLegend == true)
+        #expect(legend.mainScrollRect.minX == 42)
+        #expect(legend.toggleIconRect == CGRect(x: 182, y: 0, width: 38, height: 24))
+    }
 }
 #endif
