@@ -28,17 +28,18 @@
 ```mermaid
 flowchart LR
     subgraph T1["轨道 1 · 苹果端客户端（iPhone / iPad）"]
-        D2a["D2a #281 + 放大镜与画线UX #282..286 ✅"] --> P0_S["P0-S (WP-A1->A2->A3): 12形态 + 4套皮肤 + 两档脱敏"]
-        P0_S --> P0_X["P0-X (WP-A4): 多周期跨屏联动十字光标"]
-        P0_X --> D2b["D2b (WP-A5->A6): iPad多宫格引擎 1x1~3x3"]
+        D2a["D2a #281 + 放大镜与画线UX #282..286 ✅"] --> P0_S["P0-S (WP-A1..A3 ✅): 19主图+7副图形态 + 4套皮肤(含3套隐身) + 两档脱敏"]
+        P0_S --> P0_X["P0-X (WP-A4 ✅): 多周期跨屏联动十字光标"]
+        P0_X --> D2b["D2b (WP-A5..A6 ✅): iPad多宫格引擎 1x1~3x3"]
         D2b --> P1_1["P1-1 (WP-A7->A8): 分时图 + VPVR筹码"]
         P1_1 --> P1_2["P1-2 (WP-A9->A10->A11): 自定义仓位 + TP/SL + 竞价"]
-        P1_2 --> P2_UI["P2-UI (WP-D1..D4/C6): 规则复盘/导出包/自定义公式/定向训练"]
-        P2_UI --> Polish["P0-4 (WP-L1->L2): 买云一键部署联调+备案合规+提审"]
+        P1_2 --> P0_3C["P0-3客户端 (WP-A12->A13): Auth UI + PR11-R1 + 双路同步"]
+        P0_3C --> Polish["P0-4 (WP-L1->L2): 买云一键部署联调+备案合规+提审"]
+        P0_3C --> P2_UI["v2.0 P2-UI (WP-D1..D4/C6): 规则复盘/导出包/自定义公式/定向训练"]
     end
 
     subgraph T2["轨道 2 · 云端后端、账号同步与 AI（与 T1 / T3 并行）"]
-        P0_2["P0-2 #284 ✅ 后端云就绪基建"] --> P0_3["P0-3 (WP-B1->B2->B3->B4->B5): 邮箱+Apple+A/B同步+运维加固"]
+        P0_2["P0-2 #284 ✅ 后端云就绪基建"] --> P0_3["P0-3 (WP-B1..B5 ✅): 邮箱+Apple+A/B同步+运维加固"]
         P0_3 --> P1_API["P1-4 (WP-C5): 战法/形态筛选抽题API"]
         P0_3 --> P2_AI["P2-1 (WP-D6/D7b): 桌面与Web端AI教练Agent+Memory+BYOK"]
     end
@@ -62,6 +63,7 @@ flowchart LR
     P2_AI --> P2_UI
     P2_AI --> Mac
     P2_AI --> Web
+    P0_3 --> P0_3C
     P0_3 --> Polish
     DataMulti --> MultiMkt
 ```

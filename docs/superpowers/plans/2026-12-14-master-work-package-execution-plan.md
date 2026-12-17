@@ -72,7 +72,7 @@
 | 资源 / 文件热区 | 冲突本质 | 并发隔离铁律 |
 |---|---|---|
 | **1. `ios/**` 渲染域 + Catalyst 基线 (`catalyst-*-baseline.txt`)** | 任意 SwiftPM/UIKit 测试增删都会改写总测试计数；`TrainingView.swift` / `KLineView*.swift` 为共用枢纽 | **轨道 1 内部严格串行**：同一时刻全盘至多 **1 个修改 `ios/**` 的 PR** 在途（防止 Catalyst 测试基线计数与核心渲染/视图文件冲突） |
-| **2. `backend/sql/` + `business_catalog_fingerprint.txt` + `M0.1 CONTRACT_VERSION`** | 迁移号（`0008..`）、5 类 DDL 联动快照与 `CONTRACT_VERSION` 全局单调递增 | **轨道 2 内部严格串行**；`WP-B*` 在 iOS 侧严格只改 **7 个 Solution B 文件中的版本号常量/断言**，轨道 1 新增枚举与测试全部放在**独立 Swift 文件**（不邻近版本号断言），使轨道 1 与轨道 2 **可安全并行、极低/可控合并摩擦**（非物理零字节隔离） |
+| **2. `backend/sql/` + `business_catalog_fingerprint.txt` + `M0.1 CONTRACT_VERSION`** | 迁移号（`0008..`）、5 类 DDL 联动快照与 `CONTRACT_VERSION` 全局单调递增 | **轨道 2 内部严格串行**：**仅纯 `backend/**` 轨道 2 PR 可与轨道 1 并行**；若轨道 2 PR 需联动修改 Solution B 的 7 个 `ios/**` 常量/断言文件，必须占用唯一的 `ios/**` 串行槽位并等待在途 iOS PR 合入（注：`WP-B1..B5` 均已合入，剩余 `WP-A7..A13` 严格在轨道 1 串行推进） |
 | **3. 外部数据采购与纯后端脚本 (`WP-C1`, `WP-C2a`)** | `WP-C1` 无代码；`WP-C2a` 仅写 `backend/**` 离线生成脚本，不改 `ios/**`、Catalyst 基线或在线 API DDL | **轨道 3 `WP-C1`、`WP-C2a` 可在 Wave 1–3 与轨道 1/2 同步推进**；而带 iOS 读取占位与 `CONTRACT_VERSION` 联动的 **`WP-C2b`、`WP-C3`、`WP-C4`、`WP-C6` 必须排入轨道 1 串行槽位** |
 | **4. 全新独立工程目录 (`web/`, `desktop-tauri/`, `android/`)** | 物理目录完全隔离 | 进入 v2.0/v3.0 后可与 `ios/`、`backend/` **3~4 轨同时并发** |
 | **5. 人类与评审吞吐上限** | 每次开新会话需验收清单 + PR 合并，并行过多易积压或相互 rebase | **稳态推荐同时开 2 个编码会话（轨道 1 + 轨道 2）+ 1 个非代码线（轨道 3 采购）** |
