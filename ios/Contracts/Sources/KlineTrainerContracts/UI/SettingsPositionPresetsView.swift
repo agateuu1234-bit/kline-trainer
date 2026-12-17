@@ -138,50 +138,57 @@ private extension SettingsPositionPresetsView {
     }
 
     var canSave: Bool {
-        !controller.isInteractionDisabled
-            && parsedValidPresets != nil
-            && duplicateOrListValidationError == nil
+        !controller.isInteractionDisabled && validPreviewConfig != nil
     }
 
-    var previewPresets: [TradePositionPreset] {
-        parsedValidPresets ?? controller.draft.presets
+    var validPreviewConfig: TradePositionPresetsConfig? {
+        guard let presets = parsedValidPresets,
+              duplicateOrListValidationError == nil else {
+            return nil
+        }
+        return TradePositionPresetsConfig(presets: presets)
     }
 
     var previewCard: some View {
-        let usesDefaultFraction = TradePositionPresetsConfig(presets: previewPresets) == .default
+        let validConfig = validPreviewConfig
+        let summaryText = validConfig.map(SettingsPanelContent.positionPresetsSummary(for:)) ?? "待修正"
+        let feedbackText = duplicateOrListValidationError ?? "存在未完成或无效档位，请修正下方提示项"
         return cardContainer {
             HStack {
-                Text("买卖框快捷档预览")
+                Text(sanitizer.usesNeutralTerms ? "快捷档预览" : "买卖框快捷档预览")
                     .font(.system(size: 13.5, weight: .bold))
+                    .lineLimit(1)
                     .foregroundStyle(HomeSurfaceTheme.primaryText(for: colorScheme))
-                Spacer()
-                Text(SettingsPanelContent.positionPresetsSummary(
-                    for: TradePositionPresetsConfig(presets: previewPresets)
-                ))
-                .font(.system(size: 11.5, weight: .semibold))
-                .monospacedDigit()
-                .foregroundStyle(HomeSurfaceTheme.secondaryText(for: colorScheme))
+                Spacer(minLength: 8)
+                Text(summaryText)
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .foregroundStyle(validConfig == nil ? alertTintColor : HomeSurfaceTheme.secondaryText(for: colorScheme))
             }
 
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(Array(previewPresets.enumerated()), id: \.offset) { _, preset in
-                        Text(sanitizer.positionPresetLabel(
-                            preset,
-                            isBuy: true,
-                            usesDefaultFractionLabels: usesDefaultFraction
-                        ))
-                        .font(.system(size: 12, weight: .semibold))
-                        .monospacedDigit()
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .foregroundStyle(HomeSurfaceTheme.primaryText(for: colorScheme))
-                        .background(
-                            HomeSurfaceTheme.mutedBackground(for: colorScheme),
-                            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        )
+            if let validConfig {
+                let usesDefaultFraction = validConfig == .default
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(Array(validConfig.presets.enumerated()), id: \.offset) { _, preset in
+                            Text(sanitizer.positionPresetLabel(
+                                preset, isBuy: true, usesDefaultFractionLabels: usesDefaultFraction
+                            ))
+                            .font(.system(size: 12, weight: .semibold)).monospacedDigit()
+                            .padding(.horizontal, 10).padding(.vertical, 6)
+                            .foregroundStyle(HomeSurfaceTheme.primaryText(for: colorScheme))
+                            .background(HomeSurfaceTheme.mutedBackground(for: colorScheme), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        }
                     }
                 }
+            } else {
+                Text(feedbackText)
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(minHeight: 28, alignment: .leading)
+                    .foregroundStyle(alertTintColor)
             }
         }
     }
@@ -224,9 +231,10 @@ private extension SettingsPositionPresetsView {
                 .disabled(controller.isInteractionDisabled)
             }
 
-            if let listError = duplicateOrListValidationError ?? controller.errorMessage {
-                Text(listError)
+            if duplicateOrListValidationError == nil, let controllerError = controller.errorMessage {
+                Text(controllerError)
                     .font(.system(size: 12, weight: .semibold))
+                    .fixedSize(horizontal: false, vertical: true)
                     .foregroundStyle(alertTintColor)
             }
         }
@@ -321,34 +329,22 @@ private extension SettingsPositionPresetsView {
 
     var actionButtons: some View {
         VStack(spacing: 10) {
-            Button {
-                _ = controller.submit()
-            } label: {
+            Button { _ = controller.submit() } label: {
                 Text(controller.isSubmitting ? "正在保存…" : "保存快捷档")
                     .font(.system(size: 14, weight: .bold))
                     .foregroundStyle(.white)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 12)
-                    .background(
-                        HomeSurfaceTheme.accentGradient(for: colorScheme),
-                        in: RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    )
+                    .frame(maxWidth: .infinity).padding(.vertical, 12)
+                    .background(HomeSurfaceTheme.accentGradient(for: colorScheme), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             }
             .buttonStyle(.plain)
             .disabled(!canSave)
 
-            Button {
-                _ = controller.resetToDefault()
-            } label: {
+            Button { _ = controller.resetToDefault() } label: {
                 Text("恢复默认 5 档")
                     .font(.system(size: 13.5, weight: .semibold))
                     .foregroundStyle(HomeSurfaceTheme.primaryText(for: colorScheme))
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 11)
-                    .background(
-                        HomeSurfaceTheme.mutedBackground(for: colorScheme),
-                        in: RoundedRectangle(cornerRadius: 11, style: .continuous)
-                    )
+                    .frame(maxWidth: .infinity).padding(.vertical, 11)
+                    .background(HomeSurfaceTheme.mutedBackground(for: colorScheme), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
             }
             .buttonStyle(.plain)
             .disabled(controller.isInteractionDisabled)
@@ -367,33 +363,34 @@ private extension SettingsPositionPresetsView {
             )
     }
 
-    func kindBinding(for rowID: UUID) -> Binding<TradePositionPresetKind> {
+    private func rowBinding<Value: Equatable>(
+        for rowID: UUID,
+        _ keyPath: WritableKeyPath<EditablePresetRow, Value>,
+        default fallback: Value,
+        afterSet: ((inout EditablePresetRow) -> Void)? = nil
+    ) -> Binding<Value> {
         Binding(
-            get: { rows.first(where: { $0.id == rowID })?.kind ?? .ratio },
-            set: { newKind in
+            get: { rows.first(where: { $0.id == rowID })?[keyPath: keyPath] ?? fallback },
+            set: { newValue in
                 guard !controller.isInteractionDisabled,
                       let idx = rows.firstIndex(where: { $0.id == rowID }),
-                      rows[idx].kind != newKind else { return }
+                      rows[idx][keyPath: keyPath] != newValue else { return }
                 controller.clearError()
-                rows[idx].kind = newKind
-                rows[idx].inputText = Self.defaultInputText(for: newKind)
+                rows[idx][keyPath: keyPath] = newValue
+                afterSet?(&rows[idx])
                 pushValidRowsToController()
             }
         )
     }
 
+    func kindBinding(for rowID: UUID) -> Binding<TradePositionPresetKind> {
+        rowBinding(for: rowID, \.kind, default: .ratio) { row in
+            row.inputText = Self.defaultInputText(for: row.kind)
+        }
+    }
+
     func textBinding(for rowID: UUID) -> Binding<String> {
-        Binding(
-            get: { rows.first(where: { $0.id == rowID })?.inputText ?? "" },
-            set: { newText in
-                guard !controller.isInteractionDisabled,
-                      let idx = rows.firstIndex(where: { $0.id == rowID }),
-                      rows[idx].inputText != newText else { return }
-                controller.clearError()
-                rows[idx].inputText = newText
-                pushValidRowsToController()
-            }
-        )
+        rowBinding(for: rowID, \.inputText, default: "")
     }
 
     func addRow() {
@@ -469,11 +466,10 @@ private extension SettingsPositionPresetsView {
     }
 
     private static func makeRow(from preset: TradePositionPreset) -> EditablePresetRow {
-        let kind: TradePositionPresetKind
-        switch preset {
-        case .ratio: kind = .ratio
-        case .amount: kind = .amount
-        case .shares: kind = .shares
+        let kind: TradePositionPresetKind = switch preset {
+        case .ratio: .ratio
+        case .amount: .amount
+        case .shares: .shares
         }
         return EditablePresetRow(
             id: UUID(),
