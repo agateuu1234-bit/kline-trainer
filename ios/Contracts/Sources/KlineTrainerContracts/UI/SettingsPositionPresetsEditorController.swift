@@ -13,6 +13,7 @@ public final class PositionPresetsEditorController {
     public private(set) var inFlightTarget: TradePositionPresetsConfig?
     public private(set) var errorMessage: String?
     public private(set) var failureSequence: Int = 0
+    public private(set) var syncSequence: Int = 0
 
     @ObservationIgnored private weak var settings: SettingsStore?
     @ObservationIgnored private var pendingFailureMessage: String?
@@ -65,6 +66,7 @@ public final class PositionPresetsEditorController {
         guard !isSubmitting, storeConfig != lastSyncedStoreConfig else { return }
         lastSyncedStoreConfig = storeConfig
         draft = storeConfig
+        syncSequence &+= 1
     }
 
     public func replaceDraft(_ config: TradePositionPresetsConfig) {
@@ -109,6 +111,7 @@ public final class PositionPresetsEditorController {
             return false
         }
         draft = .default
+        syncSequence &+= 1
         startSubmission(target: .default, settings: settings)
         return true
     }
@@ -141,6 +144,7 @@ public final class PositionPresetsEditorController {
                 self.draft = committed
                 self.inFlightTarget = nil
                 self.isSubmitting = false
+                self.syncSequence &+= 1
             } catch {
                 let currentStore = settings.settings.positionPresetsConfig
                 self.lastSyncedStoreConfig = currentStore
@@ -151,6 +155,7 @@ public final class PositionPresetsEditorController {
                 self.errorMessage = message
                 self.pendingFailureMessage = message
                 self.failureSequence &+= 1
+                self.syncSequence &+= 1
             }
         }
     }

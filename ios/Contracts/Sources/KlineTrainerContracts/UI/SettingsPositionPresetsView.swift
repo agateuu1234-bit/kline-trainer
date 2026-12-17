@@ -36,6 +36,7 @@ public struct SettingsPositionPresetsView: View {
     private let controller: PositionPresetsEditorController
 
     @State private var rows: [EditablePresetRow] = []
+    @State private var didInitialize = false
     @State private var toast = ToastState()
     @Environment(\.colorScheme) private var colorScheme
 
@@ -63,19 +64,22 @@ public struct SettingsPositionPresetsView: View {
         #endif
         .toastOverlay(toast.message)
         .onAppear {
+            guard !didInitialize else { return }
+            didInitialize = true
             controller.onAppear()
             syncRowsFromControllerDraft()
             if let pending = controller.consumePendingFailure() {
                 presentToast(pending)
             }
         }
+        .onDisappear {
+            didInitialize = false
+        }
         .onChange(of: settings.settings.positionPresetsConfig) { _, latest in
             controller.syncFromStore(latest)
         }
-        .onChange(of: controller.draft) { _, _ in
-            if parsedValidPresets != controller.draft.presets {
-                syncRowsFromControllerDraft()
-            }
+        .onChange(of: controller.syncSequence) { _, _ in
+            syncRowsFromControllerDraft()
         }
         .onChange(of: controller.failureSequence) { _, _ in
             if let pending = controller.consumePendingFailure() {
@@ -145,7 +149,7 @@ private extension SettingsPositionPresetsView {
 
     var previewCard: some View {
         let usesDefaultFraction = TradePositionPresetsConfig(presets: previewPresets) == .default
-        return VStack(alignment: .leading, spacing: 10) {
+        return cardContainer {
             HStack {
                 Text("买卖框快捷档预览")
                     .font(.system(size: 13.5, weight: .bold))
@@ -180,20 +184,10 @@ private extension SettingsPositionPresetsView {
                 }
             }
         }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            HomeSurfaceTheme.cardBackground(for: colorScheme),
-            in: RoundedRectangle(cornerRadius: 16, style: .continuous)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .stroke(HomeSurfaceTheme.hairline(for: colorScheme), lineWidth: 1)
-        )
     }
 
     var editorCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        cardContainer(spacing: 12) {
             HStack {
                 Text("快捷档列表（1~5 档）")
                     .font(.system(size: 14, weight: .bold))
@@ -236,7 +230,17 @@ private extension SettingsPositionPresetsView {
                     .foregroundStyle(alertTintColor)
             }
         }
-        .padding(16)
+    }
+
+    func cardContainer<Content: View>(
+        spacing: CGFloat = 10,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        VStack(alignment: .leading, spacing: spacing) {
+            content()
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .background(
             HomeSurfaceTheme.cardBackground(for: colorScheme),
             in: RoundedRectangle(cornerRadius: 16, style: .continuous)
@@ -251,37 +255,28 @@ private extension SettingsPositionPresetsView {
         let validation = SettingsPanelContent.validatePositionPresetInput(row.inputText, kind: row.kind)
         let rowError = SettingsPanelContent.positionPresetInputErrorMessage(validation, kind: row.kind)
 
-        return VStack(alignment: .leading, spacing: 6) {
+        return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 Text("第 \(index + 1) 档")
                     .font(.system(size: 12.5, weight: .semibold))
                     .monospacedDigit()
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
                     .foregroundStyle(HomeSurfaceTheme.secondaryText(for: colorScheme))
-                    .frame(width: 48, alignment: .leading)
+
+                Spacer(minLength: 8)
 
                 Picker("第 \(index + 1) 档类型", selection: kindBinding(for: row.id)) {
-                    Text(kindTitle(.ratio)).tag(TradePositionPresetKind.ratio)
-                    Text(kindTitle(.amount)).tag(TradePositionPresetKind.amount)
-                    Text(kindTitle(.shares)).tag(TradePositionPresetKind.shares)
+                    Text(kindTitle(.ratio)).lineLimit(1).tag(TradePositionPresetKind.ratio)
+                    Text(kindTitle(.amount)).lineLimit(1).tag(TradePositionPresetKind.amount)
+                    Text(kindTitle(.shares)).lineLimit(1).tag(TradePositionPresetKind.shares)
                 }
                 .labelsHidden()
                 .pickerStyle(.menu)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+                .accessibilityLabel("第 \(index + 1) 档类型")
                 .disabled(controller.isInteractionDisabled)
-
-                TextField(placeholder(for: row.kind), text: textBinding(for: row.id))
-                    .textFieldStyle(.roundedBorder)
-                    .monospacedDigit()
-                    .accessibilityLabel("第 \(index + 1) 档数值")
-                    #if canImport(UIKit)
-                    .keyboardType(.numberPad)
-                    #endif
-                    .disabled(controller.isInteractionDisabled)
-
-                if let unit = unitSuffix(for: row.kind) {
-                    Text(unit)
-                        .font(.system(size: 12.5, weight: .medium))
-                        .foregroundStyle(HomeSurfaceTheme.secondaryText(for: colorScheme))
-                }
 
                 if rows.count > TradePositionPresetsConfig.minCount {
                     Button {
@@ -296,9 +291,29 @@ private extension SettingsPositionPresetsView {
                 }
             }
 
+            HStack(spacing: 8) {
+                TextField(placeholder(for: row.kind), text: textBinding(for: row.id))
+                    .textFieldStyle(.roundedBorder)
+                    .monospacedDigit()
+                    .accessibilityLabel("第 \(index + 1) 档数值")
+                    #if canImport(UIKit)
+                    .keyboardType(.numberPad)
+                    #endif
+                    .disabled(controller.isInteractionDisabled)
+
+                if let unit = unitSuffix(for: row.kind) {
+                    Text(unit)
+                        .font(.system(size: 12.5, weight: .medium))
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .foregroundStyle(HomeSurfaceTheme.secondaryText(for: colorScheme))
+                }
+            }
+
             if let rowError = sanitizedRowError(rowError) {
                 Text(rowError)
                     .font(.system(size: 11.5, weight: .medium))
+                    .fixedSize(horizontal: false, vertical: true)
                     .foregroundStyle(alertTintColor)
             }
         }
@@ -323,9 +338,7 @@ private extension SettingsPositionPresetsView {
             .disabled(!canSave)
 
             Button {
-                if controller.resetToDefault() {
-                    syncRowsFromControllerDraft()
-                }
+                _ = controller.resetToDefault()
             } label: {
                 Text("恢复默认 5 档")
                     .font(.system(size: 13.5, weight: .semibold))

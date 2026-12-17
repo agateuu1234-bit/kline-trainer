@@ -260,15 +260,17 @@ public enum SettingsPanelContent {
     }
 
     public static func formatPositionPresetInput(_ preset: TradePositionPreset) -> String {
-        switch preset {
-        case .ratio(let value):
-            guard value.isFinite else { return "20" }
-            let percent = max(1, min(100, Int((value * 100).rounded(.toNearestOrAwayFromZero))))
-            return "\(percent)"
-        case .amount(let value):
-            guard value.isFinite else { return "100" }
-            let yuan = max(Int(TradePositionPreset.minAmount), Int(value.rounded(.toNearestOrAwayFromZero)))
-            return "\(yuan)"
+        guard let canonical = preset.normalizedForConfig() else {
+            switch preset {
+            case .ratio: return "20"
+            case .amount, .shares: return "100"
+            }
+        }
+        switch canonical {
+        case .ratio:
+            return "\(canonical.canonicalRatioPercent ?? 20)"
+        case .amount:
+            return "\(canonical.canonicalAmountYuan ?? Int(TradePositionPreset.minAmount))"
         case .shares(let value):
             return "\(value)"
         }

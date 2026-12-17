@@ -230,70 +230,139 @@ struct DisplayTextSanitizerTests {
         #expect(historySheet.contains("本局盈亏"))
     }
 
+    private static let forbiddenNeutralWords: [String] = [
+        "摸鱼", "防偷窥", "老板键", "stealth", "Stealth"
+    ]
+
+    private static let customPositionPresetSamples: [(TradePositionPreset, String, String)] = [
+        (.ratio(0.25), "25%", "25%"),
+        (.amount(100), "¥100", "100"),
+        (.amount(10_000), "¥1万", "1万"),
+        (.amount(15_000), "¥1.5万", "1.5万"),
+        (.amount(12_345), "¥12,345", "12,345"),
+        (.amount(99_999_999), "¥99,999,999", "99,999,999"),
+        (.shares(500), "500股", "500份"),
+        (.shares(10_000_000), "10,000,000股", "10,000,000份")
+    ]
+
+    private static func assertCleanNeutralText(_ text: String, skin: AppChartSkin) {
+        for leaked in leakedTradingTerms {
+            #expect(!text.contains(leaked), "skin=\(skin.rawValue) 文案「\(text)」泄露金融词「\(leaked)」")
+        }
+        for word in forbiddenNeutralWords {
+            #expect(!text.contains(word), "文案「\(text)」包含禁用词「\(word)」")
+        }
+    }
+
+    private static func assertPositionPresetDirectionCases(
+        sanitizer: DisplayTextSanitizer,
+        isBuy: Bool,
+        baseline: DisplayTextSanitizer
+    ) {
+        let isNeutral = sanitizer.usesNeutralTerms
+        let defaultRatios = TradePositionPresetsConfig.default.presets
+        let defaultLabels = defaultRatios.map {
+            sanitizer.positionPresetLabel($0, isBuy: isBuy, usesDefaultFractionLabels: true)
+        }
+        let expectedDefault = isNeutral
+            ? ["1/5", "2/5", "3/5", "4/5", isBuy ? "满配" : "归零"]
+            : ["1/5", "2/5", "3/5", "4/5", isBuy ? "全仓" : "清仓"]
+        #expect(defaultLabels == expectedDefault)
+
+        let customFullRatio = sanitizer.positionPresetLabel(
+            .ratio(1.0), isBuy: isBuy, usesDefaultFractionLabels: false
+        )
+        let expectedFull = isNeutral ? (isBuy ? "满配" : "归零") : (isBuy ? "全仓" : "清仓")
+        #expect(customFullRatio == expectedFull)
+
+        let hint = sanitizer.positionPresetZeroFillHint(isBuy: isBuy)
+        #expect(!hint.isEmpty)
+        #expect(hint.contains("100"))
+        if !isNeutral {
+            #expect(hint == baseline.positionPresetZeroFillHint(isBuy: isBuy))
+        }
+
+        var generated = defaultLabels + [customFullRatio, hint]
+        for (preset, rawExpected, neutralExpected) in customPositionPresetSamples {
+            let actual = sanitizer.positionPresetLabel(
+                preset, isBuy: isBuy, usesDefaultFractionLabels: false
+            )
+            #expect(actual == (isNeutral ? neutralExpected : rawExpected))
+            generated.append(actual)
+        }
+
+        if isNeutral {
+            for text in generated {
+                assertCleanNeutralText(text, skin: sanitizer.skin)
+            }
+        }
+    }
+
+    private static func assertPositionPresetCases(
+        skin: AppChartSkin,
+        mode: CopySanitizationMode,
+        baseline: DisplayTextSanitizer
+    ) {
+        let sanitizer = DisplayTextSanitizer(skin: skin, mode: mode)
+        #expect(sanitizer.usesNeutralTerms == (skin != .normal && mode == .neutralTerms))
+        assertPositionPresetDirectionCases(sanitizer: sanitizer, isBuy: true, baseline: baseline)
+        assertPositionPresetDirectionCases(sanitizer: sanitizer, isBuy: false, baseline: baseline)
+    }
+
     @Test("WP-A9 仓位快捷档标签与零股提示在 4 套皮肤 × 2 档脱敏模式下保持基线与中性词隔离")
     func positionPresetLabelsAndZeroFillHintAcrossAllSkinsAndModes() {
         let baseline = DisplayTextSanitizer(skin: .normal, mode: .colorsOnly)
-        let defaultRatios = TradePositionPresetsConfig.default.presets
-        let customSamples: [(TradePositionPreset, String, String)] = [
-            (.ratio(0.25), "25%", "25%"),
-            (.amount(100), "¥100", "100"),
-            (.amount(10_000), "¥1万", "1万"),
-            (.amount(15_000), "¥1.5万", "1.5万"),
-            (.amount(12_345), "¥12,345", "12,345"),
-            (.amount(99_999_999), "¥99,999,999", "99,999,999"),
-            (.shares(500), "500股", "500份"),
-            (.shares(10_000_000), "10,000,000股", "10,000,000份")
-        ]
-        let forbidden = ["摸鱼", "防偷窥", "老板键", "stealth", "Stealth"]
-
         for skin in AppChartSkin.allCases {
             for mode in CopySanitizationMode.allCases {
-                let sanitizer = DisplayTextSanitizer(skin: skin, mode: mode)
-                let isNeutral = sanitizer.usesNeutralTerms
-                #expect(isNeutral == (skin != .normal && mode == .neutralTerms))
+                Self.assertPositionPresetCases(skin: skin, mode: mode, baseline: baseline)
+            }
+        }
+    }
 
-                for isBuy in [true, false] {
-                    let defaultLabels = defaultRatios.map {
-                        sanitizer.positionPresetLabel($0, isBuy: isBuy, usesDefaultFractionLabels: true)
-                    }
-                    let expectedDefault = isNeutral
-                        ? ["1/5", "2/5", "3/5", "4/5", isBuy ? "满配" : "归零"]
-                        : ["1/5", "2/5", "3/5", "4/5", isBuy ? "全仓" : "清仓"]
-                    #expect(defaultLabels == expectedDefault)
+    @Test("WP-A9 仓位快捷档标签半入边界对齐模型规范化，且异常极值安全返回占位符")
+    func positionPresetLabelCanonicalRoundingAndMalformedFallback() {
+        let ratioBoundaryCases: [(raw: Double, expectedLabel: String, expectedPercent: Int)] = [
+            (0.145, "15%", 15),
+            (0.145.nextDown, "14%", 14),
+            (0.285, "29%", 29),
+            (0.285.nextDown, "28%", 28),
+            (0.565, "57%", 57),
+            (0.565.nextDown, "56%", 56),
+            (0.575, "58%", 58),
+            (0.575.nextDown, "57%", 57)
+        ]
+        let malformedPresets: [TradePositionPreset] = [
+            .ratio(.greatestFiniteMagnitude),
+            .ratio(-.greatestFiniteMagnitude),
+            .ratio(.infinity),
+            .ratio(.nan),
+            .ratio(0),
+            .ratio(1.5),
+            .amount(.greatestFiniteMagnitude),
+            .amount(-.infinity),
+            .amount(.nan),
+            .amount(99),
+            .amount(100_000_001),
+            .shares(-100),
+            .shares(150),
+            .shares(Int.max)
+        ]
 
-                    let customFullRatio = sanitizer.positionPresetLabel(
-                        .ratio(1.0), isBuy: isBuy, usesDefaultFractionLabels: false
-                    )
-                    let expectedFull = isNeutral ? (isBuy ? "满配" : "归零") : (isBuy ? "全仓" : "清仓")
-                    #expect(customFullRatio == expectedFull)
-
-                    let hint = sanitizer.positionPresetZeroFillHint(isBuy: isBuy)
-                    #expect(!hint.isEmpty)
-                    #expect(hint.contains("100"))
-                    if !isNeutral {
-                        #expect(hint == baseline.positionPresetZeroFillHint(isBuy: isBuy))
-                    }
-
-                    var generated = defaultLabels + [customFullRatio, hint]
-                    for (preset, rawExpected, neutralExpected) in customSamples {
-                        let actual = sanitizer.positionPresetLabel(
-                            preset, isBuy: isBuy, usesDefaultFractionLabels: false
-                        )
-                        #expect(actual == (isNeutral ? neutralExpected : rawExpected))
-                        generated.append(actual)
-                    }
-
-                    if isNeutral {
-                        for text in generated {
-                            for leaked in Self.leakedTradingTerms {
-                                #expect(!text.contains(leaked), "skin=\(skin.rawValue) 文案「\(text)」泄露金融词「\(leaked)」")
-                            }
-                            for word in forbidden {
-                                #expect(!text.contains(word), "文案「\(text)」包含禁用词「\(word)」")
-                            }
-                        }
-                    }
-                }
+        let sanitizers = [
+            DisplayTextSanitizer(skin: .normal, mode: .colorsOnly),
+            DisplayTextSanitizer(skin: .biReport, mode: .neutralTerms)
+        ]
+        for sanitizer in sanitizers {
+            for item in ratioBoundaryCases {
+                let label = sanitizer.positionPresetLabel(
+                    .ratio(item.raw), isBuy: true, usesDefaultFractionLabels: false
+                )
+                #expect(label == item.expectedLabel)
+                let canonical = TradePositionPresetsConfig(presets: [.ratio(item.raw)]).normalized().presets
+                #expect(canonical == [.ratio(Double(item.expectedPercent) / 100.0)])
+            }
+            for malformed in malformedPresets {
+                #expect(sanitizer.positionPresetLabel(malformed, isBuy: true, usesDefaultFractionLabels: false) == "—")
             }
         }
     }

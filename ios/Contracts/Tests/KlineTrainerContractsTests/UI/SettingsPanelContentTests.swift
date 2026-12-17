@@ -359,4 +359,70 @@ struct SettingsPanelContentPositionPresetsTests {
         #expect(SettingsPanelContent.validatePositionPresetsDraft([]) != nil)
         #expect(SettingsPanelContent.validatePositionPresetsDraft([.shares(150)]) != nil)
     }
+
+    @Test("formatPositionPresetInput：极值与非法预设安全回退不触发整数溢出陷阱")
+    func formatPositionPresetInputMalformedAndExtremeSafeFallback() {
+        let ratioMalformed: [TradePositionPreset] = [
+            .ratio(.greatestFiniteMagnitude),
+            .ratio(-.greatestFiniteMagnitude),
+            .ratio(.infinity),
+            .ratio(-.infinity),
+            .ratio(.nan),
+            .ratio(0),
+            .ratio(1.5)
+        ]
+        for preset in ratioMalformed {
+            #expect(SettingsPanelContent.formatPositionPresetInput(preset) == "20")
+        }
+
+        let amountMalformed: [TradePositionPreset] = [
+            .amount(.greatestFiniteMagnitude),
+            .amount(-.greatestFiniteMagnitude),
+            .amount(.infinity),
+            .amount(-.infinity),
+            .amount(.nan),
+            .amount(99),
+            .amount(100_000_001)
+        ]
+        for preset in amountMalformed {
+            #expect(SettingsPanelContent.formatPositionPresetInput(preset) == "100")
+        }
+
+        let sharesMalformed: [TradePositionPreset] = [
+            .shares(-100),
+            .shares(0),
+            .shares(150),
+            .shares(10_000_100),
+            .shares(Int.max)
+        ]
+        for preset in sharesMalformed {
+            #expect(SettingsPanelContent.formatPositionPresetInput(preset) == "100")
+        }
+
+        let mapped = TradePositionPresetsConfig(presets: [
+            .ratio(.greatestFiniteMagnitude),
+            .amount(.greatestFiniteMagnitude),
+            .shares(Int.max)
+        ]).presets.map(SettingsPanelContent.formatPositionPresetInput)
+        #expect(mapped == ["20", "100", "100"])
+    }
+
+    @Test("formatPositionPresetInput：半入边界及次小值与模型规范化完全对齐")
+    func formatPositionPresetInputHalfUpAndBelowMatchesModelCanonical() {
+        let cases: [(raw: Double, expectedText: String, expectedPercent: Int)] = [
+            (0.145, "15", 15),
+            (0.145.nextDown, "14", 14),
+            (0.285, "29", 29),
+            (0.285.nextDown, "28", 28),
+            (0.565, "57", 57),
+            (0.565.nextDown, "56", 56),
+            (0.575, "58", 58),
+            (0.575.nextDown, "57", 57)
+        ]
+        for item in cases {
+            #expect(SettingsPanelContent.formatPositionPresetInput(.ratio(item.raw)) == item.expectedText)
+            let canonical = TradePositionPresetsConfig(presets: [.ratio(item.raw)]).normalized().presets
+            #expect(canonical == [.ratio(Double(item.expectedPercent) / 100.0)])
+        }
+    }
 }

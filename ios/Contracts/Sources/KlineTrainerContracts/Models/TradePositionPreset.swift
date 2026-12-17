@@ -85,22 +85,38 @@ public enum TradePositionPreset: Equatable, Hashable, Sendable, Codable {
         return Int(rounded.description)
     }
 
+    internal var canonicalRatioPercent: Int? {
+        guard case .ratio(let value) = self,
+              value.isFinite,
+              value >= Self.minRatio,
+              value <= Self.maxRatio,
+              let percent = Self.decimalHalfUpInt(value, scaleBy: 100),
+              (1...100).contains(percent) else {
+            return nil
+        }
+        return percent
+    }
+
+    internal var canonicalAmountYuan: Int? {
+        guard case .amount(let value) = self,
+              value.isFinite,
+              value >= Self.minAmount,
+              value <= Self.maxAmount,
+              let yuan = Self.decimalHalfUpInt(value),
+              (Int(Self.minAmount)...Int(Self.maxAmount)).contains(yuan) else {
+            return nil
+        }
+        return yuan
+    }
+
     /// 规范化单个快捷档：比例按十进制半入取整到 1%...100%，金额取整到整数元，股数校验 100 整手；越界或非有限返回 nil。
-    fileprivate func normalizedForConfig() -> TradePositionPreset? {
+    internal func normalizedForConfig() -> TradePositionPreset? {
         switch self {
-        case .ratio(let value):
-            guard value.isFinite, value >= Self.minRatio, value <= Self.maxRatio,
-                  let percent = Self.decimalHalfUpInt(value, scaleBy: 100),
-                  (1...100).contains(percent) else {
-                return nil
-            }
+        case .ratio:
+            guard let percent = canonicalRatioPercent else { return nil }
             return .ratio(Double(percent) / 100.0)
-        case .amount(let value):
-            guard value.isFinite, value >= Self.minAmount, value <= Self.maxAmount,
-                  let yuan = Self.decimalHalfUpInt(value),
-                  (Int(Self.minAmount)...Int(Self.maxAmount)).contains(yuan) else {
-                return nil
-            }
+        case .amount:
+            guard let yuan = canonicalAmountYuan else { return nil }
             return .amount(Double(yuan))
         case .shares(let value):
             guard value >= Self.minShares,

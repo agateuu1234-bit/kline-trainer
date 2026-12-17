@@ -116,11 +116,12 @@ public struct DisplayTextSanitizer: Equatable, Hashable, Sendable {
         isBuy: Bool,
         usesDefaultFractionLabels: Bool
     ) -> String {
-        switch preset {
-        case .ratio(let value):
-            guard value.isFinite else { return "—" }
-            let clamped = min(max(value, TradePositionPreset.minRatio), TradePositionPreset.maxRatio)
-            let percent = max(1, min(100, Int((clamped * 100).rounded(.toNearestOrAwayFromZero))))
+        guard let canonical = preset.normalizedForConfig() else {
+            return "—"
+        }
+        switch canonical {
+        case .ratio:
+            guard let percent = canonical.canonicalRatioPercent else { return "—" }
             if usesDefaultFractionLabels {
                 switch percent {
                 case 20: return "1/5"
@@ -132,8 +133,9 @@ public struct DisplayTextSanitizer: Equatable, Hashable, Sendable {
                 }
             }
             return percent == 100 ? tier5Label(isBuy: isBuy) : "\(percent)%"
-        case .amount(let value):
-            let body = Self.formattedAmountBody(value)
+        case .amount:
+            guard let yuan = canonical.canonicalAmountYuan else { return "—" }
+            let body = Self.formattedAmountBody(yuan: yuan)
             return usesNeutralTerms ? body : "¥\(body)"
         case .shares(let value):
             let unit = usesNeutralTerms ? "份" : "股"
@@ -148,11 +150,7 @@ public struct DisplayTextSanitizer: Equatable, Hashable, Sendable {
         return isBuy ? "当前不足 1 手（100 股）" : "可卖不足 1 手（100 股）"
     }
 
-    private static func formattedAmountBody(_ value: Double) -> String {
-        guard value.isFinite, value >= 0, value <= 1_000_000_000_000 else {
-            return "—"
-        }
-        let yuan = Int(value.rounded(.toNearestOrAwayFromZero))
+    private static func formattedAmountBody(yuan: Int) -> String {
         if yuan >= 10_000 && yuan % 10_000 == 0 {
             return "\(yuan / 10_000)万"
         }

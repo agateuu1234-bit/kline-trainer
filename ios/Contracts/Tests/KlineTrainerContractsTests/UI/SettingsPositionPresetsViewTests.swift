@@ -266,6 +266,74 @@ struct SettingsPositionPresetsViewTests {
         #expect(try dao.loadSettings().positionPresetsConfig == .default)
         #expect(dao.saveCallCount == 1)
     }
+
+    @Test("本地快速输入、重复草稿与挂起期间阻断不推进 syncSequence，仅外部同步/保存/显式重置推动")
+    @MainActor
+    func syncSequenceIgnoresTransientLocalEditsAndTracksAuthoritativeTransitions() async throws {
+        var initial = AppSettings.default
+        initial.positionPresetsConfig = Self.configA
+        let dao = LockedGatedPositionPresetsDAO(initial: initial)
+        let store = SettingsStore(settingsDAO: dao)
+
+        let controller = PositionPresetsEditorController.shared(for: store)
+        controller.onAppear()
+        let baseSync = controller.syncSequence
+
+        // 连续本地输入及重复草稿：不得推进 syncSequence 覆盖编辑行
+        controller.replaceDraft(Self.configB)
+        #expect(controller.syncSequence == baseSync)
+        controller.replaceDraft(TradePositionPresetsConfig(presets: [.ratio(0.2), .ratio(0.2)]))
+        #expect(controller.syncSequence == baseSync)
+        #expect(controller.submit() == false)
+        #expect(controller.syncSequence == baseSync)
+
+        // 挂起提交中：重复重置被阻断，syncSequence 不推进；放行成功后推进一次
+        dao.armGate(failNextSave: false)
+        controller.replaceDraft(Self.configB)
+        #expect(controller.submit() == true)
+        await dao.waitUntilEnteredGate()
+        #expect(controller.resetToDefault() == false)
+        #expect(controller.syncSequence == baseSync)
+
+        dao.releaseGate()
+        await controller.waitUntilIdle()
+        #expect(controller.syncSequence == baseSync + 1)
+
+        // 外部提交变更同步推进 syncSequence
+        try await store.update { $0.positionPresetsConfig = Self.configC }
+        controller.syncFromStore(store.settings.positionPresetsConfig)
+        #expect(controller.draft == Self.configC)
+        #expect(controller.syncSequence == baseSync + 2)
+
+        // 延迟失败回滚推进 syncSequence
+        dao.armGate(failNextSave: true)
+        controller.replaceDraft(Self.configB)
+        #expect(controller.submit() == true)
+        await dao.waitUntilEnteredGate()
+        dao.releaseGate()
+        await controller.waitUntilIdle()
+        #expect(controller.draft == Self.configC)
+        #expect(controller.syncSequence == baseSync + 3)
+    }
+
+    @Test("已为默认配置时显式恢复默认仍推进 syncSequence 并落盘持久化")
+    @MainActor
+    func explicitResetWhenAlreadyDefaultPersistsAndAdvancesSyncSequence() async throws {
+        let dao = LockedGatedPositionPresetsDAO(initial: .default)
+        let store = SettingsStore(settingsDAO: dao)
+
+        let controller = PositionPresetsEditorController.shared(for: store)
+        controller.onAppear()
+        let syncBeforeReset = controller.syncSequence
+
+        #expect(controller.resetToDefault() == true)
+        #expect(controller.syncSequence == syncBeforeReset + 1)
+        await controller.waitUntilIdle()
+
+        #expect(controller.draft == .default)
+        #expect(controller.syncSequence == syncBeforeReset + 2)
+        #expect(dao.saveCallCount == 1)
+    }
 }
 
 private final class LockedGatedPositionPresetsDAO: SettingsDAO, @unchecked Sendable {
