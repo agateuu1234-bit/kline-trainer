@@ -99,13 +99,14 @@ struct SettingsPositionPresetsViewTests {
         #expect(reopenedPage.draft == Self.configB)
         #expect(reopenedPage.submit() == false)
 
-        let unrelatedUpdate = Task {
-            try await store.update { $0.commissionRate = 0.0005 }
+        let releaseTask = Task { @MainActor in
+            #expect(reopenedPage.isSubmitting == true)
+            #expect(dao.saveCallCount == 1)
+            dao.releaseGate()
         }
-
-        dao.releaseGate()
+        try await store.update { $0.commissionRate = 0.0005 }
+        await releaseTask.value
         await reopenedPage.waitUntilIdle()
-        try await unrelatedUpdate.value
 
         #expect(reopenedPage.draft == Self.configB)
         #expect(store.settings.positionPresetsConfig == Self.configB)
@@ -115,6 +116,7 @@ struct SettingsPositionPresetsViewTests {
         #expect(persisted.commissionRate == 0.0005)
         #expect(dao.saveCallCount == 2)
         #expect(dao.savedHistory.map(\.positionPresetsConfig) == [Self.configB, Self.configB])
+        #expect(dao.savedHistory.map(\.commissionRate) == [0.0001, 0.0005])
     }
 
     @Test("重进页期间延迟写失败回滚至持久化态、再次重进不保留失败草稿且重试成功")

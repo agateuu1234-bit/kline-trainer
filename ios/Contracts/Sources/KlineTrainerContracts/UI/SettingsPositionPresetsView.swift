@@ -1,29 +1,7 @@
 // ios/Contracts/Sources/KlineTrainerContracts/UI/SettingsPositionPresetsView.swift
-// WP-A9：设置页「仓位快捷档」入口行与 1~5 档编辑器视图。
+// WP-A9：设置页「仓位快捷档」1~5 档编辑器视图。
 
 import SwiftUI
-
-struct SettingsPositionPresetsEntryRow: View {
-    let settings: SettingsStore
-    @Environment(\.colorScheme) private var colorScheme
-
-    var body: some View {
-        HStack(spacing: 10) {
-            SettingsRowBadge(
-                systemName: "slider.horizontal.3",
-                color: HomeSurfaceTheme.accentColor(for: colorScheme)
-            )
-            Text("仓位快捷档")
-            Spacer()
-            Text(SettingsPanelContent.positionPresetsSummary(for: settings.settings.positionPresetsConfig))
-                .font(.subheadline)
-                .monospacedDigit()
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .truncationMode(.tail)
-        }
-    }
-}
 
 public struct SettingsPositionPresetsView: View {
     private struct EditablePresetRow: Identifiable, Equatable {
@@ -37,6 +15,7 @@ public struct SettingsPositionPresetsView: View {
 
     @State private var rows: [EditablePresetRow] = []
     @State private var didInitialize = false
+    @State private var showResetConfirmation = false
     @State private var toast = ToastState()
     @Environment(\.colorScheme) private var colorScheme
 
@@ -49,7 +28,11 @@ public struct SettingsPositionPresetsView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 if let loadError = settings.loadError {
-                    readOnlyBanner(message: loadError.userMessage)
+                    statusBannerLabel(
+                        "配置异常，暂为只读预览：\(loadError.userMessage)",
+                        foreground: alertTintColor,
+                        background: HomeSurfaceTheme.mutedBackground(for: colorScheme)
+                    )
                 }
                 previewCard
                 editorCard
@@ -63,6 +46,14 @@ public struct SettingsPositionPresetsView: View {
         .navigationBarTitleDisplayMode(.inline)
         #endif
         .toastOverlay(toast.message)
+        .alert("确认恢复默认 5 档？", isPresented: $showResetConfirmation) {
+            Button("取消", role: .cancel) {}
+            Button("确认恢复默认", role: activeChartSkin == .normal ? .destructive : nil) {
+                _ = controller.resetToDefault()
+            }
+        } message: {
+            Text("确认后将立即恢复并保存为系统默认 5 档，当前自定义快捷档将被覆盖。")
+        }
         .onAppear {
             guard !didInitialize else { return }
             didInitialize = true
@@ -331,18 +322,25 @@ private extension SettingsPositionPresetsView {
     }
 
     var actionButtons: some View {
-        VStack(spacing: 10) {
-            if hasUnsavedValidChanges {
-                Text("尚未保存：当前修改未生效，可先收起键盘再点保存")
-                    .font(.system(size: 12, weight: .semibold))
-                    .fixedSize(horizontal: false, vertical: true)
-                    .foregroundStyle(HomeSurfaceTheme.primaryText(for: colorScheme))
-                    .padding(10)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(
-                        HomeSurfaceTheme.accentSoftBackground(for: colorScheme),
-                        in: RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    )
+        let unsavedTemplate = "尚未保存：当前修改未生效，可先收起键盘再点保存"
+        let activeText = hasUnsavedValidChanges
+            ? unsavedTemplate
+            : (controller.isSubmitting ? "正在保存设置，请稍候…" : "支持自定义 1~5 档，修改后请点击下方保存")
+        return VStack(spacing: 10) {
+            ZStack(alignment: .leading) {
+                statusBannerLabel(unsavedTemplate, foreground: .clear, background: .clear)
+                    .hidden()
+                    .accessibilityHidden(true)
+
+                statusBannerLabel(
+                    activeText,
+                    foreground: hasUnsavedValidChanges
+                        ? HomeSurfaceTheme.primaryText(for: colorScheme)
+                        : HomeSurfaceTheme.secondaryText(for: colorScheme),
+                    background: hasUnsavedValidChanges
+                        ? HomeSurfaceTheme.accentSoftBackground(for: colorScheme)
+                        : HomeSurfaceTheme.mutedBackground(for: colorScheme).opacity(0.6)
+                )
             }
 
             Button { _ = controller.submit() } label: {
@@ -358,7 +356,7 @@ private extension SettingsPositionPresetsView {
             .buttonStyle(.plain)
             .disabled(!canSave)
 
-            Button { _ = controller.resetToDefault() } label: {
+            Button { showResetConfirmation = true } label: {
                 Text("恢复默认 5 档")
                     .font(.system(size: 13.5, weight: .semibold))
                     .foregroundStyle(HomeSurfaceTheme.primaryText(for: colorScheme))
@@ -373,16 +371,14 @@ private extension SettingsPositionPresetsView {
         }
     }
 
-    func readOnlyBanner(message: String) -> some View {
-        Text("配置异常，暂为只读预览：\(message)")
-            .font(.system(size: 12.5, weight: .semibold))
-            .foregroundStyle(alertTintColor)
-            .padding(12)
+    func statusBannerLabel(_ text: String, foreground: Color, background: Color) -> some View {
+        Text(text)
+            .font(.system(size: 12, weight: .semibold))
+            .fixedSize(horizontal: false, vertical: true)
+            .foregroundStyle(foreground)
+            .padding(10)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                HomeSurfaceTheme.mutedBackground(for: colorScheme),
-                in: RoundedRectangle(cornerRadius: 12, style: .continuous)
-            )
+            .background(background, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 
     private func rowBinding<Value: Equatable>(
