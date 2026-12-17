@@ -304,6 +304,8 @@ public struct UIChartPalette: Sendable {
     public let intradayAverageLine, intradayReferenceBaseline, intradayDayDivider: UIColor
     public let intradayAverageLineDashed: Bool
     public let intradayVolumeUp, intradayVolumeDown, intradayVolumeFlat: UIColor
+    public let vpvrUpBarFill, vpvrDownBarFill, vpvrVaBandFill, vpvrVaBoundaryLine, vpvrPocLine, vpvrPocBarFill: UIColor
+    public let vpvrNonVaAlphaScale: CGFloat
 
     public static let candleCapsuleOuterAlpha: CGFloat = CGFloat(CandleGlyphAlpha.capsuleOuter)
     public static let candleDumbbellSpineAlpha: CGFloat = CGFloat(CandleGlyphAlpha.dumbbellSpine)
@@ -375,6 +377,13 @@ public struct UIChartPalette: Sendable {
         intradayVolumeUp = UIColor(rgba: p.intradayVolumeUp)
         intradayVolumeDown = UIColor(rgba: p.intradayVolumeDown)
         intradayVolumeFlat = UIColor(rgba: p.intradayVolumeFlat)
+        vpvrUpBarFill = UIColor(rgba: p.vpvrUpBarFill)
+        vpvrDownBarFill = UIColor(rgba: p.vpvrDownBarFill)
+        vpvrNonVaAlphaScale = CGFloat(p.vpvrNonVaAlphaScale)
+        vpvrVaBandFill = UIColor(rgba: p.vpvrVaBandFill)
+        vpvrVaBoundaryLine = UIColor(rgba: p.vpvrVaBoundaryLine)
+        vpvrPocLine = UIColor(rgba: p.vpvrPocLine)
+        vpvrPocBarFill = UIColor(rgba: p.vpvrPocBarFill)
     }
 
     public static let dark  = UIChartPalette(.dark)

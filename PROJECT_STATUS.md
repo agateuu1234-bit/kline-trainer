@@ -1,9 +1,9 @@
 # K-Line Trainer · 项目状态与 P2 启动基线 (`PROJECT_STATUS.md`)
 
-- **最后更新：** `2026-12-17`
-- **当前 `origin/main` 基线：** `9ce98b2ae6a1c7388448e657e34cd32801c79e6c`（`PR #298` `WP-A6` 于 `2026-12-16T18:47:20Z` 合入）
+- **最后更新：** `2026-12-18`
+- **当前 `origin/main` 基线：** `431956e112cc1d6a04bc466ac016191bca75f0b3`（`PR #300` `WP-A7` 已合入）
 - **Open PR 数：** `0`（以 GitHub 当前为准；本状态随文档 PR 合入同步刷新）
-- **契约与测试基线：** `CONTRACT_VERSION = "1.24"`；Mac Catalyst 基线 `3069` 总测试（`.github/scripts/catalyst-total-baseline.txt`）/ `281` UIKit 测试（`.github/scripts/catalyst-uikit-baseline.txt`）
+- **契约与测试基线：** `CONTRACT_VERSION = "1.24"`；Mac Catalyst 基线 `3082` 总测试（`.github/scripts/catalyst-total-baseline.txt`）/ `285` UIKit 测试（`.github/scripts/catalyst-uikit-baseline.txt`）
 - **服务端保护（GitHub `main` Ruleset `15660830`）：** `enforcement: active`（`bypass_actors: []`、`current_user_can_bypass: "never"`），禁止删分支与强推，强制 PR 合并并要求 4 项严格状态检查：`codeowners-config-check`、`Mac Catalyst build-for-testing on macos-15`、`iOS app build-for-running on macos-15`、`backend pytest (full suite)`
 
 ---
@@ -41,7 +41,7 @@
 - **P2 自主开发范围：** 仅覆盖完整 `v1.0` 剩余工作包 **`WP-A7` → `WP-A8` → `WP-A9` → `WP-A10` → `WP-A11` → `WP-A12` → `WP-A13`**（完成上述本地验证与 CI 全绿 PR 后即停，等待进一步授权）。
 - **硬性红线与协作纪律：**
   1. **零新增现金支出（`$0.00`）**：禁止采购外部历史数据、云服务器、对象存储或域名。
-  2. **人工 PR Merge 门禁**：每个工作包提交独立聚焦 PR 并跑绿全部必需检查后停止等待人工审核合并，严禁自动合并 PR。
+  2. **逐包合并**：按 [2026-12-18 路线 II 执行记录](docs/superpowers/state/wp-a8-vpvr-state.md)，本次路线 II 各包在独立 Review、测试、CI 和服务端保护全部满足后可自主合并。此授权取代旧规划中逐包等待人工合并的要求，保留所有审查限额。
   3. **轨道 1 物理严格串行**：任意涉及 `ios/**` 的 PR（因为增删或改动 SwiftPM/Catalyst 测试会碰撞 `.github/scripts/catalyst-total-baseline.txt` / `catalyst-uikit-baseline.txt`，且共享核心渲染与状态文件），同一时间仅允许 **1 个涉及 `ios/**` 的 PR** 在途，必须合入后再基于最新 `origin/main` 启动下一包。
   4. **独立工作区启动**：新开发必须基于最新 `origin/main` 新建干净工作区 / worktree，严禁直接复用滞后的本地根目录或历史旧工作区。
   5. **遵循全局治理与独立 Review**：按 `~/.gemini/config/GEMINI.md`、`Workflow Routing`、`Review Routing`（Spec / Plan / Pre-PR 独立对抗性审查，`WP-A10` / `WP-A12` / `WP-A13` 需达到 `W3 / L3` 级审查）、`Resource Routing` 与 `Engineering Quality` 执行。
@@ -52,8 +52,8 @@
 
 | 序号 | WP ID | 范围概要 | 前置条件 | 默认级别 | 状态 |
 |---|---|---|---|---|---|
-| 1 | **`WP-A7`** | 当日分时图与五日分时（复用现有 v3 `1m` 数据） | `WP-A6`（已合入） | `W2 / L2` | **READY_NEXT** |
-| 2 | **`WP-A8`** | VPVR 右侧成交量价格分布筹码峰 | `WP-A7` | `W2 / L2` | **QUEUED** |
+| 1 | **`WP-A7`** | 当日分时图与五日分时（复用现有 v3 `1m` 数据） | `WP-A6`（已合入） | `W2 / L2` | **MERGED #300** |
+| 2 | **`WP-A8`** | VPVR 右侧成交量价格分布筹码峰 | `WP-A7` | `W3 / L3` | [**IN_PROGRESS** · 方案 A 交付验证，原审查 8/8 封存](docs/superpowers/state/wp-a8-vpvr-state.md) |
 | 3 | **`WP-A9`** | 自定义仓位快捷档（比例 / 金额 / 股数） | `WP-A6` / `WP-A8` | `W2 / L1 or L2` | **QUEUED** |
 | 4 | **`WP-A10`** | 条件单 & 止盈止损（TP/SL）与 `1m` 高低价精确撮合 | `WP-A9` | `W3 / L3` | **QUEUED** |
 | 5 | **`WP-A11`** | 开/收盘集合竞价轻量挂单 | `WP-A10` | `W2 / L2` | **QUEUED** |

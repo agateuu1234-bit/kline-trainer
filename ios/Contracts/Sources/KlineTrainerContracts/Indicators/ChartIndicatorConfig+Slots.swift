@@ -136,6 +136,7 @@ public extension ChartIndicatorConfig {
         if !main.effectiveHMALines.isEmpty { parts.append("HMA") }
         if main.effectiveBoll != nil { parts.append("BOLL") }
         appendExtraOverlaySummaries(to: &parts)
+        if vpvr.isEnabled { parts.append("区间分布") }
         let mainText = parts.isEmpty ? "裸K" : parts.prefix(3).joined(separator: "·")
         return "\(mainText) · \(subText)"
     }

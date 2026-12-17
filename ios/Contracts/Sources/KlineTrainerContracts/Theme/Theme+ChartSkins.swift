@@ -73,12 +73,23 @@ public struct IntradaySkinTokens: Equatable, Sendable {
     public let volumeFlat: AppColorRGBA
 }
 
+public struct VpvrSkinTokens: Equatable, Sendable {
+    public let upBarFill: AppColorRGBA
+    public let downBarFill: AppColorRGBA
+    public let nonVaAlphaScale: Double
+    public let vaBandFill: AppColorRGBA
+    public let vaBoundaryLine: AppColorRGBA
+    public let pocLine: AppColorRGBA
+    public let pocBarFill: AppColorRGBA
+}
+
 public struct ChartSkinTokens: Equatable, Sendable {
     public let candles: CandleGlyphSkinTokens
     public let chrome: ChromeSkinTokens
     public let markers: MarkerSkinTokens
     public let crosshairCard: CrosshairCardSkinTokens
     public let intraday: IntradaySkinTokens
+    public let vpvr: VpvrSkinTokens
 
     private static let normalCrosshair = CrosshairCardSkinTokens(
         background: AppColorRGBA(white: 0.0, alpha: 0.82),
@@ -122,6 +133,15 @@ public struct ChartSkinTokens: Equatable, Sendable {
                 volumeUp: up,
                 volumeDown: down,
                 volumeFlat: AppColorRGBA(white: 0.65, alpha: 0.85)
+            ),
+            vpvr: VpvrSkinTokens(
+                upBarFill: up.withAlpha(0.32),
+                downBarFill: down.withAlpha(0.32),
+                nonVaAlphaScale: 0.55,
+                vaBandFill: AppColorRGBA(white: 1.0, alpha: 0.05),
+                vaBoundaryLine: AppColorRGBA(white: 0.72, alpha: 0.45),
+                pocLine: AppColorRGBA(red: 0.96, green: 0.77, blue: 0.26, alpha: 0.90),
+                pocBarFill: AppColorRGBA(red: 0.96, green: 0.77, blue: 0.26, alpha: 0.42)
             )
         )
     }()
@@ -160,6 +180,15 @@ public struct ChartSkinTokens: Equatable, Sendable {
                 volumeUp: up,
                 volumeDown: down,
                 volumeFlat: AppColorRGBA(white: 0.50, alpha: 0.85)
+            ),
+            vpvr: VpvrSkinTokens(
+                upBarFill: up.withAlpha(0.26),
+                downBarFill: down.withAlpha(0.26),
+                nonVaAlphaScale: 0.55,
+                vaBandFill: AppColorRGBA(white: 0.15, alpha: 0.05),
+                vaBoundaryLine: AppColorRGBA(white: 0.35, alpha: 0.45),
+                pocLine: AppColorRGBA(hex32: 0xD97706, alpha: 0.92),
+                pocBarFill: AppColorRGBA(hex32: 0xD97706, alpha: 0.36)
             )
         )
     }()
@@ -199,6 +228,13 @@ public extension AppPalette {
     var intradayVolumeUp: AppColorRGBA { skinTokens.intraday.volumeUp }
     var intradayVolumeDown: AppColorRGBA { skinTokens.intraday.volumeDown }
     var intradayVolumeFlat: AppColorRGBA { skinTokens.intraday.volumeFlat }
+    var vpvrUpBarFill: AppColorRGBA { skinTokens.vpvr.upBarFill }
+    var vpvrDownBarFill: AppColorRGBA { skinTokens.vpvr.downBarFill }
+    var vpvrNonVaAlphaScale: Double { skinTokens.vpvr.nonVaAlphaScale }
+    var vpvrVaBandFill: AppColorRGBA { skinTokens.vpvr.vaBandFill }
+    var vpvrVaBoundaryLine: AppColorRGBA { skinTokens.vpvr.vaBoundaryLine }
+    var vpvrPocLine: AppColorRGBA { skinTokens.vpvr.pocLine }
+    var vpvrPocBarFill: AppColorRGBA { skinTokens.vpvr.pocBarFill }
 
     /// 商务报表风（固定浅白底色，深海蓝涨 / 冷石板灰跌，零红绿）。
     static let biReport: AppPalette = {
@@ -257,6 +293,15 @@ public extension AppPalette {
                     volumeUp: upCandle,
                     volumeDown: downCandle,
                     volumeFlat: AppColorRGBA(hex32: 0x94A3B8, alpha: 0.85)
+                ),
+                vpvr: VpvrSkinTokens(
+                    upBarFill: upCandle.withAlpha(0.28),
+                    downBarFill: downCandle.withAlpha(0.28),
+                    nonVaAlphaScale: 0.55,
+                    vaBandFill: AppColorRGBA(hex32: 0x1D4ED8, alpha: 0.06),
+                    vaBoundaryLine: AppColorRGBA(hex32: 0x475569, alpha: 0.42),
+                    pocLine: AppColorRGBA(hex32: 0x0369A1, alpha: 0.92),
+                    pocBarFill: AppColorRGBA(hex32: 0x0284C7, alpha: 0.38)
                 )
             )
         )
@@ -319,6 +364,15 @@ public extension AppPalette {
                     volumeUp: upCyan,
                     volumeDown: downViolet,
                     volumeFlat: AppColorRGBA(hex32: 0x8B949E, alpha: 0.75)
+                ),
+                vpvr: VpvrSkinTokens(
+                    upBarFill: upCyan.withAlpha(0.28),
+                    downBarFill: downViolet.withAlpha(0.28),
+                    nonVaAlphaScale: 0.55,
+                    vaBandFill: AppColorRGBA(hex32: 0x58A6FF, alpha: 0.07),
+                    vaBoundaryLine: AppColorRGBA(hex32: 0x8B949E, alpha: 0.45),
+                    pocLine: gold.withAlpha(0.92),
+                    pocBarFill: gold.withAlpha(0.36)
                 )
             )
         )
@@ -382,6 +436,15 @@ public extension AppPalette {
                     volumeUp: ink,
                     volumeDown: charcoalStroke,
                     volumeFlat: AppColorRGBA(hex32: 0x78716C, alpha: 0.80)
+                ),
+                vpvr: VpvrSkinTokens(
+                    upBarFill: AppColorRGBA(white: 0.14, alpha: 0.22),
+                    downBarFill: AppColorRGBA(white: 0.45, alpha: 0.28),
+                    nonVaAlphaScale: 0.55,
+                    vaBandFill: AppColorRGBA(white: 0.12, alpha: 0.05),
+                    vaBoundaryLine: AppColorRGBA(white: 0.28, alpha: 0.45),
+                    pocLine: AppColorRGBA(white: 0.10, alpha: 0.90),
+                    pocBarFill: AppColorRGBA(white: 0.26, alpha: 0.36)
                 )
             )
         )

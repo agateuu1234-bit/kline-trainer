@@ -425,6 +425,29 @@ public struct VWAPConfig: Equatable, Hashable, Codable, Sendable {
     }
 }
 
+public struct VPVRConfig: Equatable, Hashable, Codable, Sendable {
+    public static let minBuckets = 8
+    public static let maxBuckets = 72
+    public static let presetBucketCounts: [Int] = [16, 24, 36, 48]
+
+    public var isEnabled: Bool
+    public var bucketCount: Int
+
+    public static let `default` = VPVRConfig(isEnabled: false, bucketCount: 24)
+
+    public init(isEnabled: Bool = false, bucketCount: Int = 24) {
+        self.isEnabled = isEnabled
+        self.bucketCount = bucketCount
+    }
+
+    public func normalized() -> VPVRConfig {
+        VPVRConfig(
+            isEnabled: isEnabled,
+            bucketCount: min(max(bucketCount, Self.minBuckets), Self.maxBuckets)
+        )
+    }
+}
+
 public extension ChartIndicatorConfig {
     mutating func resetMainIndicator(_ type: MainIndicatorType) {
         switch type {

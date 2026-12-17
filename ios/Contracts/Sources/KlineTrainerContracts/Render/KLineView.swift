@@ -250,6 +250,7 @@ public final class KLineView: UIView {
         let axisGrid = buildAxisGrid(mapper: mapper)
         drawGridLines(ctx: ctx, resolved: axisGrid)
         drawSyncedCrosshairHighlightBand(ctx: ctx, viewport: renderState.viewport)
+        drawVpvr(ctx: ctx, state: renderState, scale: scale)
 
         drawCandles(ctx: ctx, mapper: mapper, candles: renderState.visibleCandles)
         if let overlay = renderState.mainOverlayData {

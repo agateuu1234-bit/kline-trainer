@@ -406,6 +406,12 @@ public struct ChartIndicatorConfig: Equatable, Hashable, Sendable {
         }
     }
     public var subChartParams: SubChartIndicatorParams
+    var vpvrBox: IndicatorCoWBox<VPVRConfig>
+
+    public var vpvr: VPVRConfig {
+        get { vpvrBox.value }
+        set { vpvrBox.value = newValue }
+    }
 
     public var subChart1: SubChartIndicatorType {
         get { subChartSlots.indices.contains(0) ? subChartSlots[0].activeType : .none }
@@ -420,28 +426,33 @@ public struct ChartIndicatorConfig: Equatable, Hashable, Sendable {
     public static let `default` = ChartIndicatorConfig(
         main: .default,
         subChartSlots: defaultSubChartSlots,
-        subChartParams: .default
+        subChartParams: .default,
+        vpvr: .default
     )
 
     public init(
         main: MainChartIndicatorConfig,
         subChart1: SubChartIndicatorType,
         subChart2: SubChartIndicatorType,
-        subChartParams: SubChartIndicatorParams
+        subChartParams: SubChartIndicatorParams,
+        vpvr: VPVRConfig = .default
     ) {
         self.main = main
         self.subChartSlots = Self.legacySubChartSlots(subChart1: subChart1, subChart2: subChart2)
         self.subChartParams = subChartParams
+        self.vpvrBox = IndicatorCoWBox(vpvr)
     }
 
     public init(
         main: MainChartIndicatorConfig,
         subChartSlots: [SubChartSlotConfig],
-        subChartParams: SubChartIndicatorParams
+        subChartParams: SubChartIndicatorParams,
+        vpvr: VPVRConfig = .default
     ) {
         self.main = main
         self.subChartSlots = Self.normalizeSubChartSlots(subChartSlots)
         self.subChartParams = subChartParams
+        self.vpvrBox = IndicatorCoWBox(vpvr)
     }
 
     public var activeSubCharts: [SubChartIndicatorType] {
@@ -474,7 +485,8 @@ public struct ChartIndicatorConfig: Equatable, Hashable, Sendable {
         ChartIndicatorConfig(
             main: main.normalized(),
             subChartSlots: Self.normalizeSubChartSlots(subChartSlots),
-            subChartParams: subChartParams.normalized()
+            subChartParams: subChartParams.normalized(),
+            vpvr: vpvr.normalized()
         )
     }
 

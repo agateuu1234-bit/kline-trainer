@@ -43,6 +43,7 @@ struct ChartIndicatorsOverviewContent: View {
                     readOnlyBanner
                 }
                 mainChipsCard
+                vpvrCard
                 subChartChipsCard
                 manageAllLinkCard
             }
@@ -104,12 +105,30 @@ private extension ChartIndicatorsOverviewContent {
         .overlay(RoundedRectangle(cornerRadius: 10).stroke(HomeSurfaceTheme.warningColor(for: colorScheme).opacity(0.45), lineWidth: 1))
     }
 
+    private var resolvedChartSkin: AppChartSkin {
+        engine?.chartSkin ?? settings.settings.chartSkin
+    }
+
+    private var resolvedCopySanitizationMode: CopySanitizationMode {
+        engine?.copySanitizationMode ?? settings.settings.copySanitizationMode
+    }
+
     var mainChipsCard: some View {
         ChartIndicatorsMainSection(
             config: draftConfig,
             mainDescriptors: IndicatorRegistry.mainDescriptors,
             isEditingEnabled: isEditingEnabled,
-            chartSkin: engine?.chartSkin ?? settings.settings.chartSkin,
+            chartSkin: resolvedChartSkin,
+            onMutate: { updateConfig($0) }
+        )
+    }
+
+    var vpvrCard: some View {
+        ChartIndicatorsVpvrSection(
+            config: draftConfig,
+            isEditingEnabled: isEditingEnabled,
+            chartSkin: resolvedChartSkin,
+            copySanitizationMode: resolvedCopySanitizationMode,
             onMutate: { updateConfig($0) }
         )
     }
@@ -119,7 +138,7 @@ private extension ChartIndicatorsOverviewContent {
             config: draftConfig,
             subDescriptors: IndicatorRegistry.subChartDescriptors,
             isEditingEnabled: isEditingEnabled,
-            chartSkin: engine?.chartSkin ?? settings.settings.chartSkin,
+            chartSkin: resolvedChartSkin,
             onMutate: { updateConfig($0) }
         )
     }
