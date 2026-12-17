@@ -711,15 +711,15 @@ expect 1 total-baseline-above-delta.log  "高于上限" \
 #   新增 `MultiGridZoomStateTests`/`PadSubChartCapacityTests`/`DrawingLoupeMultiGridTests`/`PeriodSwipeMultiGridLayoutTests`/`DrawingStylePanelMultiGridDockTests`/`IndicatorLegendFusedTopBarTests`（以及 `PadSubChartCapacityPersistenceTests`，由 host swift test 执行）与 UIKit（`PeriodSwipeMultiGridUIKitTests` +4、`MultiGridPerfAndShieldUIKitTests` +7、`MultiGridRenderAndSyncUIKitTests` +2），实得 3069 / uikit 281。pass-main-current.log 与 all-passed.tests.json 已用本轮真 Mac Catalyst 构建同步重裁。
 #   【WP-A7 · 当日分时图与五日分时（P1-1a）】total 3069→3082（+13），uikit 281→285（+4）：
 #   新增 `IntradayRenderBuilderTests`（+9：0 未来泄露、空基准周期早期分时、午休与 5 日分组、对称 Y 轴与 VWAP、3 分 80 槽与买卖标记、双向十字光标联动、暗色/伪装皮肤与脱敏、TrainingEngine 步进与周期切换失效、`t` 快捷键）与 `IntradayUIKitRenderTests`（+4 UIKit：全皮肤与紧凑光栅化、手势/画线/融合顶栏守卫、分时↔K线联动十字光标、单屏条/快速周期表/底栏脱敏与快捷键桥），实得 3082 / uikit 285。pass-main-current.log 与 all-passed.tests.json 已用本轮真 Mac Catalyst 构建同步重裁。
-#   【WP-A8 · VPVR 筹码分布（P1-1b）】total 3082→3111（+29），uikit 285→289（+4）：
-#   新增 `VpvrCalculatorTests`（+23：以确定性 106-bit 有限精度模型替代旧平手容差，覆盖成交量守恒与多空/混合方向拆分、POC/VA70 严格比较、独立 Decimal 宽整数参考和与近 Int64.max 校验、有符号零/重复分数顺序不变性与边界域守卫，以及新增 R8.1a/R8.1b/R8.2/R8.3 回归测试、VPVRConfig 归一化与编解码、RenderStateBuilder 零未来泄露与分时互斥抑制）与 `VpvrUIKitRenderTests`（+6：含 +2 host 皮肤色阶与双档文案校验 +4 UIKit：KLineView VPVR 光栅化与分时抑制、4 皮肤零红绿泄露、平价/窄小边界不越界、Coordinator RenderInputFingerprint 失效重绘），实得 3111 / uikit 289。pass-main-current.log 与 all-passed.tests.json 已用本轮真 Mac Catalyst 脱敏真实构建同步重裁并保留真实测试节点。
+#   【WP-A8 · VPVR 筹码分布（P1-1b）】total 3082→3114（+32），uikit 285→291（+6）：
+#   新增 `VpvrCalculatorTests`（+23：以确定性 106-bit 有限精度模型替代旧平手容差，覆盖成交量守恒与多空/混合方向拆分、POC/VA70 严格比较、独立 Decimal 宽整数参考和与近 Int64.max 校验、有符号零/重复分数顺序不变性与边界域守卫，以及新增 R8.1a/R8.1b/R8.2/R8.3 回归测试、VPVRConfig 归一化与编解码、RenderStateBuilder 零未来泄露与分时互斥抑制）、`VpvrSkinAndCopyTests`（+3：4 皮肤色阶与 inkPaper 灰阶零红绿泄露、双档脱敏文案校验、单独启用 VPVR 使用模式无关中性摘要且不误标裸K）与 `VpvrUIKitRenderTests`（+6 UIKit：KLineView VPVR 光栅化与分时抑制、4 皮肤零红绿泄露、平价/窄小边界不越界、Coordinator RenderInputFingerprint 失效重绘、显式与轮播裸K隐藏并在退出后恢复 VPVR、启用与分档变更保持 PanelIndicatorCache 命中并重绘而主图指标变更仍未命中），实得 3114 / uikit 291（XCTest 128）。pass-main-current.log 与 all-passed.tests.json 已用本轮真 Mac Catalyst 脱敏真实构建同步重裁并保留真实测试节点。
 out=$(env -u UIKIT_EXPECTED_TESTS_SCRIPT -u CATALYST_TOTAL_BASELINE_FILE bash "$GATE" "$FIX/pass-main-current.log" 2>&1)
 got=$?
-if [ "$got" -eq 0 ] && grep -qF "GATE PASS" <<<"$out" && grep -qF "Test run with 3111 tests" <<<"$out"; then
-    echo "  ok   — 活基线覆盖：代表当前分支的真日志经活基线（uikit 289 / total 3111）→ GATE PASS 且回显 3111 (exit=$got)"
+if [ "$got" -eq 0 ] && grep -qF "GATE PASS" <<<"$out" && grep -qF "Test run with 3114 tests" <<<"$out"; then
+    echo "  ok   — 活基线覆盖：代表当前分支的真日志经活基线（uikit 291 / total 3114）→ GATE PASS 且回显 3114 (exit=$got)"
     PASSED=$((PASSED + 1))
 else
-    echo "  FAIL — 活基线覆盖本该 GATE PASS 且回显 3111，实得 exit=$got, out=$out"
+    echo "  FAIL — 活基线覆盖本该 GATE PASS 且回显 3114，实得 exit=$got, out=$out"
     FAILED=$((FAILED + 1))
 fi
 

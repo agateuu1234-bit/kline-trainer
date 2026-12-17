@@ -239,6 +239,8 @@ KLineView renders VPVR pixels when enabled and suppresses them when disabled or 
 All 4 skins render VPVR safely with zero red/green pixel leakage on stealth skins
 Degenerate flat-price and compact <60x40 bounds render safely without crash or out-of-bounds pixels
 ChartContainerView.Coordinator RenderInputFingerprint invalidates when toggling or resizing VPVR
+Explicit and cycled Naked K hides VPVR even when enabled, and leaving Naked K restores it
+VPVR enable and bucketCount changes preserve PanelIndicatorCache hits while redrawing VPVR, and main indicator changes still miss
 UIKit 19 主图 × 4 皮肤与 7 副图 × 4 皮肤渲染冒烟
 forScheme(.dark) 13 字段桥 = AppPalette.dark
 forScheme(.light) 13 字段桥 = AppPalette.light
