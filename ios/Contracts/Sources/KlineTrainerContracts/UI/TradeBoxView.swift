@@ -79,8 +79,10 @@ public struct TradeBoxView: View {
                 Text(sanitizer.tradeSheetTitle(isBuy: content.action == .buy)).foregroundStyle(tint).bold()
                 Text(sanitizer.portraitCurrentPrice(String(format: "%.2f", content.price)))
                     .font(.system(size: 12)).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
                 Spacer()
                 Text(live.limitLabel).font(.system(size: 12)).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
                 Button(action: onCancel) { Image(systemName: "xmark") }.buttonStyle(.bordered)
                     .accessibilityLabel("关闭")
             }

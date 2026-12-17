@@ -190,6 +190,10 @@ public struct SettingsPanel: View {
                 }
             }
 
+            NavigationLink(value: SettingsRoute.positionPresets) {
+                SettingsPositionPresetsEntryRow(settings: dependencies.settings)
+            }
+
             Button {
                 showResetConfirm = true
             } label: {
@@ -328,6 +332,8 @@ public struct SettingsPanel: View {
             SettingsChartStyleView(settings: dependencies.settings)
         case .periodPane:
             SettingsPeriodPaneView(settings: dependencies.settings)
+        case .positionPresets:
+            SettingsPositionPresetsView(settings: dependencies.settings)
         }
     }
 }

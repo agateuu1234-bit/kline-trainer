@@ -184,4 +184,116 @@ public enum SettingsPanelContent {
         }
     }
     public static let displayModeOrder: [DisplayMode] = [.light, .dark, .system]
+
+    // MARK: - 仓位快捷档（WP-A9：摘要文案与输入粒度校验）
+
+    public enum PositionPresetInputValidation: Equatable, Sendable {
+        case valid(TradePositionPreset)
+        case empty
+        case invalidFormat
+        case outOfRange
+        case nonLotShares
+    }
+
+    public static let duplicatePositionPresetsErrorMessage = "存在重复快捷档，请修改后再保存"
+
+    public static func positionPresetsSummary(for config: TradePositionPresetsConfig) -> String {
+        let normalized = config.normalized()
+        return normalized.isDefault ? "默认 5 档" : "自定义 \(normalized.presets.count) 档"
+    }
+
+    public static func validatePositionPresetInput(
+        _ input: String,
+        kind: TradePositionPresetKind
+    ) -> PositionPresetInputValidation {
+        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return .empty }
+        guard isStrictDecimalIntegerSyntax(trimmed) else { return .invalidFormat }
+        guard let value = Int(trimmed) else { return .outOfRange }
+
+        switch kind {
+        case .ratio:
+            guard (1...100).contains(value) else { return .outOfRange }
+            return .valid(.ratio(Double(value) / 100.0))
+        case .amount:
+            let minAmount = Int(TradePositionPreset.minAmount)
+            let maxAmount = Int(TradePositionPreset.maxAmount)
+            guard (minAmount...maxAmount).contains(value) else { return .outOfRange }
+            return .valid(.amount(Double(value)))
+        case .shares:
+            guard (TradePositionPreset.minShares...TradePositionPreset.maxShares).contains(value) else {
+                return .outOfRange
+            }
+            guard value % TradePositionPreset.shareLotSize == 0 else { return .nonLotShares }
+            return .valid(.shares(value))
+        }
+    }
+
+    public static func positionPresetInputErrorMessage(
+        _ validation: PositionPresetInputValidation,
+        kind: TradePositionPresetKind
+    ) -> String? {
+        switch validation {
+        case .valid:
+            return nil
+        case .empty:
+            switch kind {
+            case .ratio: return "请输入比例（1~100%）"
+            case .amount: return "请输入金额（100~100,000,000 元）"
+            case .shares: return "请输入股数（100~10,000,000 股）"
+            }
+        case .invalidFormat:
+            switch kind {
+            case .ratio: return "比例仅支持 1~100 的整数"
+            case .amount: return "金额仅支持 100~100,000,000 的整数元"
+            case .shares: return "股数仅支持 100 的整数倍"
+            }
+        case .outOfRange:
+            switch kind {
+            case .ratio: return "比例范围需在 1~100% 之间"
+            case .amount: return "金额范围需在 100~100,000,000 元之间"
+            case .shares: return "股数范围需在 100~10,000,000 股之间"
+            }
+        case .nonLotShares:
+            return "股数须为 100 的整数倍"
+        }
+    }
+
+    public static func formatPositionPresetInput(_ preset: TradePositionPreset) -> String {
+        switch preset {
+        case .ratio(let value):
+            guard value.isFinite else { return "20" }
+            let percent = max(1, min(100, Int((value * 100).rounded(.toNearestOrAwayFromZero))))
+            return "\(percent)"
+        case .amount(let value):
+            guard value.isFinite else { return "100" }
+            let yuan = max(Int(TradePositionPreset.minAmount), Int(value.rounded(.toNearestOrAwayFromZero)))
+            return "\(yuan)"
+        case .shares(let value):
+            return "\(value)"
+        }
+    }
+
+    public static func validatePositionPresetsDraft(_ presets: [TradePositionPreset]) -> String? {
+        let countRange = TradePositionPresetsConfig.minCount...TradePositionPresetsConfig.maxCount
+        guard countRange.contains(presets.count) else {
+            return "快捷档数量需在 \(TradePositionPresetsConfig.minCount)~\(TradePositionPresetsConfig.maxCount) 档之间"
+        }
+        guard presets.allSatisfy(\.isValid) else {
+            return "存在无效快捷档，请检查输入范围与粒度"
+        }
+        let normalized = TradePositionPresetsConfig(presets: presets).normalized()
+        if normalized.presets.count < presets.count {
+            return duplicatePositionPresetsErrorMessage
+        }
+        return nil
+    }
+
+    private static func isStrictDecimalIntegerSyntax(_ trimmed: String) -> Bool {
+        var body = trimmed[...]
+        if body.first == "-" {
+            body = body.dropFirst()
+        }
+        return !body.isEmpty && body.allSatisfy { $0.isASCII && $0.isNumber }
+    }
 }
