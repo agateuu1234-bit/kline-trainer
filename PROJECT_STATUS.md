@@ -19,8 +19,8 @@
 ## 2. 已完成基线台账（`PR #287`–`#298` 已全部合入 `main`）
 
 ### 轨道 1 · 苹果端客户端（`ios/**`）
-- ✅ `WP-A1` / `WP-A1b`（`PR #287`, `#289`）：K 线 12 种多形态 + 副图形态引擎 + Heikin-Ashi 视觉隔离
-- ✅ `WP-A2`（`PR #290`）：4 套主题皮肤语义色阶全端覆盖与零红绿泄露
+- ✅ `WP-A1` / `WP-A1b`（`PR #287`, `#289`）：K 线 19 种主图形态 + 7 种副图去柱状形态 + Heikin-Ashi 视觉隔离
+- ✅ `WP-A2`（`PR #290`）：4 套主题皮肤全端语义色阶覆盖（含 3 套防偷窥隐身皮肤零红绿泄露）
 - ✅ `WP-A3`（`PR #291`）：两档文案脱敏与局内快捷外观切换弹窗
 - ✅ `WP-A4`（`PR #293`）：多周期跨屏联动十字光标（方案 A）
 - ✅ `WP-A5`（`PR #296`）：iPad 多宫格 `1×1~3×3` 布局内核、红框活跃格与动态副图容量（`D2b-1`）
@@ -42,7 +42,7 @@
 - **硬性红线与协作纪律：**
   1. **零新增现金支出（`$0.00`）**：禁止采购外部历史数据、云服务器、对象存储或域名。
   2. **人工 PR Merge 门禁**：每个工作包提交独立聚焦 PR 并跑绿全部必需检查后停止等待人工审核合并，严禁自动合并 PR。
-  3. **轨道 1 物理严格串行**：任意涉及 `ios/Contracts/**`（含测试增删与 `.github/scripts/catalyst-*-baseline.txt`）的 PR，同一时间仅允许 1 个在途，必须严格按依赖合入后再基于最新 `origin/main` 启动下一包。
+  3. **轨道 1 物理严格串行**：任意涉及 `ios/**` 的 PR（因为增删或改动 SwiftPM/Catalyst 测试会碰撞 `.github/scripts/catalyst-total-baseline.txt` / `catalyst-uikit-baseline.txt`，且共享核心渲染与状态文件），同一时间仅允许 **1 个涉及 `ios/**` 的 PR** 在途，必须合入后再基于最新 `origin/main` 启动下一包。
   4. **独立工作区启动**：新开发必须基于最新 `origin/main` 新建干净工作区 / worktree，严禁直接复用滞后的本地根目录或历史旧工作区。
   5. **遵循全局治理与独立 Review**：按 `~/.gemini/config/GEMINI.md`、`Workflow Routing`、`Review Routing`（Spec / Plan / Pre-PR 独立对抗性审查，`WP-A10` / `WP-A12` / `WP-A13` 需达到 `W3 / L3` 级审查）、`Resource Routing` 与 `Engineering Quality` 执行。
 
