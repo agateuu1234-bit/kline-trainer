@@ -8,14 +8,20 @@
 
 import CoreGraphics
 
-/// WP-A4：打包主操作屏光标与跨屏联动光标输入，保持 `RenderStateBuilder.make` 参数计数稳定。
+/// WP-A4 / WP-A7：打包主操作屏光标与跨屏联动光标输入，保持 `RenderStateBuilder.make` 参数计数稳定。
 public struct CrosshairRenderInput: Equatable, Sendable {
     public let primaryPoint: CGPoint?
     public let syncedTarget: SyncedCrosshairTarget?
+    public let syncedState: CrosshairSyncState?
 
-    public init(primaryPoint: CGPoint? = nil, syncedTarget: SyncedCrosshairTarget? = nil) {
+    public init(
+        primaryPoint: CGPoint? = nil,
+        syncedTarget: SyncedCrosshairTarget? = nil,
+        syncedState: CrosshairSyncState? = nil
+    ) {
         self.primaryPoint = primaryPoint
         self.syncedTarget = syncedTarget
+        self.syncedState = syncedState
     }
 }
 
@@ -126,6 +132,17 @@ public enum RenderStateBuilder {
         options: RenderBuildOptions = .init()
     ) -> KLineRenderState {
         let panelState = options.panelStateOverride ?? engine.panelState(for: panel)
+        if options.panelStateOverride == nil,
+           let intradayMode = engine.intradayMode(of: panel).isActive ? engine.intradayMode(of: panel) : nil {
+            return makeIntradayRenderState(
+                mode: intradayMode,
+                engine: engine,
+                panelState: panelState,
+                bounds: bounds,
+                crosshairInput: crosshairInput,
+                options: options
+            )
+        }
         let candles = engine.allCandles[panelState.period] ?? []
         guard !candles.isEmpty, bounds.width > 0, bounds.height > 0 else { return .empty }
         let tick = engine.tick.globalTickIndex
@@ -158,10 +175,69 @@ public enum RenderStateBuilder {
                 frames: frames,
                 crosshairInput: CrosshairRenderInput(
                     primaryPoint: crosshairInput.primaryPoint,
-                    syncedTarget: effectiveSyncedCrosshair
+                    syncedTarget: effectiveSyncedCrosshair,
+                    syncedState: crosshairInput.syncedState
                 ),
                 options: options
             )
+        )
+    }
+
+    @MainActor
+    private static func makeIntradayRenderState(
+        mode: IntradayChartMode,
+        engine: TrainingEngine,
+        panelState: PanelViewState,
+        bounds: CGRect,
+        crosshairInput: CrosshairRenderInput,
+        options: RenderBuildOptions
+    ) -> KLineRenderState {
+        guard let built = IntradayRenderBuilder.build(
+            mode: mode,
+            allCandles: engine.allCandles,
+            tick: engine.tick.globalTickIndex,
+            bounds: bounds,
+            markers: engine.markers,
+            topBarStyle: options.topBarStyle,
+            compactMainLegend: options.compactMainLegend,
+            crosshairInput: crosshairInput
+        ) else {
+            return .empty
+        }
+        let frames = ChartPanelFrames(
+            mainChart: built.mainPlotFrame,
+            volumeChart: built.volumePlotFrame,
+            macdChart: .zero
+        )
+        let viewport = ChartViewport(
+            startIndex: 0,
+            visibleCount: built.points.count,
+            pixelShift: 0,
+            geometry: ChartGeometry(candleStep: 0, candleWidth: 0, gap: 0),
+            priceRange: built.priceRange,
+            mainChartFrame: built.mainPlotFrame
+        )
+        let legend = IndicatorLegendData(
+            mainItems: [],
+            subChartRows: [],
+            toggleIconRect: built.toggleIconRect,
+            topBarRect: built.topBarRect
+        )
+        return KLineRenderState(
+            panel: panelState,
+            frames: frames,
+            viewport: viewport,
+            visibleCandles: [],
+            volumeRange: NonDegenerateRange.make(values: [0.0, Double(built.maxVolume)], fallback: 0.0...1.0),
+            macdRange: NonDegenerateRange.make(values: [], fallback: -0.001...0.001),
+            markers: engine.markers,
+            drawings: [],
+            crosshairPoint: crosshairInput.primaryPoint,
+            indicatorLegend: legend,
+            candleGlyphStyle: engine.candleGlyphStyle,
+            subChartBarStyle: engine.subChartBarStyle,
+            chartSkin: engine.chartSkin,
+            intradayState: built
         )
     }
 

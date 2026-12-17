@@ -141,7 +141,7 @@ extension KLineView {
 
     /// RFC-C 悬浮信息卡：半透明圆角卡 + 字段行（颜色 up=红/down=绿/flat=白/neutral=黄）。
     /// 停靠：content.dock == .left → 贴 mainChart 左上；.right → 右上。固定不跟手指 Y。
-    private func drawSidebar(ctx: CGContext, content: CrosshairSidebarContent, panelFrame: CGRect) {
+    func drawSidebar(ctx: CGContext, content: CrosshairSidebarContent, panelFrame: CGRect) {
         let pad: CGFloat = 7, cardW: CGFloat = 126, rowH: CGFloat = 15
         let topRowH: CGFloat = 22
         let rowCount = CGFloat(1 + content.rows.count)   // 日期时间行 + 字段行

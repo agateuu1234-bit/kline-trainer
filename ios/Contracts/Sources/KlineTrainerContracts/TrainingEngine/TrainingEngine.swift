@@ -164,6 +164,8 @@ public final class TrainingEngine {
     public var sessionGlobalPeriodOrderBaseline: [Period]?
     public var sessionGlobalMultiGridConfigBaseline: MultiGridLayoutConfig?
     public private(set) var periodStateRevision: Int = 0
+    /// WP-A7：局内瞬态每面板分时模式（`.off` / `.oneDay` / `.fiveDay`），不进 AppDB，切换底层周期时自动归零。
+    public private(set) var panelIntradayModes: [PanelId: IntradayChartMode] = [:]
     public private(set) var tradeOperations: [TradeOperation]
 
     public var visibleSinglePanePeriod: Period? {
@@ -597,6 +599,43 @@ public final class TrainingEngine {
         requiredDrawingPanels.allSatisfy { isDrawingActive(on: $0) }
     }
 
+    public func intradayMode(of panel: PanelId) -> IntradayChartMode {
+        panelIntradayModes[panel] ?? .off
+    }
+
+    public func setIntradayMode(_ mode: IntradayChartMode, for panel: PanelId) {
+        let resolvedPanel = paneMode.visiblePanels.contains(panel) ? panel : activePanel
+        let previous = intradayMode(of: resolvedPanel)
+        guard previous != mode else { return }
+        if mode == .off {
+            panelIntradayModes.removeValue(forKey: resolvedPanel)
+        } else {
+            panelIntradayModes[resolvedPanel] = mode
+            if drawingSession.drawingModeActive {
+                endDrawingSessionIfActive()
+            }
+        }
+        stopDecelerationIfInstantiated(for: resolvedPanel)
+        periodStateRevision &+= 1
+    }
+
+    public func cycleIntradayMode(for panel: PanelId) {
+        let resolvedPanel = paneMode.visiblePanels.contains(panel) ? panel : activePanel
+        setIntradayMode(intradayMode(of: resolvedPanel).nextCycleMode, for: resolvedPanel)
+    }
+
+    public func effectiveStepPeriod(for panel: PanelId) -> Period {
+        if intradayMode(of: panel).isActive,
+           let atomic = TrainingSetPeriodSemantics.resolveAtomicPeriod(in: allCandles) {
+            return atomic
+        }
+        return period(of: panel)
+    }
+
+    private func clearIntradayMode(for panel: PanelId) {
+        panelIntradayModes.removeValue(forKey: panel)
+    }
+
     public func setActivePanel(_ panel: PanelId) {
         guard paneMode.isMultiPanel,
               paneMode.visiblePanels.contains(panel),
@@ -625,6 +664,9 @@ public final class TrainingEngine {
         guard case .single(let visiblePanel) = paneMode else { return false }
         guard availableSessionPeriodOrder.contains(target) else { return false }
         guard !(allCandles[target] ?? []).isEmpty else { return false }
+        if intradayMode(of: visiblePanel).isActive && target == period(of: visiblePanel) {
+            return true
+        }
         if isTemporarilyZoomedFromMultiGrid || (visiblePanel != .upper && visiblePanel != .lower) {
             return target != period(of: visiblePanel)
         }
@@ -635,6 +677,11 @@ public final class TrainingEngine {
         guard case .single(let visiblePanel) = paneMode else { return }
         guard availableSessionPeriodOrder.contains(target) else { return }
         guard !(allCandles[target] ?? []).isEmpty else { return }
+        if intradayMode(of: visiblePanel).isActive && target == period(of: visiblePanel) {
+            setIntradayMode(.off, for: visiblePanel)
+            return
+        }
+        clearIntradayMode(for: visiblePanel)
         if isTemporarilyZoomedFromMultiGrid || (visiblePanel != .upper && visiblePanel != .lower) {
             commitSingleVisiblePanelPeriodChange(panel: visiblePanel, target: target)
             return
@@ -670,12 +717,14 @@ public final class TrainingEngine {
         }
         stopAllDeceleration()
         if nextUpper != upperPanel.period {
+            clearIntradayMode(for: .upper)
             upperPanel.period = nextUpper
             _ = upperPanel.reduce(.periodComboSwitched)
             resetOffsetAfterAutoTracking(.upper)
             reconcileVisibleCountForCurrentPeriod(.upper)
         }
         if nextLower != lowerPanel.period {
+            clearIntradayMode(for: .lower)
             lowerPanel.period = nextLower
             _ = lowerPanel.reduce(.periodComboSwitched)
             resetOffsetAfterAutoTracking(.lower)
@@ -874,12 +923,14 @@ public final class TrainingEngine {
             }
         } else {
             if upperChanged {
+                clearIntradayMode(for: .upper)
                 upperPanel.period = resolved.upper
                 _ = upperPanel.reduce(.periodComboSwitched)
                 resetOffsetAfterAutoTracking(.upper)
                 reconcileVisibleCountForCurrentPeriod(.upper)
             }
             if lowerChanged {
+                clearIntradayMode(for: .lower)
                 lowerPanel.period = resolved.lower
                 _ = lowerPanel.reduce(.periodComboSwitched)
                 resetOffsetAfterAutoTracking(.lower)
@@ -1022,12 +1073,14 @@ public final class TrainingEngine {
         stopAllDeceleration()
         let migration = captureDualSurvivingMigration(nextUpper: next.upper, nextLower: next.lower)
         if next.upper != upperPanel.period {
+            clearIntradayMode(for: .upper)
             upperPanel.period = next.upper
             _ = upperPanel.reduce(.periodComboSwitched)
             resetOffsetAfterAutoTracking(.upper)
             reconcileVisibleCountForCurrentPeriod(.upper)
         }
         if next.lower != lowerPanel.period {
+            clearIntradayMode(for: .lower)
             lowerPanel.period = next.lower
             _ = lowerPanel.reduce(.periodComboSwitched)
             resetOffsetAfterAutoTracking(.lower)
@@ -1159,7 +1212,7 @@ public final class TrainingEngine {
         guard flow.canAdvance() else { return }
         let chosen = paneMode.visiblePanels
             .compactMap { panel -> (panel: PanelId, steps: Int)? in
-                let steps = stepsForPeriod(period(of: panel))
+                let steps = stepsForPeriod(effectiveStepPeriod(for: panel))
                 return steps > 0 ? (panel, steps) : nil
             }
             .min { $0.steps < $1.steps }?
@@ -1176,17 +1229,17 @@ public final class TrainingEngine {
         guard !visible.isEmpty else { return }
         if visible.count == 1 {
             let v = visible[0]
-            if stepsForPeriod(period(of: v)) > 0 {
+            if stepsForPeriod(effectiveStepPeriod(for: v)) > 0 {
                 advanceAndAccount(panel: v)
             }
             return
         }
         let target = visible.contains(requested) ? requested : activePanel
-        if stepsForPeriod(period(of: target)) > 0 {
+        if stepsForPeriod(effectiveStepPeriod(for: target)) > 0 {
             advanceAndAccount(panel: target)
             return
         }
-        if let fallback = visible.first(where: { $0 != target && stepsForPeriod(period(of: $0)) > 0 }) {
+        if let fallback = visible.first(where: { $0 != target && stepsForPeriod(effectiveStepPeriod(for: $0)) > 0 }) {
             advanceAndAccount(panel: fallback)
         }
     }
@@ -1217,7 +1270,7 @@ public final class TrainingEngine {
             resetOffsetAfterAutoTracking(slot)        // D8：autoTracking ⇒ offset==0
         }
         endDrawingSessionIfActive()                 // D45
-        _ = tick.advance(steps: stepsForPeriod(period(of: panel)))
+        _ = tick.advance(steps: stepsForPeriod(effectiveStepPeriod(for: panel)))
         drawdown.update(currentCapital: currentTotalCapital)
         forceCloseIfEnded()
     }
@@ -1239,7 +1292,7 @@ public final class TrainingEngine {
         let tradePanel = effectiveTradePanel(panel)
         let price = currentPrice
         let entryTick = tick.globalTickIndex
-        let p = period(of: tradePanel)
+        let p = effectiveStepPeriod(for: tradePanel)
         let cashBefore = cashBalance
         switch TradeCalculator.quoteBuy(cash: cashBefore, shares: shares, price: price, fees: fees) {
         case .failure(let reason):
@@ -1269,7 +1322,7 @@ public final class TrainingEngine {
         let tradePanel = effectiveTradePanel(panel)
         let price = currentPrice
         let entryTick = tick.globalTickIndex
-        let p = period(of: tradePanel)
+        let p = effectiveStepPeriod(for: tradePanel)
         let holdingBefore = position.shares
         switch TradeCalculator.quoteSell(cash: cashBalance, holding: holdingBefore, shares: shares, price: price, fees: fees) {
         case .failure(let reason):
@@ -1434,6 +1487,9 @@ extension TrainingEngine {
     }
 
     func setPanelPeriod(_ period: Period, panel: PanelId) {
+        if self.period(of: panel) != period {
+            clearIntradayMode(for: panel)
+        }
         switch panel {
         case .upper:
             upperPanel.period = period

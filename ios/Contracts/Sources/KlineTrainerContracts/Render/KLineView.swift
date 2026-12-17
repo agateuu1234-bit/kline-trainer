@@ -71,7 +71,9 @@ public final class KLineView: UIView {
     public var copySanitizationMode: CopySanitizationMode = .default {
         didSet {
             guard copySanitizationMode != oldValue else { return }
-            if renderState.crosshairPoint != nil || renderState.syncedCrosshair != nil {
+            if renderState.crosshairPoint != nil
+                || renderState.syncedCrosshair != nil
+                || renderState.intradayState != nil {
                 setNeedsDisplay()
             }
         }
@@ -239,6 +241,10 @@ public final class KLineView: UIView {
         if skin.usesOpaqueCanvasBackground {
             ctx.setFillColor(currentPalette.background.cgColor)
             ctx.fill(bounds)
+        }
+        if let intraday = renderState.intradayState {
+            drawIntradayChart(ctx: ctx, state: intraday, scale: scale, scheme: scheme)
+            return
         }
         let mapper = CoordinateMapper(viewport: renderState.viewport, displayScale: scale)
         let axisGrid = buildAxisGrid(mapper: mapper)

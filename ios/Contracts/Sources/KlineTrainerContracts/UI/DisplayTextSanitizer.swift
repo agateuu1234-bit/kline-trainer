@@ -160,4 +160,50 @@ public struct DisplayTextSanitizer: Equatable, Hashable, Sendable {
     public var settingsPreviewBadgeSummary: String {
         usesNeutralTerms ? "增配 / 减配 · 累计值 · 偏差率" : "买入 / 卖出 · 总资金 · 收益率"
     }
+
+    // MARK: - 分时图与五日分时（WP-A7）
+
+    public func intradayShortLabel(for mode: IntradayChartMode) -> String {
+        switch mode {
+        case .off:
+            return ""
+        case .oneDay:
+            return usesNeutralTerms ? "日内" : "分时"
+        case .fiveDay:
+            return "五日"
+        }
+    }
+
+    public func intradayFullLabel(for mode: IntradayChartMode) -> String {
+        switch mode {
+        case .off:
+            return intradayKLineOptionTitle
+        case .oneDay:
+            return usesNeutralTerms ? "当日序列" : "当日分时"
+        case .fiveDay:
+            return usesNeutralTerms ? "五日序列" : "五日分时"
+        }
+    }
+
+    public var intradaySectionTitle: String {
+        usesNeutralTerms ? "日内视图" : "分时视图"
+    }
+
+    public var intradayKLineOptionTitle: String {
+        usesNeutralTerms ? "周期序列" : "K线"
+    }
+
+    public var intradayPriceLabel: String {
+        usesNeutralTerms ? "当前" : "现价"
+    }
+
+    public var intradayVwapLabel: String {
+        usesNeutralTerms ? "均值" : "均价"
+    }
+
+    public var intradayDrawingDisabledToast: String {
+        usesNeutralTerms
+            ? "日内视图暂不支持标注，请先切换至周期序列"
+            : "分时图暂不支持画线，请先切换至K线周期"
+    }
 }

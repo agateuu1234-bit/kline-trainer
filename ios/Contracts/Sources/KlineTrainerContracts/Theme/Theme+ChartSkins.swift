@@ -60,11 +60,25 @@ public struct CrosshairCardSkinTokens: Equatable, Sendable {
     public let neutral: AppColorRGBA
 }
 
+public struct IntradaySkinTokens: Equatable, Sendable {
+    public let priceLine: AppColorRGBA
+    public let priceAreaTop: AppColorRGBA
+    public let priceAreaBottom: AppColorRGBA
+    public let averageLine: AppColorRGBA
+    public let averageLineDashed: Bool
+    public let referenceBaseline: AppColorRGBA
+    public let dayDivider: AppColorRGBA
+    public let volumeUp: AppColorRGBA
+    public let volumeDown: AppColorRGBA
+    public let volumeFlat: AppColorRGBA
+}
+
 public struct ChartSkinTokens: Equatable, Sendable {
     public let candles: CandleGlyphSkinTokens
     public let chrome: ChromeSkinTokens
     public let markers: MarkerSkinTokens
     public let crosshairCard: CrosshairCardSkinTokens
+    public let intraday: IntradaySkinTokens
 
     private static let normalCrosshair = CrosshairCardSkinTokens(
         background: AppColorRGBA(white: 0.0, alpha: 0.82),
@@ -96,7 +110,19 @@ public struct ChartSkinTokens: Equatable, Sendable {
                 buyFill: up, buyText: AppColorRGBA(white: 1.0), buyStroke: nil,
                 sellFill: down, sellText: AppColorRGBA(white: 0.0), sellStroke: nil
             ),
-            crosshairCard: normalCrosshair
+            crosshairCard: normalCrosshair,
+            intraday: IntradaySkinTokens(
+                priceLine: AppColorRGBA(white: 1.0),
+                priceAreaTop: AppColorRGBA(red: 0.65, green: 0.80, blue: 1.0, alpha: 0.22),
+                priceAreaBottom: AppColorRGBA(red: 0.65, green: 0.80, blue: 1.0, alpha: 0.02),
+                averageLine: AppColorRGBA(red: 0.96, green: 0.77, blue: 0.26),
+                averageLineDashed: false,
+                referenceBaseline: AppColorRGBA(white: 0.62, alpha: 0.55),
+                dayDivider: AppColorRGBA(white: 0.62, alpha: 0.35),
+                volumeUp: up,
+                volumeDown: down,
+                volumeFlat: AppColorRGBA(white: 0.65, alpha: 0.85)
+            )
         )
     }()
 
@@ -122,7 +148,19 @@ public struct ChartSkinTokens: Equatable, Sendable {
                 buyFill: up, buyText: AppColorRGBA(white: 1.0), buyStroke: nil,
                 sellFill: down, sellText: AppColorRGBA(white: 0.0), sellStroke: nil
             ),
-            crosshairCard: normalCrosshair
+            crosshairCard: normalCrosshair,
+            intraday: IntradaySkinTokens(
+                priceLine: AppColorRGBA(hex32: 0x1D4ED8),
+                priceAreaTop: AppColorRGBA(hex32: 0x2563EB, alpha: 0.18),
+                priceAreaBottom: AppColorRGBA(hex32: 0x2563EB, alpha: 0.01),
+                averageLine: AppColorRGBA(hex32: 0xD97706),
+                averageLineDashed: false,
+                referenceBaseline: AppColorRGBA(white: 0.45, alpha: 0.55),
+                dayDivider: AppColorRGBA(white: 0.45, alpha: 0.35),
+                volumeUp: up,
+                volumeDown: down,
+                volumeFlat: AppColorRGBA(white: 0.50, alpha: 0.85)
+            )
         )
     }()
 }
@@ -151,6 +189,16 @@ public extension AppPalette {
     var crosshairCardLabel: AppColorRGBA { skinTokens.crosshairCard.label }
     var crosshairCardFlat: AppColorRGBA { skinTokens.crosshairCard.flat }
     var crosshairCardNeutral: AppColorRGBA { skinTokens.crosshairCard.neutral }
+    var intradayPriceLine: AppColorRGBA { skinTokens.intraday.priceLine }
+    var intradayPriceAreaTop: AppColorRGBA { skinTokens.intraday.priceAreaTop }
+    var intradayPriceAreaBottom: AppColorRGBA { skinTokens.intraday.priceAreaBottom }
+    var intradayAverageLine: AppColorRGBA { skinTokens.intraday.averageLine }
+    var intradayAverageLineDashed: Bool { skinTokens.intraday.averageLineDashed }
+    var intradayReferenceBaseline: AppColorRGBA { skinTokens.intraday.referenceBaseline }
+    var intradayDayDivider: AppColorRGBA { skinTokens.intraday.dayDivider }
+    var intradayVolumeUp: AppColorRGBA { skinTokens.intraday.volumeUp }
+    var intradayVolumeDown: AppColorRGBA { skinTokens.intraday.volumeDown }
+    var intradayVolumeFlat: AppColorRGBA { skinTokens.intraday.volumeFlat }
 
     /// 商务报表风（固定浅白底色，深海蓝涨 / 冷石板灰跌，零红绿）。
     static let biReport: AppPalette = {
@@ -197,6 +245,18 @@ public extension AppPalette {
                     label: downLoss,
                     flat: AppColorRGBA(hex32: 0x0F172A),
                     neutral: AppColorRGBA(hex32: 0x0369A1)
+                ),
+                intraday: IntradaySkinTokens(
+                    priceLine: upProfit,
+                    priceAreaTop: upCandle.withAlpha(0.18),
+                    priceAreaBottom: upCandle.withAlpha(0.01),
+                    averageLine: AppColorRGBA(hex32: 0x4F46E5),
+                    averageLineDashed: false,
+                    referenceBaseline: AppColorRGBA(hex32: 0x0F172A, alpha: 0.35),
+                    dayDivider: AppColorRGBA(hex32: 0x0F172A, alpha: 0.20),
+                    volumeUp: upCandle,
+                    volumeDown: downCandle,
+                    volumeFlat: AppColorRGBA(hex32: 0x94A3B8, alpha: 0.85)
                 )
             )
         )
@@ -247,6 +307,18 @@ public extension AppPalette {
                     label: AppColorRGBA(hex32: 0x8B949E),
                     flat: fg,
                     neutral: gold
+                ),
+                intraday: IntradaySkinTokens(
+                    priceLine: upCyan,
+                    priceAreaTop: upCyan.withAlpha(0.20),
+                    priceAreaBottom: upCyan.withAlpha(0.01),
+                    averageLine: downViolet,
+                    averageLineDashed: false,
+                    referenceBaseline: AppColorRGBA(hex32: 0x8B949E, alpha: 0.50),
+                    dayDivider: AppColorRGBA(hex32: 0x8B949E, alpha: 0.28),
+                    volumeUp: upCyan,
+                    volumeDown: downViolet,
+                    volumeFlat: AppColorRGBA(hex32: 0x8B949E, alpha: 0.75)
                 )
             )
         )
@@ -298,6 +370,18 @@ public extension AppPalette {
                     label: slateLabel,
                     flat: ink,
                     neutral: charcoalStroke
+                ),
+                intraday: IntradaySkinTokens(
+                    priceLine: ink,
+                    priceAreaTop: ink.withAlpha(0.14),
+                    priceAreaBottom: ink.withAlpha(0.01),
+                    averageLine: slateLabel,
+                    averageLineDashed: true,
+                    referenceBaseline: charcoalStroke.withAlpha(0.45),
+                    dayDivider: charcoalStroke.withAlpha(0.28),
+                    volumeUp: ink,
+                    volumeDown: charcoalStroke,
+                    volumeFlat: AppColorRGBA(hex32: 0x78716C, alpha: 0.80)
                 )
             )
         )

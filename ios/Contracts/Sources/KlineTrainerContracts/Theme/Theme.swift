@@ -300,6 +300,10 @@ public struct UIChartPalette: Sendable {
     public let crosshairCardBackground, crosshairCardBorder, crosshairCardLabel, crosshairCardFlat, crosshairCardNeutral: UIColor
     public let syncedCrosshairLine, syncedCrosshairTimeLabelText: UIColor
     public let syncedCrosshairHighlightBandFill, syncedCrosshairHighlightBandBorder: UIColor
+    public let intradayPriceLine, intradayPriceAreaTop, intradayPriceAreaBottom: UIColor
+    public let intradayAverageLine, intradayReferenceBaseline, intradayDayDivider: UIColor
+    public let intradayAverageLineDashed: Bool
+    public let intradayVolumeUp, intradayVolumeDown, intradayVolumeFlat: UIColor
 
     public static let candleCapsuleOuterAlpha: CGFloat = CGFloat(CandleGlyphAlpha.capsuleOuter)
     public static let candleDumbbellSpineAlpha: CGFloat = CGFloat(CandleGlyphAlpha.dumbbellSpine)
@@ -361,6 +365,16 @@ public struct UIChartPalette: Sendable {
         syncedCrosshairTimeLabelText = UIColor(rgba: p.syncedCrosshairTimeLabelText)
         syncedCrosshairHighlightBandFill = UIColor(rgba: p.syncedCrosshairHighlightBandFill)
         syncedCrosshairHighlightBandBorder = UIColor(rgba: p.syncedCrosshairHighlightBandBorder)
+        intradayPriceLine = UIColor(rgba: p.intradayPriceLine)
+        intradayPriceAreaTop = UIColor(rgba: p.intradayPriceAreaTop)
+        intradayPriceAreaBottom = UIColor(rgba: p.intradayPriceAreaBottom)
+        intradayAverageLine = UIColor(rgba: p.intradayAverageLine)
+        intradayAverageLineDashed = p.intradayAverageLineDashed
+        intradayReferenceBaseline = UIColor(rgba: p.intradayReferenceBaseline)
+        intradayDayDivider = UIColor(rgba: p.intradayDayDivider)
+        intradayVolumeUp = UIColor(rgba: p.intradayVolumeUp)
+        intradayVolumeDown = UIColor(rgba: p.intradayVolumeDown)
+        intradayVolumeFlat = UIColor(rgba: p.intradayVolumeFlat)
     }
 
     public static let dark  = UIChartPalette(.dark)
