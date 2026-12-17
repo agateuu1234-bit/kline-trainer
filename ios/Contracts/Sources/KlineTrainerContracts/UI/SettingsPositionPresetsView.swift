@@ -110,12 +110,6 @@ private extension SettingsPositionPresetsView {
         return AppPalette.palette(for: scheme, skin: activeChartSkin).skinTokens.chrome.destructiveActionTint.swiftUIColor
     }
 
-    var unsavedTintColor: Color {
-        activeChartSkin == .normal
-            ? HomeSurfaceTheme.warningColor(for: colorScheme)
-            : HomeSurfaceTheme.accentColor(for: colorScheme)
-    }
-
     var parsedValidPresets: [TradePositionPreset]? {
         let parsed = rows.compactMap { row -> TradePositionPreset? in
             if case .valid(let preset) = SettingsPanelContent.validatePositionPresetInput(
@@ -342,7 +336,7 @@ private extension SettingsPositionPresetsView {
                 Text("尚未保存：当前修改未生效，可先收起键盘再点保存")
                     .font(.system(size: 12, weight: .semibold))
                     .fixedSize(horizontal: false, vertical: true)
-                    .foregroundStyle(unsavedTintColor)
+                    .foregroundStyle(HomeSurfaceTheme.primaryText(for: colorScheme))
                     .padding(10)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(
