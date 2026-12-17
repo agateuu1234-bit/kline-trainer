@@ -129,7 +129,28 @@ struct VpvrSkinAndCopyTests {
         )
         #expect(section.chartSkin == .inkPaper)
         #expect(section.copySanitizationMode == .neutralTerms)
-        _ = section.body
+    }
+
+    @Test("VPVR enabled alone uses mode-independent neutral summary and is not mislabelled 裸K")
+    func vpvrEnabledAloneSummaryNotMislabelledNakedK() {
+        var cfg = ChartIndicatorConfig.default
+        cfg.main.disableAllMainIndicators()
+        cfg.main.nakedMode = false
+        cfg.subChartSlots = [SubChartSlotConfig(), SubChartSlotConfig(), SubChartSlotConfig(), SubChartSlotConfig()]
+
+        cfg.vpvr = VPVRConfig(isEnabled: false, bucketCount: 24)
+        #expect(cfg.settingsRowSummary() == "裸K · 0副图")
+
+        cfg.vpvr = VPVRConfig(isEnabled: true, bucketCount: 24)
+        let vpvrAloneSummary = cfg.settingsRowSummary()
+        #expect(!vpvrAloneSummary.contains("裸K"))
+        #expect(!vpvrAloneSummary.contains("筹码"))
+        #expect(!vpvrAloneSummary.contains("成交量"))
+        #expect(!vpvrAloneSummary.contains("VPVR"))
+        #expect(vpvrAloneSummary.contains("区间分布"))
+
+        cfg.main.nakedMode = true
+        #expect(cfg.settingsRowSummary().hasPrefix("纯裸K"))
     }
 }
 
@@ -529,6 +550,155 @@ struct VpvrUIKitRenderTests {
         coord.rebuildRenderState(bounds: Self.defaultBounds)
         #expect(coord.renderBuildCountForTesting == initialBuilds + 2)
         #expect(view.renderState.vpvrState?.buckets.count == 48)
+    }
+
+    private static func makeEngine(flatPrice: Double? = nil, bounds: CGRect = defaultBounds) throws -> TrainingEngine {
+        let engine = try TrainingEngine.make(
+            .normal(fees: fees, maxTick: 39),
+            allCandles: makeDataset(flatPrice: flatPrice),
+            initialTick: 39,
+            initialCapital: 100_000,
+            initialCashBalance: 100_000,
+            initialUpperPeriod: .daily,
+            initialLowerPeriod: .m1,
+            initialSessionPeriodOrder: [.m1, .daily],
+            initialPaneMode: .single(.upper)
+        )
+        engine.recordRenderBounds(bounds, panel: .upper)
+        return engine
+    }
+
+    private static func rightPaddingBand(for state: KLineRenderState) -> CGRect {
+        let plotRect = state.viewport.mainChartFrame
+        return CGRect(
+            x: plotRect.maxX - 13.0,
+            y: plotRect.minY + 2.0,
+            width: 11.0,
+            height: plotRect.height - 4.0
+        )
+    }
+
+    @Test("Explicit and cycled Naked K hides VPVR even when enabled, and leaving Naked K restores it")
+    func nakedModeHidesVpvrAndLeavingRestoresIt() throws {
+        let engine = try Self.makeEngine()
+
+        let view = KLineView(frame: Self.defaultBounds)
+        let bgColor = UIColor(rgba: AppPalette.palette(for: .light, skin: .normal).background)
+
+        // Baseline: explicit Naked K with VPVR disabled
+        var cfg = ChartIndicatorConfig.default
+        cfg.main.disableAllMainIndicators()
+        cfg.main.setMainEnabled(.ma, true)
+        cfg.subChartSlots = [SubChartSlotConfig(), SubChartSlotConfig(), SubChartSlotConfig(), SubChartSlotConfig()]
+        cfg.main.nakedMode = true
+        cfg.vpvr = VPVRConfig(isEnabled: false, bucketCount: 24)
+        engine.chartIndicatorConfig = cfg
+        let nakedOffState = RenderStateBuilder.make(engine: engine, panel: .upper, bounds: Self.defaultBounds)
+        #expect(nakedOffState.vpvrState == nil)
+        view.renderState = nakedOffState
+        let nakedOffImg = rasterize(view, bounds: Self.defaultBounds, fillBackground: bgColor)
+
+        // 1. Explicit Naked K with VPVR enabled must hide VPVR completely
+        cfg.vpvr = VPVRConfig(isEnabled: true, bucketCount: 24)
+        engine.chartIndicatorConfig = cfg
+        let nakedOnState = RenderStateBuilder.make(engine: engine, panel: .upper, bounds: Self.defaultBounds)
+        #expect(nakedOnState.vpvrState == nil)
+        view.renderState = nakedOnState
+        let nakedOnImg = rasterize(view, bounds: Self.defaultBounds, fillBackground: bgColor)
+        #expect(try countDifferingPixels(lhs: nakedOffImg, rhs: nakedOnImg, in: Self.defaultBounds) == 0)
+
+        // 2. Leaving explicit Naked K must restore VPVR
+        cfg.main.nakedMode = false
+        cfg.vpvr = VPVRConfig(isEnabled: false, bucketCount: 24)
+        engine.chartIndicatorConfig = cfg
+        view.renderState = RenderStateBuilder.make(engine: engine, panel: .upper, bounds: Self.defaultBounds)
+        let nonNakedOffImg = rasterize(view, bounds: Self.defaultBounds, fillBackground: bgColor)
+
+        cfg.vpvr = VPVRConfig(isEnabled: true, bucketCount: 24)
+        engine.chartIndicatorConfig = cfg
+        let restoredState = RenderStateBuilder.make(engine: engine, panel: .upper, bounds: Self.defaultBounds)
+        #expect(restoredState.vpvrState != nil)
+        view.renderState = restoredState
+        let restoredImg = rasterize(view, bounds: Self.defaultBounds, fillBackground: bgColor)
+        let rightPaddingBand = Self.rightPaddingBand(for: restoredState)
+        #expect(try countDifferingPixels(lhs: nonNakedOffImg, rhs: restoredImg, in: rightPaddingBand) > 20)
+
+        // 3. Tap-to-cycle Naked K (.naked) also hides VPVR while active, and cycling back restores it
+        #expect(engine.indicatorCycleState.mainMode == .single(.ma))
+        engine.cycleMainIndicator()
+        #expect(engine.indicatorCycleState.mainMode == .naked)
+        let cycledNakedState = RenderStateBuilder.make(engine: engine, panel: .upper, bounds: Self.defaultBounds)
+        #expect(cycledNakedState.vpvrState == nil)
+        view.renderState = cycledNakedState
+        let cycledNakedImg = rasterize(view, bounds: Self.defaultBounds, fillBackground: bgColor)
+        #expect(try countDifferingPixels(lhs: nakedOffImg, rhs: cycledNakedImg, in: Self.defaultBounds) == 0)
+
+        engine.cycleMainIndicator()
+        #expect(engine.indicatorCycleState.mainMode == .single(.ma))
+        let cycledRestoredState = RenderStateBuilder.make(engine: engine, panel: .upper, bounds: Self.defaultBounds)
+        #expect(cycledRestoredState.vpvrState != nil)
+        view.renderState = cycledRestoredState
+        let cycledRestoredImg = rasterize(view, bounds: Self.defaultBounds, fillBackground: bgColor)
+        #expect(try countDifferingPixels(lhs: nonNakedOffImg, rhs: cycledRestoredImg, in: rightPaddingBand) > 20)
+    }
+
+    @Test("VPVR enable and bucketCount changes preserve PanelIndicatorCache hits while redrawing VPVR, and main indicator changes still miss")
+    func vpvrChangesPreserveIndicatorCacheWhileRedrawingAndMainChangesMiss() throws {
+        let engine = try Self.makeEngine()
+
+        var cfg = ChartIndicatorConfig.default
+        cfg.main.disableAllMainIndicators()
+        cfg.main.nakedMode = false
+        cfg.subChartSlots = [SubChartSlotConfig(), SubChartSlotConfig(), SubChartSlotConfig(), SubChartSlotConfig()]
+        cfg.vpvr = VPVRConfig(isEnabled: false, bucketCount: 24)
+        engine.chartIndicatorConfig = cfg
+        engine.indicatorCache.reset()
+
+        let view = KLineView(frame: Self.defaultBounds)
+        let coord = ChartContainerView(
+            panel: .upper,
+            engine: engine,
+            crosshairOwner: .constant(nil),
+            drawingTapBridge: nil,
+            onTogglePane: {}
+        ).makeCoordinator()
+        coord.attach(to: view)
+        coord.sync(panel: .upper, engine: engine, view: view, onTogglePane: {})
+        coord.rebuildRenderState(bounds: Self.defaultBounds)
+
+        let baseBuilds = coord.renderBuildCountForTesting
+        let baseMisses = engine.indicatorCache.cacheMissCount
+        let baseHits = engine.indicatorCache.cacheHitCount
+        #expect(baseBuilds >= 1)
+        #expect(baseMisses == 1)
+        #expect(baseHits == 0)
+        #expect(view.renderState.vpvrState == nil)
+
+        // Enabling VPVR must redraw VPVR without invalidating full-history PanelIndicatorCache
+        engine.chartIndicatorConfig.vpvr = VPVRConfig(isEnabled: true, bucketCount: 24)
+        coord.sync(panel: .upper, engine: engine, view: view, onTogglePane: {})
+        coord.rebuildRenderState(bounds: Self.defaultBounds)
+        #expect(coord.renderBuildCountForTesting == baseBuilds + 1)
+        #expect(view.renderState.vpvrState?.buckets.count == 24)
+        #expect(engine.indicatorCache.cacheMissCount == baseMisses)
+        #expect(engine.indicatorCache.cacheHitCount == baseHits + 1)
+
+        // Changing VPVR bucketCount must redraw VPVR without invalidating PanelIndicatorCache
+        engine.chartIndicatorConfig.vpvr = VPVRConfig(isEnabled: true, bucketCount: 48)
+        coord.sync(panel: .upper, engine: engine, view: view, onTogglePane: {})
+        coord.rebuildRenderState(bounds: Self.defaultBounds)
+        #expect(coord.renderBuildCountForTesting == baseBuilds + 2)
+        #expect(view.renderState.vpvrState?.buckets.count == 48)
+        #expect(engine.indicatorCache.cacheMissCount == baseMisses)
+        #expect(engine.indicatorCache.cacheHitCount == baseHits + 2)
+
+        // Enabling another main indicator must still invalidate PanelIndicatorCache and rebuild
+        engine.chartIndicatorConfig.main.setMainEnabled(.boll, true)
+        coord.sync(panel: .upper, engine: engine, view: view, onTogglePane: {})
+        coord.rebuildRenderState(bounds: Self.defaultBounds)
+        #expect(coord.renderBuildCountForTesting == baseBuilds + 3)
+        #expect(engine.indicatorCache.cacheMissCount == baseMisses + 1)
+        #expect(engine.indicatorCache.cacheHitCount == baseHits + 2)
     }
 }
 #endif

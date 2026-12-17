@@ -55,12 +55,14 @@ public final class PanelIndicatorCache {
         config: ChartIndicatorConfig,
         lastCandleOverride: KLineCandle?
     ) -> PanelIndicatorSnapshot {
-        let normConfig = config.normalized()
+        var cacheConfig = config.normalized()
+        // VPVR is computed over the visible slice in RenderStateBuilder, not by full-history IndicatorCalculator.
+        cacheConfig.vpvr = .default
         let key = CacheKey(
             period: period,
             currentIdx: currentIdx,
             candleCount: candles.count,
-            config: normConfig,
+            config: cacheConfig,
             partialCandle: lastCandleOverride
         )
         if let existing = entries[panel], existing.key == key {
@@ -70,7 +72,7 @@ public final class PanelIndicatorCache {
         cacheMissCount += 1
         let computed = IndicatorCalculator.computeAll(
             candles,
-            config: normConfig,
+            config: cacheConfig,
             lastCandleOverride: lastCandleOverride
         )
         entries[panel] = Entry(key: key, snapshot: computed)

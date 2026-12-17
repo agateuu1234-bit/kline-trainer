@@ -22,6 +22,10 @@ struct ChartIndicatorsVpvrSection: View {
         DisplayTextSanitizer(skin: chartSkin, mode: copySanitizationMode)
     }
 
+    private var isVpvrEffectivelyEnabled: Bool {
+        !config.main.nakedMode && config.vpvr.isEnabled
+    }
+
     private var toggleTintColor: Color {
         guard chartSkin != .normal else {
             return HomeSurfaceTheme.accentColor(for: colorScheme)
@@ -38,9 +42,13 @@ struct ChartIndicatorsVpvrSection: View {
         VStack(alignment: .leading, spacing: 10) {
             Toggle(
                 isOn: Binding(
-                    get: { config.vpvr.isEnabled },
+                    get: { isVpvrEffectivelyEnabled },
                     set: { enabled in
                         onMutate {
+                            if enabled && $0.main.nakedMode {
+                                $0.main.disableAllMainIndicators()
+                                $0.main.nakedMode = false
+                            }
                             $0.vpvr = VPVRConfig(
                                 isEnabled: enabled,
                                 bucketCount: $0.vpvr.bucketCount
@@ -77,7 +85,7 @@ struct ChartIndicatorsVpvrSection: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .opacity(config.vpvr.isEnabled ? 1.0 : 0.72)
+            .opacity(isVpvrEffectivelyEnabled ? 1.0 : 0.72)
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)

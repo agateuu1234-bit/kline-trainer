@@ -130,7 +130,7 @@ extension RenderStateBuilder {
             panelFrames: input.frames, displayScale: 2.0,
             maxVisibleSubCharts: input.maxVisibleSubCharts
         )
-        let vpvrState: VpvrRenderState? = input.config.vpvr.isEnabled
+        let vpvrState: VpvrRenderState? = (!input.config.main.nakedMode && input.config.vpvr.isEnabled)
             ? VpvrCalculator.compute(
                 visibleCandles: plotSlice.slice,
                 bucketCount: input.config.vpvr.bucketCount

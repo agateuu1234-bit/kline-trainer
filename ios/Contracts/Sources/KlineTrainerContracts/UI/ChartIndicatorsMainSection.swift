@@ -79,13 +79,33 @@ private extension ChartIndicatorsMainSection {
         )
     }
 
+    var mainStatusBadgeText: String {
+        if config.main.nakedMode {
+            return "纯裸K"
+        }
+        if !enabledMainTypes.isEmpty {
+            return "叠加显示"
+        }
+        return config.vpvr.isEnabled ? "区间分布" : "裸K"
+    }
+
+    var emptyMainOverlayMessage: String {
+        if config.main.nakedMode {
+            return "当前为纯裸K模式；点击上方指标可多选开启。"
+        }
+        if config.vpvr.isEnabled {
+            return "当前未开启主图叠加（已开启区间分布）；点击上方指标可多选开启。"
+        }
+        return "当前已清空关闭（裸K显示）；点击上方指标可多选开启。"
+    }
+
     var headerRow: some View {
         HStack {
             Text("主图叠加指标（已选 \(enabledMainTypes.count)/\(MainIndicatorType.allCases.count) 个）")
                 .font(.system(size: 13, weight: .bold))
                 .foregroundStyle(HomeSurfaceTheme.primaryText(for: colorScheme))
             Spacer()
-            Text(enabledMainTypes.isEmpty ? "裸K" : "叠加显示")
+            Text(mainStatusBadgeText)
                 .font(.system(size: 10.5, weight: .medium))
                 .foregroundStyle(HomeSurfaceTheme.accentColor(for: colorScheme))
                 .padding(.horizontal, 8)
@@ -119,7 +139,7 @@ private extension ChartIndicatorsMainSection {
             }
 
             if items.isEmpty {
-                Text("当前已清空关闭（裸K显示）；点击上方指标可多选开启。")
+                Text(emptyMainOverlayMessage)
                     .font(.system(size: 11.5))
                     .foregroundStyle(HomeSurfaceTheme.tertiaryText(for: colorScheme))
                     .padding(.vertical, 4)
