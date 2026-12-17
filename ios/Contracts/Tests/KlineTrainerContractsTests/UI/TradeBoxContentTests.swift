@@ -106,4 +106,170 @@ struct TradeBoxContentTests {
         #expect(filled.effectiveShares == 700)
         #expect(filled.confirmLabel == "买入 700 股")   // 显示==提交
     }
+
+    @Test("WP-A9 默认位置配置保留原有 tierLabels 与 fillShares 行为")
+    func defaultPositionPresetsPreserveLegacyBehavior() {
+        let buy = TradeBoxContent(
+            action: .buy, price: 10, cash: 100_000, holding: 0, fees: noMin, qty: 0,
+            positionPresets: .default
+        )
+        #expect(buy.presetItems.map(\.label) == ["1/5", "2/5", "3/5", "4/5", "全仓"])
+        #expect(buy.presetItems.map(\.shares) == [2000, 4000, 6000, 8000, 9900])
+        #expect(Set(buy.presetItems.map(\.id)).count == 5)
+        for (tier, item) in zip(PositionTier.allCases, buy.presetItems) {
+            #expect(item.shares == buy.fillShares(tier))
+            #expect(buy.fillShares(item.preset) == item.shares)
+            #expect(buy.zeroFillHint(for: item) == nil)
+        }
+
+        let sell = TradeBoxContent(
+            action: .sell, price: 20, cash: 0, holding: 150, fees: noMin, qty: 0,
+            positionPresets: .default
+        )
+        #expect(sell.presetItems.map(\.label) == ["1/5", "2/5", "3/5", "4/5", "清仓"])
+        #expect(sell.presetItems.map(\.shares) == [0, 0, 0, 100, 150])
+        #expect(sell.fillShares(.ratio(1.0)) == 150)
+    }
+
+    @Test("WP-A9 自定义混合快捷档注入、高费率钳位与脱敏标签")
+    func customPositionPresetsInjectionAndSanitization() {
+        let custom = TradePositionPresetsConfig(presets: [
+            .ratio(0.25), .amount(50_000), .shares(6_000), .ratio(1.0)
+        ])
+        let buy = TradeBoxContent(
+            action: .buy, price: 10, cash: 100_000, holding: 0, fees: noMin, qty: 0,
+            positionPresets: custom
+        )
+        #expect(buy != TradeBoxContent(action: .buy, price: 10, cash: 100_000, holding: 0, fees: noMin, qty: 0))
+        #expect(buy.presetItems.map(\.label) == ["25%", "¥5万", "6,000股", "全仓"])
+        #expect(buy.presetItems.map(\.shares) == [2500, 5000, 6000, 9900])
+        #expect(buy.fillShares(.ratio(0.25)) == 2500)
+        #expect(buy.fillShares(.amount(50_000)) == 5000)
+        #expect(buy.fillShares(.shares(6_000)) == 6000)
+
+        let hiFees = FeeSnapshot(commissionRate: 0.3, minCommissionEnabled: false)
+        let clampedBuy = TradeBoxContent(
+            action: .buy, price: 10, cash: 10_000, holding: 0, fees: hiFees, qty: 0,
+            positionPresets: TradePositionPresetsConfig(presets: [.amount(5_000), .shares(2_000)])
+        )
+        #expect(clampedBuy.limitShares == 700)
+        #expect(clampedBuy.presetItems.map(\.shares) == [500, 700])
+        let confirmed = TradeBoxContent(
+            action: .buy, price: 10, cash: 10_000, holding: 0, fees: hiFees,
+            qty: clampedBuy.presetItems[1].shares,
+            positionPresets: TradePositionPresetsConfig(presets: [.amount(5_000), .shares(2_000)])
+        )
+        #expect(confirmed.effectiveShares == 700)
+        #expect(confirmed.confirmEnabled == true)
+
+        let neutralSell = TradeBoxContent(
+            action: .sell, price: 10, cash: 0, holding: 1_000, fees: noMin, qty: 0,
+            chartSkin: .biReport, copySanitizationMode: .neutralTerms,
+            positionPresets: custom
+        )
+        #expect(neutralSell.presetItems.map(\.label) == ["25%", "5万", "6,000份", "归零"])
+        #expect(neutralSell.presetItems.map(\.shares) == [200, 1000, 1000, 1000])
+    }
+
+    @Test("WP-A9 5 个最长合法标签生成及脱敏对照")
+    func fiveLongestPresetLabels() {
+        let longFive = TradePositionPresetsConfig(presets: [
+            .amount(99_999_999),
+            .amount(99_999_998),
+            .amount(99_999_997),
+            .shares(10_000_000),
+            .shares(9_999_900)
+        ])
+        let normal = TradeBoxContent(
+            action: .buy, price: 10, cash: 100_000, holding: 0, fees: noMin, qty: 0,
+            positionPresets: longFive
+        )
+        #expect(normal.presetItems.map(\.label) == [
+            "¥99,999,999", "¥99,999,998", "¥99,999,997", "10,000,000股", "9,999,900股"
+        ])
+        #expect(Set(normal.presetItems.map(\.id)).count == 5)
+        #expect(normal.presetItems.allSatisfy { $0.shares == 9900 })
+
+        let neutral = TradeBoxContent(
+            action: .buy, price: 10, cash: 100_000, holding: 0, fees: noMin, qty: 0,
+            chartSkin: .grafana, copySanitizationMode: .neutralTerms,
+            positionPresets: longFive
+        )
+        #expect(neutral.presetItems.map(\.label) == [
+            "99,999,999", "99,999,998", "99,999,997", "10,000,000份", "9,999,900份"
+        ])
+    }
+
+    @Test("WP-A9 可达买框零股提示触发、切换有效档清除与手动输入恢复")
+    func reachableZeroFillHintAndManualRecovery() {
+        let fourLongPlus100 = TradePositionPresetsConfig(presets: [
+            .amount(99_999_999),
+            .amount(99_999_998),
+            .amount(99_999_997),
+            .shares(10_000_000),
+            .amount(100)
+        ])
+        let content = TradeBoxContent(
+            action: .buy, price: 10, cash: 2_000, holding: 0, fees: noMin, qty: 0,
+            positionPresets: fourLongPlus100
+        )
+        #expect(content.limitShares == 100)
+        #expect(content.presetItems.map(\.label) == [
+            "¥99,999,999", "¥99,999,998", "¥99,999,997", "10,000,000股", "¥100"
+        ])
+
+        let zeroItem = content.presetItems[4]
+        #expect(zeroItem.shares == 0)
+        #expect(content.fillShares(.amount(100)) == 0)
+        let hint = content.zeroFillHint(for: zeroItem)
+        #expect(hint != nil && !(hint?.isEmpty ?? true))
+
+        let afterZeroFill = TradeBoxContent(
+            action: .buy, price: 10, cash: 2_000, holding: 0, fees: noMin, qty: zeroItem.shares,
+            positionPresets: fourLongPlus100
+        )
+        #expect(afterZeroFill.effectiveShares == 0)
+        #expect(afterZeroFill.confirmEnabled == false)
+
+        let validItem = content.presetItems[0]
+        #expect(validItem.shares == 100)
+        #expect(content.zeroFillHint(for: validItem) == nil)
+        let afterSwitch = TradeBoxContent(
+            action: .buy, price: 10, cash: 2_000, holding: 0, fees: noMin, qty: validItem.shares,
+            positionPresets: fourLongPlus100
+        )
+        #expect(afterSwitch.effectiveShares == 100)
+        #expect(afterSwitch.confirmEnabled == true)
+        #expect(afterSwitch.confirmLabel == "买入 100 股")
+
+        // 手动输入/步进 +100 从 0 恢复到可确认状态（不自动下单）
+        let manualRecovery = TradeBoxContent(
+            action: .buy, price: 10, cash: 2_000, holding: 0, fees: noMin, qty: 100,
+            positionPresets: fourLongPlus100
+        )
+        #expect(manualRecovery.effectiveShares == 100)
+        #expect(manualRecovery.confirmEnabled == true)
+        #expect(manualRecovery.confirmLabel == "买入 100 股")
+    }
+
+    @Test("WP-A9 卖出零股提示与清仓切换恢复")
+    func sellZeroFillHintAndClearRecovery() {
+        let presets = TradePositionPresetsConfig(presets: [.amount(100), .ratio(1.0)])
+        let sell = TradeBoxContent(
+            action: .sell, price: 10, cash: 0, holding: 150, fees: noMin, qty: 0,
+            positionPresets: presets
+        )
+        #expect(sell.presetItems[0].shares == 0)
+        #expect(sell.zeroFillHint(for: sell.presetItems[0]) != nil)
+        #expect(sell.presetItems[1].shares == 150)
+        #expect(sell.zeroFillHint(for: sell.presetItems[1]) == nil)
+
+        let recovered = TradeBoxContent(
+            action: .sell, price: 10, cash: 0, holding: 150, fees: noMin, qty: sell.presetItems[1].shares,
+            positionPresets: presets
+        )
+        #expect(recovered.effectiveShares == 150)
+        #expect(recovered.confirmEnabled == true)
+        #expect(recovered.confirmLabel == "卖出 150 股")
+    }
 }

@@ -1473,6 +1473,7 @@ public struct TrainingView: View {
                         isCompactLandscape: layoutConfig.isCompactLandscape,
                         chartSkin: activeChartSkin,
                         copySanitizationMode: engine.copySanitizationMode,
+                        positionPresets: lifecycle.coordinator.settings.settings.positionPresetsConfig,
                         onConfirm: { shares in
                             // codex plan-R1/R3-high：confirm transition 走可测 apply——画线中 onProceed(performTrade) 绝不触发。
                             TradeConfirmGuard.apply(

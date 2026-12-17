@@ -253,3 +253,176 @@ struct SettingsPanelContentResetCopyTests {
         #expect(!SettingsPanelContent.initialCapitalEditorMessage.contains("不可撤销"))
     }
 }
+
+@Suite("SettingsPanelContent 仓位快捷档")
+struct SettingsPanelContentPositionPresetsTests {
+
+    @Test("positionPresetsSummary：默认显示默认 5 档，自定义显示自定义 N 档")
+    func positionPresetsSummaryLabels() {
+        #expect(SettingsPanelContent.positionPresetsSummary(for: .default) == "默认 5 档")
+
+        let unnormalizedDefault = TradePositionPresetsConfig(presets: [
+            .ratio(0.2), .ratio(0.2), .ratio(0.4), .ratio(0.6), .ratio(0.8), .ratio(1.0)
+        ])
+        #expect(SettingsPanelContent.positionPresetsSummary(for: unnormalizedDefault) == "默认 5 档")
+
+        let oneCustom = TradePositionPresetsConfig(presets: [.ratio(0.25)])
+        #expect(SettingsPanelContent.positionPresetsSummary(for: oneCustom) == "自定义 1 档")
+
+        let threeCustom = TradePositionPresetsConfig(presets: [
+            .ratio(0.25), .amount(50_000), .shares(500)
+        ])
+        #expect(SettingsPanelContent.positionPresetsSummary(for: threeCustom) == "自定义 3 档")
+
+        let fiveCustom = TradePositionPresetsConfig(presets: [
+            .ratio(0.1), .ratio(0.25), .amount(20_000), .shares(1_000), .ratio(1.0)
+        ])
+        #expect(SettingsPanelContent.positionPresetsSummary(for: fiveCustom) == "自定义 5 档")
+    }
+
+    @Test("validatePositionPresetInput：比例 1...100 整数校验并拒绝小数/越界/科学计数")
+    func validateRatioPresetInput() {
+        #expect(SettingsPanelContent.validatePositionPresetInput("1", kind: .ratio) == .valid(.ratio(0.01)))
+        #expect(SettingsPanelContent.validatePositionPresetInput(" 25 ", kind: .ratio) == .valid(.ratio(0.25)))
+        #expect(SettingsPanelContent.validatePositionPresetInput("100", kind: .ratio) == .valid(.ratio(1.0)))
+
+        #expect(SettingsPanelContent.validatePositionPresetInput("", kind: .ratio) == .empty)
+        #expect(SettingsPanelContent.validatePositionPresetInput("  \n", kind: .ratio) == .empty)
+
+        for outOfRange in ["0", "-1", "101"] {
+            let validation = SettingsPanelContent.validatePositionPresetInput(outOfRange, kind: .ratio)
+            #expect(validation == .outOfRange)
+            #expect(SettingsPanelContent.positionPresetInputErrorMessage(validation, kind: .ratio) != nil)
+        }
+        for invalid in ["12.5", "25.0", "1e1", "0x10", "NaN", "Infinity", "abc", "25%"] {
+            let validation = SettingsPanelContent.validatePositionPresetInput(invalid, kind: .ratio)
+            #expect(validation == .invalidFormat)
+            #expect(SettingsPanelContent.positionPresetInputErrorMessage(validation, kind: .ratio) != nil)
+        }
+        #expect(SettingsPanelContent.positionPresetInputErrorMessage(.valid(.ratio(0.25)), kind: .ratio) == nil)
+    }
+
+    @Test("validatePositionPresetInput：金额 100...100_000_000 整数元校验并拒绝小数/越界/科学计数")
+    func validateAmountPresetInput() {
+        #expect(SettingsPanelContent.validatePositionPresetInput("100", kind: .amount) == .valid(.amount(100)))
+        #expect(SettingsPanelContent.validatePositionPresetInput(" 50000 ", kind: .amount) == .valid(.amount(50_000)))
+        #expect(SettingsPanelContent.validatePositionPresetInput("100000000", kind: .amount) == .valid(.amount(100_000_000)))
+
+        #expect(SettingsPanelContent.validatePositionPresetInput("", kind: .amount) == .empty)
+
+        for outOfRange in ["0", "99", "-100", "100000001"] {
+            let validation = SettingsPanelContent.validatePositionPresetInput(outOfRange, kind: .amount)
+            #expect(validation == .outOfRange)
+            #expect(SettingsPanelContent.positionPresetInputErrorMessage(validation, kind: .amount) != nil)
+        }
+        for invalid in ["100.5", "100.0", "1e4", "0x64", "NaN", "Infinity", "abc", "10,000"] {
+            let validation = SettingsPanelContent.validatePositionPresetInput(invalid, kind: .amount)
+            #expect(validation == .invalidFormat)
+            #expect(SettingsPanelContent.positionPresetInputErrorMessage(validation, kind: .amount) != nil)
+        }
+    }
+
+    @Test("validatePositionPresetInput：股数 100...10_000_000 整手校验并拒绝非整手/小数/越界")
+    func validateSharesPresetInput() {
+        #expect(SettingsPanelContent.validatePositionPresetInput("100", kind: .shares) == .valid(.shares(100)))
+        #expect(SettingsPanelContent.validatePositionPresetInput(" 500 ", kind: .shares) == .valid(.shares(500)))
+        #expect(SettingsPanelContent.validatePositionPresetInput("10000000", kind: .shares) == .valid(.shares(10_000_000)))
+
+        for nonLot in ["101", "150", "9999950"] {
+            let validation = SettingsPanelContent.validatePositionPresetInput(nonLot, kind: .shares)
+            #expect(validation == .nonLotShares)
+            let msg = SettingsPanelContent.positionPresetInputErrorMessage(validation, kind: .shares)
+            #expect(msg?.contains("100") == true)
+        }
+        for outOfRange in ["0", "99", "-100", "10000100"] {
+            #expect(SettingsPanelContent.validatePositionPresetInput(outOfRange, kind: .shares) == .outOfRange)
+        }
+        for invalid in ["100.5", "1e2", "0x64", "abc"] {
+            #expect(SettingsPanelContent.validatePositionPresetInput(invalid, kind: .shares) == .invalidFormat)
+        }
+    }
+
+    @Test("formatPositionPresetInput 与 validatePositionPresetsDraft：文本回显与重复档位拦截")
+    func formatAndValidateDraftDuplicates() {
+        #expect(SettingsPanelContent.formatPositionPresetInput(.ratio(0.25)) == "25")
+        #expect(SettingsPanelContent.formatPositionPresetInput(.ratio(1.0)) == "100")
+        #expect(SettingsPanelContent.formatPositionPresetInput(.amount(50_000)) == "50000")
+        #expect(SettingsPanelContent.formatPositionPresetInput(.shares(500)) == "500")
+
+        #expect(SettingsPanelContent.validatePositionPresetsDraft([.ratio(0.25), .amount(50_000), .shares(500)]) == nil)
+        #expect(SettingsPanelContent.validatePositionPresetsDraft([
+            .ratio(0.25), .ratio(0.25)
+        ]) == SettingsPanelContent.duplicatePositionPresetsErrorMessage)
+        #expect(SettingsPanelContent.validatePositionPresetsDraft([
+            .ratio(0.29), .ratio(0.29000000000000004)
+        ]) == SettingsPanelContent.duplicatePositionPresetsErrorMessage)
+        #expect(SettingsPanelContent.validatePositionPresetsDraft([]) != nil)
+        #expect(SettingsPanelContent.validatePositionPresetsDraft([.shares(150)]) != nil)
+    }
+
+    @Test("formatPositionPresetInput：极值与非法预设安全回退不触发整数溢出陷阱")
+    func formatPositionPresetInputMalformedAndExtremeSafeFallback() {
+        let ratioMalformed: [TradePositionPreset] = [
+            .ratio(.greatestFiniteMagnitude),
+            .ratio(-.greatestFiniteMagnitude),
+            .ratio(.infinity),
+            .ratio(-.infinity),
+            .ratio(.nan),
+            .ratio(0),
+            .ratio(1.5)
+        ]
+        for preset in ratioMalformed {
+            #expect(SettingsPanelContent.formatPositionPresetInput(preset) == "20")
+        }
+
+        let amountMalformed: [TradePositionPreset] = [
+            .amount(.greatestFiniteMagnitude),
+            .amount(-.greatestFiniteMagnitude),
+            .amount(.infinity),
+            .amount(-.infinity),
+            .amount(.nan),
+            .amount(99),
+            .amount(100_000_001)
+        ]
+        for preset in amountMalformed {
+            #expect(SettingsPanelContent.formatPositionPresetInput(preset) == "100")
+        }
+
+        let sharesMalformed: [TradePositionPreset] = [
+            .shares(-100),
+            .shares(0),
+            .shares(150),
+            .shares(10_000_100),
+            .shares(Int.max)
+        ]
+        for preset in sharesMalformed {
+            #expect(SettingsPanelContent.formatPositionPresetInput(preset) == "100")
+        }
+
+        let mapped = TradePositionPresetsConfig(presets: [
+            .ratio(.greatestFiniteMagnitude),
+            .amount(.greatestFiniteMagnitude),
+            .shares(Int.max)
+        ]).presets.map(SettingsPanelContent.formatPositionPresetInput)
+        #expect(mapped == ["20", "100", "100"])
+    }
+
+    @Test("formatPositionPresetInput：半入边界及次小值与模型规范化完全对齐")
+    func formatPositionPresetInputHalfUpAndBelowMatchesModelCanonical() {
+        let cases: [(raw: Double, expectedText: String, expectedPercent: Int)] = [
+            (0.145, "15", 15),
+            (0.145.nextDown, "14", 14),
+            (0.285, "29", 29),
+            (0.285.nextDown, "28", 28),
+            (0.565, "57", 57),
+            (0.565.nextDown, "56", 56),
+            (0.575, "58", 58),
+            (0.575.nextDown, "57", 57)
+        ]
+        for item in cases {
+            #expect(SettingsPanelContent.formatPositionPresetInput(.ratio(item.raw)) == item.expectedText)
+            let canonical = TradePositionPresetsConfig(presets: [.ratio(item.raw)]).normalized().presets
+            #expect(canonical == [.ratio(Double(item.expectedPercent) / 100.0)])
+        }
+    }
+}

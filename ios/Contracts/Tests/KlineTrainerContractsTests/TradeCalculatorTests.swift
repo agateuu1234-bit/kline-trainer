@@ -220,3 +220,198 @@ struct TradeCalculatorShareHelperTests {
         #expect(TradeCalculator.tierForFraction(2.0) == .tier5)   // clamp 上限 5
     }
 }
+
+@Suite("TradeCalculator.sharesForBuyPreset")
+struct TradeCalculatorBuyPresetTests {
+
+    @Test("legacy default parity vs zero-tolerance custom distinction")
+    func legacyVsZeroToleranceDistinction() {
+        #expect(TradeCalculator.sharesForBuyPreset(cash: 100_000, price: 10, preset: .ratio(0.2), fees: noMin)
+                == TradeCalculator.sharesForBuyTier(cash: 100_000, price: 10, tier: .tier1, fees: noMin))
+        #expect(TradeCalculator.sharesForBuyPreset(cash: 100_000, price: 10, preset: .ratio(1.0), fees: noMin)
+                == TradeCalculator.sharesForBuyTier(cash: 100_000, price: 10, tier: .tier5, fees: noMin))
+
+        // 旧默认 sharesForBuyTier 用 robustFloor(1e-6 容差) 将 nextDown 进位到 2000；新 preset 严格零容差
+        #expect(TradeCalculator.sharesForBuyTier(cash: 100_000.0.nextDown, price: 10, tier: .tier1, fees: noMin) == 2000)
+        #expect(TradeCalculator.sharesForBuyPreset(cash: 100_000.0.nextDown, price: 10, preset: .ratio(0.2), fees: noMin) == 1900)
+    }
+
+    @Test("zero-tolerance boundaries and canonical decimal equivalence")
+    func zeroToleranceAndCanonicalDecimal() {
+        // 精确整手命中
+        #expect(TradeCalculator.sharesForBuyPreset(cash: 100_000, price: 10, preset: .ratio(0.01), fees: noMin) == 100)
+        #expect(TradeCalculator.sharesForBuyPreset(cash: 100_000, price: 10, preset: .amount(1_000), fees: noMin) == 100)
+        #expect(TradeCalculator.sharesForBuyPreset(cash: 100_000, price: 10, preset: .shares(100), fees: noMin) == 100)
+
+        // 十进制等值不误截断
+        #expect(TradeCalculator.sharesForBuyPreset(cash: 10_000, price: 2.9, preset: .ratio(0.29), fees: noMin) == 1000)
+        #expect(TradeCalculator.sharesForBuyPreset(cash: 10_000, price: 0.29, preset: .amount(290), fees: noMin) == 1000)
+        #expect(TradeCalculator.sharesForBuyPreset(cash: 10_000, price: 0.19, preset: .amount(190), fees: noMin) == 1000)
+
+        // 严格零容差：true nextDown / 微差不超买
+        #expect(TradeCalculator.sharesForBuyPreset(cash: 100_000.0.nextDown, price: 10, preset: .ratio(0.01), fees: noMin) == 0)
+        #expect(TradeCalculator.sharesForBuyPreset(cash: 99_999.9999, price: 10, preset: .ratio(0.01), fees: noMin) == 0)
+        #expect(TradeCalculator.sharesForBuyPreset(cash: 100_000, price: 10, preset: .amount(999), fees: noMin) == 0)
+        #expect(TradeCalculator.sharesForBuyPreset(cash: 100_000, price: 10.0.nextUp, preset: .amount(1_000), fees: noMin) == 0)
+    }
+
+    @Test("maxBuyableShares clamping and min5 commission boundary with quoteBuy")
+    func maxBuyableAndMinCommissionBoundary() {
+        for preset in [TradePositionPreset.ratio(1.0), .amount(1_000), .shares(100), .shares(200)] {
+            let shares = TradeCalculator.sharesForBuyPreset(cash: 1_005, price: 10, preset: preset, fees: withMin)
+            #expect(shares == 100)
+            guard case .success(let q) = TradeCalculator.quoteBuy(cash: 1_005, shares: shares, price: 10, fees: withMin) else {
+                Issue.record("expected quoteBuy success at exact min5 boundary")
+                continue
+            }
+            #expect(approx(q.commission, 5.0))
+            #expect(approx(q.totalCost, 1_005.0))
+
+            #expect(TradeCalculator.sharesForBuyPreset(cash: 1_004.99, price: 10, preset: preset, fees: withMin) == 0)
+        }
+
+        // 无免5时 1000 股含佣总成本 10_001 > 10_000，钳位至 900
+        #expect(TradeCalculator.sharesForBuyPreset(cash: 10_000, price: 10, preset: .amount(10_000), fees: noMin) == 900)
+        #expect(TradeCalculator.sharesForBuyPreset(cash: 10_000, price: 10, preset: .shares(1_000), fees: noMin) == 900)
+    }
+
+    @Test("rejects invalid presets, invalid inputs, and extreme values without trapping")
+    func invalidAndExtremeInputs() {
+        let badPresets: [TradePositionPreset] = [
+            .ratio(0), .ratio(-0.1), .ratio(1.2), .ratio(.nan), .ratio(.infinity),
+            .amount(0), .amount(99), .amount(999.5), .amount(-100), .amount(100_000_001),
+            .shares(50), .shares(150), .shares(-100)
+        ]
+        for preset in badPresets {
+            #expect(TradeCalculator.sharesForBuyPreset(cash: 100_000, price: 10, preset: preset, fees: noMin) == 0)
+        }
+
+        #expect(TradeCalculator.sharesForBuyPreset(cash: 0, price: 10, preset: .ratio(0.5), fees: noMin) == 0)
+        #expect(TradeCalculator.sharesForBuyPreset(cash: -100, price: 10, preset: .amount(100), fees: noMin) == 0)
+        #expect(TradeCalculator.sharesForBuyPreset(cash: .nan, price: 10, preset: .ratio(0.5), fees: noMin) == 0)
+        #expect(TradeCalculator.sharesForBuyPreset(cash: .infinity, price: 10, preset: .shares(100), fees: noMin) == 0)
+        #expect(TradeCalculator.sharesForBuyPreset(cash: 100_000, price: 0, preset: .ratio(0.5), fees: noMin) == 0)
+        #expect(TradeCalculator.sharesForBuyPreset(cash: 100_000, price: .nan, preset: .amount(1_000), fees: noMin) == 0)
+        #expect(TradeCalculator.sharesForBuyPreset(cash: 100_000, price: .infinity, preset: .shares(100), fees: noMin) == 0)
+
+        let negRate = FeeSnapshot(commissionRate: -1, minCommissionEnabled: false)
+        #expect(TradeCalculator.sharesForBuyPreset(cash: 100_000, price: 10, preset: .amount(1_000), fees: negRate) == 0)
+
+        for preset in [TradePositionPreset.ratio(0.5), .amount(1_000), .shares(100)] {
+            #expect(TradeCalculator.sharesForBuyPreset(cash: .greatestFiniteMagnitude, price: 10, preset: preset, fees: noMin) == 0)
+            #expect(TradeCalculator.sharesForBuyPreset(cash: .greatestFiniteMagnitude, price: .greatestFiniteMagnitude / 1_000, preset: preset, fees: noMin) == 0)
+            #expect(TradeCalculator.sharesForBuyPreset(cash: 100_000, price: .greatestFiniteMagnitude, preset: preset, fees: noMin) == 0)
+            #expect(TradeCalculator.sharesForBuyPreset(cash: 100_000, price: .leastNonzeroMagnitude, preset: preset, fees: noMin) == 0)
+            #expect(TradeCalculator.sharesForBuyPreset(cash: 1e300, price: 1e-300, preset: preset, fees: noMin) == 0)
+            #expect(TradeCalculator.sharesForBuyPreset(cash: 1e-70, price: 1e-73, preset: preset, fees: noMin) == 0)
+        }
+    }
+}
+
+@Suite("TradeCalculator.sharesForSellPreset")
+struct TradeCalculatorSellPresetTests {
+
+    @Test("lot-floor, holding clamping, and D7 odd-lot clearance")
+    func sellLotFloorAndOddLot() {
+        #expect(TradeCalculator.sharesForSellPreset(holding: 1000, price: 10, preset: .ratio(0.4)) == 400)
+        #expect(TradeCalculator.sharesForSellPreset(holding: 1000, price: 10, preset: .ratio(0.25)) == 200)
+        #expect(TradeCalculator.sharesForSellPreset(holding: 1000, price: 10, preset: .amount(4_500)) == 400)
+        #expect(TradeCalculator.sharesForSellPreset(holding: 1000, price: 10, preset: .shares(300)) == 300)
+        #expect(TradeCalculator.sharesForSellPreset(holding: 1000, price: 10, preset: .shares(1_500)) == 1000)
+
+        // D7 奇数持仓：足额清仓放行 150，差 1 元不整清仅卖 100
+        #expect(TradeCalculator.sharesForSellPreset(holding: 150, price: 10, preset: .ratio(1.0)) == 150)
+        #expect(TradeCalculator.sharesForSellPreset(holding: 150, price: 10, preset: .shares(200)) == 150)
+        #expect(TradeCalculator.sharesForSellPreset(holding: 150, price: 10, preset: .amount(1_500)) == 150)
+        #expect(TradeCalculator.sharesForSellPreset(holding: 150, price: 10, preset: .amount(1_499)) == 100)
+        #expect(TradeCalculator.sharesForSellPreset(holding: 150, price: 10, preset: .ratio(0.99)) == 100)
+        #expect(TradeCalculator.sharesForSellPreset(holding: 150, price: 10, preset: .shares(100)) == 100)
+    }
+
+    @Test("zero-tolerance boundaries and canonical decimal equivalence")
+    func sellZeroToleranceAndCanonicalDecimal() {
+        #expect(TradeCalculator.sharesForSellPreset(holding: 10_000, price: 2.9, preset: .ratio(0.29)) == 2_900)
+        #expect(TradeCalculator.sharesForSellPreset(holding: 10_000, price: 10, preset: .ratio(0.57)) == 5_700)
+        #expect(TradeCalculator.sharesForSellPreset(holding: 10_000, price: 0.29, preset: .amount(290)) == 1_000)
+        #expect(TradeCalculator.sharesForSellPreset(holding: 1_000, price: 0.19, preset: .amount(190)) == 1_000)
+
+        #expect(TradeCalculator.sharesForSellPreset(holding: 100, price: 10, preset: .amount(999)) == 0)
+        #expect(TradeCalculator.sharesForSellPreset(holding: 100, price: 10.0.nextUp, preset: .amount(1_000)) == 0)
+        #expect(TradeCalculator.sharesForSellPreset(holding: 1_000, price: 10, preset: .ratio(0.1)) == 100)
+        #expect(TradeCalculator.sharesForSellPreset(holding: 999, price: 10, preset: .ratio(0.1)) == 0)
+    }
+
+    @Test("rejects invalid presets, invalid inputs, and extreme values without trapping")
+    func sellInvalidAndExtremeInputs() {
+        let badPresets: [TradePositionPreset] = [
+            .ratio(0), .ratio(-0.1), .ratio(1.2), .ratio(.nan), .ratio(.infinity),
+            .amount(0), .amount(99), .amount(999.5), .amount(-100), .amount(100_000_001),
+            .shares(50), .shares(150), .shares(-100)
+        ]
+        for preset in badPresets {
+            #expect(TradeCalculator.sharesForSellPreset(holding: 1_000, price: 10, preset: preset) == 0)
+        }
+
+        #expect(TradeCalculator.sharesForSellPreset(holding: 0, price: 10, preset: .ratio(1.0)) == 0)
+        #expect(TradeCalculator.sharesForSellPreset(holding: -100, price: 10, preset: .shares(100)) == 0)
+        #expect(TradeCalculator.sharesForSellPreset(holding: 150, price: 0, preset: .ratio(1.0)) == 0)
+        #expect(TradeCalculator.sharesForSellPreset(holding: 150, price: .nan, preset: .ratio(1.0)) == 0)
+        #expect(TradeCalculator.sharesForSellPreset(holding: 150, price: .infinity, preset: .amount(1_000)) == 0)
+        #expect(TradeCalculator.sharesForSellPreset(holding: 150, price: -.infinity, preset: .shares(100)) == 0)
+
+        #expect(TradeCalculator.sharesForSellPreset(holding: 150, price: .greatestFiniteMagnitude, preset: .amount(1_000)) == 0)
+        for preset in [TradePositionPreset.ratio(1.0), .shares(200)] {
+            let s = TradeCalculator.sharesForSellPreset(holding: 150, price: .greatestFiniteMagnitude, preset: preset)
+            #expect(s == 0 || s == 150)
+        }
+        for preset in [TradePositionPreset.ratio(1.0), .amount(1_000), .shares(200)] {
+            let s = TradeCalculator.sharesForSellPreset(holding: 150, price: .leastNonzeroMagnitude, preset: preset)
+            #expect(s == 0 || s == 150)
+        }
+
+        // 超安全域极端价（含 .ratio / .shares / .amount）统一提前返回 0
+        for extremePrice in [Double.greatestFiniteMagnitude, .leastNonzeroMagnitude, 1e70, 1e-70] {
+            for preset in [TradePositionPreset.ratio(0.5), .shares(100), .amount(1_000)] {
+                #expect(TradeCalculator.sharesForSellPreset(holding: 350, price: extremePrice, preset: preset) == 0)
+            }
+        }
+    }
+
+    @Test("quoteSell integration: 0.05% stamp duty, min5 commission, and negative net cash guard")
+    func quoteSellIntegration() {
+        let partialShares = TradeCalculator.sharesForSellPreset(holding: 1_000, price: 20, preset: .ratio(0.4))
+        #expect(partialShares == 400)
+        guard case .success(let partialQuote) = TradeCalculator.quoteSell(
+            cash: 10_000, holding: 1_000, shares: partialShares, price: 20, fees: noMin
+        ) else {
+            Issue.record("expected partial quoteSell success")
+            return
+        }
+        #expect(approx(partialQuote.commission, 0.8))
+        #expect(approx(partialQuote.stampDuty, 4.0))
+        #expect(approx(partialQuote.proceeds, 7_995.2))
+
+        let clearShares = TradeCalculator.sharesForSellPreset(holding: 150, price: 10, preset: .amount(1_500))
+        #expect(clearShares == 150)
+        guard case .success(let clearQuote) = TradeCalculator.quoteSell(
+            cash: 100, holding: 150, shares: clearShares, price: 10, fees: withMin
+        ) else {
+            Issue.record("expected odd-lot clear quoteSell success")
+            return
+        }
+        #expect(approx(clearQuote.commission, 5.0))
+        #expect(approx(clearQuote.stampDuty, 0.75))
+        #expect(approx(clearQuote.proceeds, 1_494.25))
+
+        let pennyShares = TradeCalculator.sharesForSellPreset(holding: 100, price: 0.01, preset: .amount(100))
+        #expect(pennyShares == 100)
+        #expect(TradeCalculator.quoteSell(cash: 0, holding: 100, shares: pennyShares, price: 0.01, fees: withMin)
+                == .failure(.insufficientCash))
+        guard case .success = TradeCalculator.quoteSell(
+            cash: 10, holding: 100, shares: pennyShares, price: 0.01, fees: withMin
+        ) else {
+            Issue.record("expected quoteSell success when cash covers min5 fee")
+            return
+        }
+    }
+}

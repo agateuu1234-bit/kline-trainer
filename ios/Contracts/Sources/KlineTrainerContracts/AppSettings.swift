@@ -44,6 +44,7 @@ public struct AppSettings: Equatable, Sendable {
     public var copySanitizationMode: CopySanitizationMode
     public var multiGridLayoutConfig: MultiGridLayoutConfig
     public var padSubChartCapacityConfig: PadSubChartCapacityConfig
+    public var positionPresetsConfig: TradePositionPresetsConfig
 
     public init(commissionRate: Double,
                 minCommissionEnabled: Bool,
@@ -59,7 +60,8 @@ public struct AppSettings: Equatable, Sendable {
                 chartSkin: AppChartSkin = .default,
                 copySanitizationMode: CopySanitizationMode = .default,
                 multiGridLayoutConfig: MultiGridLayoutConfig = .default,
-                padSubChartCapacityConfig: PadSubChartCapacityConfig = .default) {
+                padSubChartCapacityConfig: PadSubChartCapacityConfig = .default,
+                positionPresetsConfig: TradePositionPresetsConfig = .default) {
         self.commissionRate = commissionRate
         self.minCommissionEnabled = minCommissionEnabled
         self.totalCapital = totalCapital
@@ -75,6 +77,7 @@ public struct AppSettings: Equatable, Sendable {
         self.copySanitizationMode = copySanitizationMode
         self.multiGridLayoutConfig = multiGridLayoutConfig
         self.padSubChartCapacityConfig = padSubChartCapacityConfig
+        self.positionPresetsConfig = positionPresetsConfig.normalized()
     }
 }
 

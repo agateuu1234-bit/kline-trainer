@@ -19,14 +19,31 @@ public struct TradeBoxContent: Equatable, Sendable {
     public let qty: Int
     public let chartSkin: AppChartSkin
     public let copySanitizationMode: CopySanitizationMode
+    public let positionPresets: TradePositionPresetsConfig
+
+    public struct PresetFillItem: Equatable, Sendable, Identifiable {
+        public let preset: TradePositionPreset
+        public let label: String
+        public let shares: Int
+
+        public var id: TradePositionPreset { preset }
+
+        public init(preset: TradePositionPreset, label: String, shares: Int) {
+            self.preset = preset
+            self.label = label
+            self.shares = shares
+        }
+    }
 
     public init(action: TradeAction, price: Double, cash: Double, holding: Int,
                 fees: FeeSnapshot, qty: Int,
                 chartSkin: AppChartSkin = .default,
-                copySanitizationMode: CopySanitizationMode = .default) {
+                copySanitizationMode: CopySanitizationMode = .default,
+                positionPresets: TradePositionPresetsConfig = .default) {
         self.action = action; self.price = price; self.cash = cash
         self.holding = holding; self.fees = fees; self.qty = qty
         self.chartSkin = chartSkin; self.copySanitizationMode = copySanitizationMode
+        self.positionPresets = positionPresets.normalized()
     }
 
     private var sanitizer: DisplayTextSanitizer {
@@ -96,10 +113,61 @@ public struct TradeBoxContent: Equatable, Sendable {
         }
     }
 
+    /// 快捷档位填入股数：默认 5 档严格沿用既有 `sharesForBuyTier` / `sharesForSellTier`，自定义档位走精确零容差计算。
+    public func fillShares(_ preset: TradePositionPreset) -> Int {
+        if positionPresets.isDefault, let tier = Self.defaultTier(for: preset) {
+            return fillShares(tier)
+        }
+        switch action {
+        case .buy:
+            return TradeCalculator.sharesForBuyPreset(cash: cash, price: price, preset: preset, fees: fees)
+        case .sell:
+            return TradeCalculator.sharesForSellPreset(holding: holding, price: price, preset: preset)
+        }
+    }
+
     /// 5 档标签：1/5..4/5 + 末档（买=全仓 / 卖=清仓）。
     public var tierLabels: [String] {
         PositionTier.allCases.map { tier in
             tier == .tier5 ? sanitizer.tier5Label(isBuy: action == .buy) : tier.rawValue
+        }
+    }
+
+    /// 当前配置的快捷填入档位列表：默认配置保留原 5 档路径与标签，自定义配置按保存值与脱敏规则生成。
+    public var presetItems: [PresetFillItem] {
+        if positionPresets.isDefault {
+            return zip(PositionTier.allCases, TradePositionPresetsConfig.default.presets).map { tier, preset in
+                let label = tier == .tier5 ? sanitizer.tier5Label(isBuy: action == .buy) : tier.rawValue
+                return PresetFillItem(preset: preset, label: label, shares: fillShares(tier))
+            }
+        }
+        return positionPresets.presets.map { preset in
+            PresetFillItem(
+                preset: preset,
+                label: sanitizer.positionPresetLabel(
+                    preset,
+                    isBuy: action == .buy,
+                    usesDefaultFractionLabels: false
+                ),
+                shares: fillShares(preset)
+            )
+        }
+    }
+
+    /// 快捷档计算结果为 0 股时返回内联提示，否则返回 nil。
+    public func zeroFillHint(for item: PresetFillItem) -> String? {
+        guard item.shares == 0 else { return nil }
+        return sanitizer.positionPresetZeroFillHint(isBuy: action == .buy)
+    }
+
+    private static func defaultTier(for preset: TradePositionPreset) -> PositionTier? {
+        switch preset {
+        case .ratio(0.2): return .tier1
+        case .ratio(0.4): return .tier2
+        case .ratio(0.6): return .tier3
+        case .ratio(0.8): return .tier4
+        case .ratio(1.0): return .tier5
+        default: return nil
         }
     }
 

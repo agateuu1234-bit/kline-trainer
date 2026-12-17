@@ -4,6 +4,8 @@
 // M0.4: 豁免 — 返 Result<_, TradeReason>，从不 throws AppError
 //       (docs/governance/m04-apperror-translation-gate.md L62)
 
+import Foundation
+
 public enum TradeCalculator {
 
     public struct BuyQuote: Equatable {
@@ -182,6 +184,117 @@ public enum TradeCalculator {
         case 3: return .tier3
         case 4: return .tier4
         default: return .tier5
+        }
+    }
+
+    // MARK: - 自定义仓位快捷档（零容差十进制预算比较）
+
+    private static let safeDecimalMagnitudeRange: ClosedRange<Double> = 1e-60...1e60
+
+    private static func canonicalDecimal(_ value: Double) -> Decimal? {
+        guard value.isFinite,
+              safeDecimalMagnitudeRange.contains(abs(value)),
+              let decimal = Decimal(string: String(value)),
+              !decimal.isNaN else {
+            return nil
+        }
+        return decimal
+    }
+
+    private static func maxLotsWithinBudget(
+        budget: Decimal,
+        price: Decimal,
+        maxLots: Int
+    ) -> Int {
+        guard maxLots >= 1, !budget.isNaN, budget > 0, !price.isNaN, price > 0 else {
+            return 0
+        }
+        func fits(_ lots: Int) -> Bool {
+            let notional = Decimal(lots * shareLotSize) * price
+            return !notional.isNaN && notional <= budget
+        }
+        guard fits(1) else { return 0 }
+        if fits(maxLots) { return maxLots }
+        var lo = 1
+        var hi = maxLots
+        while lo + 1 < hi {
+            let mid = lo + (hi - lo) / 2
+            if fits(mid) {
+                lo = mid
+            } else {
+                hi = mid
+            }
+        }
+        return lo
+    }
+
+    /// 仓位快捷档 → 买入股数（严格零容差十进制预算比较，经 `maxBuyableShares` 含费钳位）。
+    public static func sharesForBuyPreset(
+        cash: Double,
+        price: Double,
+        preset: TradePositionPreset,
+        fees: FeeSnapshot
+    ) -> Int {
+        guard preset.isValid else { return 0 }
+        guard cash > 0, price > 0, cash.isFinite, price.isFinite else { return 0 }
+        guard safeDecimalMagnitudeRange.contains(cash),
+              safeDecimalMagnitudeRange.contains(price) else {
+            return 0
+        }
+        guard fees.commissionRate.isFinite, fees.commissionRate >= 0 else { return 0 }
+
+        let maxShares = maxBuyableShares(cash: cash, price: price, fees: fees)
+        let maxLots = maxShares / shareLotSize
+        guard maxLots >= 1 else { return 0 }
+
+        switch preset {
+        case .shares(let targetShares):
+            return min(targetShares, maxShares)
+        case .ratio(let ratio):
+            guard let cashDec = canonicalDecimal(cash),
+                  let ratioDec = canonicalDecimal(ratio),
+                  let priceDec = canonicalDecimal(price) else {
+                return 0
+            }
+            return maxLotsWithinBudget(budget: cashDec * ratioDec, price: priceDec, maxLots: maxLots) * shareLotSize
+        case .amount(let amount):
+            guard let amountDec = canonicalDecimal(amount),
+                  let priceDec = canonicalDecimal(price) else {
+                return 0
+            }
+            return maxLotsWithinBudget(budget: amountDec, price: priceDec, maxLots: maxLots) * shareLotSize
+        }
+    }
+
+    /// 仓位快捷档 → 卖出股数（严格零容差十进制预算比较；D7 足额覆盖持仓时放行奇数股清仓）。
+    public static func sharesForSellPreset(
+        holding: Int,
+        price: Double,
+        preset: TradePositionPreset
+    ) -> Int {
+        guard preset.isValid, holding > 0, price > 0, price.isFinite else { return 0 }
+        guard safeDecimalMagnitudeRange.contains(price) else { return 0 }
+
+        let maxLots = holding / shareLotSize
+        switch preset {
+        case .shares(let targetShares):
+            return min(targetShares, holding)
+        case .ratio(let ratio):
+            guard let ratioDec = canonicalDecimal(ratio) else { return 0 }
+            let targetDec = Decimal(holding) * ratioDec
+            guard !targetDec.isNaN else { return 0 }
+            if Decimal(holding) <= targetDec { return holding }
+            return maxLotsWithinBudget(budget: targetDec, price: Decimal(1), maxLots: maxLots) * shareLotSize
+        case .amount(let amount):
+            guard let amountDec = canonicalDecimal(amount),
+                  let priceDec = canonicalDecimal(price) else {
+                return 0
+            }
+            let fullNotional = Decimal(holding) * priceDec
+            if !fullNotional.isNaN && fullNotional <= amountDec {
+                return holding
+            }
+            return maxLotsWithinBudget(budget: amountDec, price: priceDec, maxLots: maxLots) * shareLotSize
         }
     }
 }

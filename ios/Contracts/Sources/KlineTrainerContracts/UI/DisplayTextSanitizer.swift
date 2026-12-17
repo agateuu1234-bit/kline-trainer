@@ -111,6 +111,65 @@ public struct DisplayTextSanitizer: Equatable, Hashable, Sendable {
         return isBuy ? "全仓" : "清仓"
     }
 
+    public func positionPresetLabel(
+        _ preset: TradePositionPreset,
+        isBuy: Bool,
+        usesDefaultFractionLabels: Bool
+    ) -> String {
+        guard let canonical = preset.normalizedForConfig() else {
+            return "—"
+        }
+        switch canonical {
+        case .ratio:
+            guard let percent = canonical.canonicalRatioPercent else { return "—" }
+            if usesDefaultFractionLabels {
+                switch percent {
+                case 20: return "1/5"
+                case 40: return "2/5"
+                case 60: return "3/5"
+                case 80: return "4/5"
+                case 100: return tier5Label(isBuy: isBuy)
+                default: break
+                }
+            }
+            return percent == 100 ? tier5Label(isBuy: isBuy) : "\(percent)%"
+        case .amount:
+            guard let yuan = canonical.canonicalAmountYuan else { return "—" }
+            let body = Self.formattedAmountBody(yuan: yuan)
+            return usesNeutralTerms ? body : "¥\(body)"
+        case .shares(let value):
+            let unit = usesNeutralTerms ? "份" : "股"
+            return "\(Self.groupedInteger(value))\(unit)"
+        }
+    }
+
+    public func positionPresetZeroFillHint(isBuy: Bool) -> String {
+        if usesNeutralTerms {
+            return isBuy ? "可用不足 100 份" : "可释放不足 100 份"
+        }
+        return isBuy ? "当前不足 1 手（100 股）" : "可卖不足 1 手（100 股）"
+    }
+
+    private static func formattedAmountBody(yuan: Int) -> String {
+        if yuan >= 10_000 && yuan % 10_000 == 0 {
+            return "\(yuan / 10_000)万"
+        }
+        if yuan >= 10_000 && yuan % 1_000 == 0 {
+            let wanTenths = yuan / 1_000
+            return "\(wanTenths / 10).\(wanTenths % 10)万"
+        }
+        return groupedInteger(yuan)
+    }
+
+    private static func groupedInteger(_ value: Int) -> String {
+        let formatter = NumberFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.numberStyle = .decimal
+        formatter.usesGroupingSeparator = true
+        formatter.groupingSeparator = ","
+        return formatter.string(from: NSNumber(value: value)) ?? "\(value)"
+    }
+
     // MARK: - 局内交易提示、周期与画线设置
 
     public func sanitizedTradeToast(for error: AppError) -> String {

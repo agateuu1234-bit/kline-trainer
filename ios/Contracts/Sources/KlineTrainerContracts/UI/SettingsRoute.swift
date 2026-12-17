@@ -12,4 +12,5 @@ public enum SettingsRoute: Hashable, Sendable {
     case chartIndicators
     case chartStyle
     case periodPane
+    case positionPresets
 }
