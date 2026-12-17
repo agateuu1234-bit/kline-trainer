@@ -1,15 +1,17 @@
 # K 线训练器 · Kline Trainer
 
-用于 K 线形态识别训练的应用。当前处于规划阶段，尚无代码。
+全栈量化 K 线训练与复盘应用（`ios/Contracts` + `ios/KlineTrainer` + `backend/`）。当前 `WP-A1..A6` 与 `WP-B1..B5` 已合入 `main`（`CONTRACT_VERSION = "1.24"`），已锁定 **路线 II（完整 `v1.0`：`WP-A7`–`WP-A13`）**。
 
-## 文档
+## 文档与规划入口
 
-- [项目计划](./kline_trainer_plan_v1.5.md)
-- [模块文档](./kline_trainer_modules_v1.2.md)
+- [项目状态与 P2 基线 (`PROJECT_STATUS.md`)](./PROJECT_STATUS.md)
+- [全平台四轨道并行实施总规划 (`parallel-roadmap.md`)](./docs/superpowers/parallel-roadmap.md)
+- [全剩余任务细粒度拆包总计划 (`2026-12-14`)](./docs/superpowers/plans/2026-12-14-master-work-package-execution-plan.md)
+- [历史项目计划](./kline_trainer_plan_v1.5.md) / [历史模块文档](./kline_trainer_modules_v1.4.md)
 
 ## 治理与开发流程
 
-- **唯一默认治理**：遵循全局 `~/.gemini/config/GEMINI.md`、`Workflow Routing V1.0.0`、`Review Routing V1.7.1` 与 `Superpowers`。
+- **唯一默认治理**：遵循全局 `~/.gemini/config/GEMINI.md`、`Workflow Routing`、`Review Routing`、`Resource Routing`、`Engineering Quality` 与 `Superpowers`。
 - **已退役流程（不再作为项目要求）**：固定强制工作流、无条件项目级审查门、三 Hat 签字（`SIGNOFF`）、强制中文非编码者验收清单格式及内存清理确认流程；原 `AGENTS.md`、`CLAUDE.md`、签字与评审模板已移除。
 - **保留边界与历史记录**：`.claude/` 密钥与防重建/防篡改规则、冻结技术契约（`docs/governance/m01-*`、`m04-*`、`m05-*`）及历史文档（`docs/governance/2026-*`、`docs/acceptance/`、`docs/superpowers/`、`kline_trainer_*`）保持不变；冻结契约与历史记录中的旧流程/评审/签字措辞仅作历史保留，已由上述全局治理替代。
 
