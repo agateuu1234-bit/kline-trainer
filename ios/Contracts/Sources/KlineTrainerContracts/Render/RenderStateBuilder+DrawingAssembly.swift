@@ -82,7 +82,8 @@ extension RenderStateBuilder {
             visualCandles: ctx.stage.visualCandles,
             subChartBarStyle: ctx.engine.subChartBarStyle,
             chartSkin: ctx.engine.chartSkin,
-            syncedCrosshair: ctx.crosshairInput.syncedTarget)
+            syncedCrosshair: ctx.crosshairInput.syncedTarget,
+            vpvrState: ctx.stage.vpvrState)
     }
 
     @MainActor

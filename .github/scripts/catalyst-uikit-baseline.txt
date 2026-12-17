@@ -235,6 +235,10 @@ P3 文字工具：三种形式（borderTransparent / borderFilled / plain）真 
 P3 文字工具：活跃 .creating 与 .editing 空草稿预览绘制占位轮廓
 P3 文字工具：ChartContainerView.handleDrawingTap 落 .text 进创建态，再点图区一次定稿不落第二个气泡
 P3 文字 UI：DrawingTextStyleParams、DrawingTextInputBar 与 DrawingStylePanel(toolType: .text) 在 ImageRenderer 下正常渲染
+KLineView renders VPVR pixels when enabled and suppresses them when disabled or in intraday mode
+All 4 skins render VPVR safely with zero red/green pixel leakage on stealth skins
+Degenerate flat-price and compact <60x40 bounds render safely without crash or out-of-bounds pixels
+ChartContainerView.Coordinator RenderInputFingerprint invalidates when toggling or resizing VPVR
 UIKit 19 主图 × 4 皮肤与 7 副图 × 4 皮肤渲染冒烟
 forScheme(.dark) 13 字段桥 = AppPalette.dark
 forScheme(.light) 13 字段桥 = AppPalette.light

@@ -206,4 +206,20 @@ public struct DisplayTextSanitizer: Equatable, Hashable, Sendable {
             ? "日内视图暂不支持标注，请先切换至周期序列"
             : "分时图暂不支持画线，请先切换至K线周期"
     }
+
+    // MARK: - 区间成交量分布（WP-A8 VPVR）
+
+    public var vpvrTitle: String {
+        usesNeutralTerms ? "区间频次分布" : "筹码分布 (VPVR)"
+    }
+
+    public var vpvrSubtitle: String {
+        usesNeutralTerms
+            ? "可见范围右侧价位频次分布与峰值基准"
+            : "可见范围右侧成交量价位分布与 POC / VA70 基准线"
+    }
+
+    public func vpvrBucketLabel(_ count: Int) -> String {
+        "分档数：\(count)"
+    }
 }

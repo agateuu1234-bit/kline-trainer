@@ -3,7 +3,7 @@ import os.log
 
 extension ChartIndicatorConfig: Codable {
     enum CodingKeys: String, CodingKey {
-        case main, subChartSlots, subChart1, subChart2, subChartParams
+        case main, subChartSlots, subChart1, subChart2, subChartParams, vpvr
     }
 
     public init(from decoder: Decoder) throws {
@@ -17,6 +17,7 @@ extension ChartIndicatorConfig: Codable {
             let s2 = (try c.decodeIfPresent(SubChartIndicatorType.self, forKey: .subChart2)) ?? .macd
             self.subChartSlots = Self.legacySubChartSlots(subChart1: s1, subChart2: s2)
         }
+        self.vpvrBox = IndicatorCoWBox((try c.decodeIfPresent(VPVRConfig.self, forKey: .vpvr)) ?? .default)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -26,6 +27,7 @@ extension ChartIndicatorConfig: Codable {
         try c.encode(subChart1, forKey: .subChart1)
         try c.encode(subChart2, forKey: .subChart2)
         try c.encode(subChartParams, forKey: .subChartParams)
+        try c.encode(vpvr, forKey: .vpvr)
     }
 }
 
@@ -53,12 +55,22 @@ public extension ChartIndicatorConfig {
         return ChartIndicatorConfig(
             main: decodeMain(root["main"]),
             subChartSlots: decodeSubChartSlots(from: root),
-            subChartParams: decodeSubParams(root["subChartParams"])
+            subChartParams: decodeSubParams(root["subChartParams"]),
+            vpvr: decodeVPVR(root["vpvr"])
         ).normalized()
     }
 }
 
 private extension ChartIndicatorConfig {
+    static func decodeVPVR(_ raw: Any?) -> VPVRConfig {
+        let def = VPVRConfig.default
+        guard let dict = raw as? [String: Any] else { return def }
+        return VPVRConfig(
+            isEnabled: decodeStrictBool(dict["isEnabled"]) ?? def.isEnabled,
+            bucketCount: decodeStrictInt(dict["bucketCount"]) ?? def.bucketCount
+        )
+    }
+
     static func decodeSubParams(_ raw: Any?) -> SubChartIndicatorParams {
         let def = SubChartIndicatorParams.default
         guard let dict = raw as? [String: Any] else { return def }

@@ -28,6 +28,7 @@ extension RenderStateBuilder {
         let mainOverlay: MainChartOverlayData
         let subCharts: [SubChartRenderData]
         let legend: IndicatorLegendData
+        let vpvrState: VpvrRenderState?
     }
 
     /// 4 步无循环依赖管线（Spec §6.1）：
@@ -129,9 +130,15 @@ extension RenderStateBuilder {
             panelFrames: input.frames, displayScale: 2.0,
             maxVisibleSubCharts: input.maxVisibleSubCharts
         )
+        let vpvrState: VpvrRenderState? = input.config.vpvr.isEnabled
+            ? VpvrCalculator.compute(
+                visibleCandles: plotSlice.slice,
+                bucketCount: input.config.vpvr.bucketCount
+            )
+            : nil
         return IndicatorStageOutput(
             slice: plotSlice.slice, visualCandles: plotSlice.visualCandles, renderViewport: renderViewport,
-            mainOverlay: mainOverlay, subCharts: subCharts, legend: legend
+            mainOverlay: mainOverlay, subCharts: subCharts, legend: legend, vpvrState: vpvrState
         )
     }
 

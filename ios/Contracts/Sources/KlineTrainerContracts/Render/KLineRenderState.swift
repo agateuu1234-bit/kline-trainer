@@ -92,6 +92,8 @@ public struct KLineRenderState: Equatable, Sendable {
     public let syncedCrosshair: SyncedCrosshairTarget?
     /// WP-A7：当日分时 / 五日分时完整渲染态（非分时模式为 `nil`）。
     public let intradayState: IntradayRenderState?
+    /// WP-A8：可见范围成交量分布（VPVR；关闭、无有效量或分时模式下为 `nil`）。
+    public let vpvrState: VpvrRenderState?
 
     public init(panel: PanelViewState,
                 frames: ChartPanelFrames,
@@ -122,7 +124,8 @@ public struct KLineRenderState: Equatable, Sendable {
                 subChartBarStyle: SubChartBarStyle = .default,
                 chartSkin: AppChartSkin = .default,
                 syncedCrosshair: SyncedCrosshairTarget? = nil,
-                intradayState: IntradayRenderState? = nil) {
+                intradayState: IntradayRenderState? = nil,
+                vpvrState: VpvrRenderState? = nil) {
         self.panel = panel
         self.frames = frames
         self.viewport = viewport
@@ -153,6 +156,7 @@ public struct KLineRenderState: Equatable, Sendable {
         self.chartSkin = chartSkin
         self.syncedCrosshair = syncedCrosshair
         self.intradayState = intradayState
+        self.vpvrState = vpvrState
     }
 
     public static let empty: KLineRenderState = .init(
