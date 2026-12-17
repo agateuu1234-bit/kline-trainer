@@ -229,4 +229,72 @@ struct DisplayTextSanitizerTests {
         #expect(trainingView.contains("\"保存进度失败\""))
         #expect(historySheet.contains("本局盈亏"))
     }
+
+    @Test("WP-A9 仓位快捷档标签与零股提示在 4 套皮肤 × 2 档脱敏模式下保持基线与中性词隔离")
+    func positionPresetLabelsAndZeroFillHintAcrossAllSkinsAndModes() {
+        let baseline = DisplayTextSanitizer(skin: .normal, mode: .colorsOnly)
+        let defaultRatios = TradePositionPresetsConfig.default.presets
+        let customSamples: [(TradePositionPreset, String, String)] = [
+            (.ratio(0.25), "25%", "25%"),
+            (.amount(100), "¥100", "100"),
+            (.amount(10_000), "¥1万", "1万"),
+            (.amount(15_000), "¥1.5万", "1.5万"),
+            (.amount(12_345), "¥12,345", "12,345"),
+            (.amount(99_999_999), "¥99,999,999", "99,999,999"),
+            (.shares(500), "500股", "500份"),
+            (.shares(10_000_000), "10,000,000股", "10,000,000份")
+        ]
+        let forbidden = ["摸鱼", "防偷窥", "老板键", "stealth", "Stealth"]
+
+        for skin in AppChartSkin.allCases {
+            for mode in CopySanitizationMode.allCases {
+                let sanitizer = DisplayTextSanitizer(skin: skin, mode: mode)
+                let isNeutral = sanitizer.usesNeutralTerms
+                #expect(isNeutral == (skin != .normal && mode == .neutralTerms))
+
+                for isBuy in [true, false] {
+                    let defaultLabels = defaultRatios.map {
+                        sanitizer.positionPresetLabel($0, isBuy: isBuy, usesDefaultFractionLabels: true)
+                    }
+                    let expectedDefault = isNeutral
+                        ? ["1/5", "2/5", "3/5", "4/5", isBuy ? "满配" : "归零"]
+                        : ["1/5", "2/5", "3/5", "4/5", isBuy ? "全仓" : "清仓"]
+                    #expect(defaultLabels == expectedDefault)
+
+                    let customFullRatio = sanitizer.positionPresetLabel(
+                        .ratio(1.0), isBuy: isBuy, usesDefaultFractionLabels: false
+                    )
+                    let expectedFull = isNeutral ? (isBuy ? "满配" : "归零") : (isBuy ? "全仓" : "清仓")
+                    #expect(customFullRatio == expectedFull)
+
+                    let hint = sanitizer.positionPresetZeroFillHint(isBuy: isBuy)
+                    #expect(!hint.isEmpty)
+                    #expect(hint.contains("100"))
+                    if !isNeutral {
+                        #expect(hint == baseline.positionPresetZeroFillHint(isBuy: isBuy))
+                    }
+
+                    var generated = defaultLabels + [customFullRatio, hint]
+                    for (preset, rawExpected, neutralExpected) in customSamples {
+                        let actual = sanitizer.positionPresetLabel(
+                            preset, isBuy: isBuy, usesDefaultFractionLabels: false
+                        )
+                        #expect(actual == (isNeutral ? neutralExpected : rawExpected))
+                        generated.append(actual)
+                    }
+
+                    if isNeutral {
+                        for text in generated {
+                            for leaked in Self.leakedTradingTerms {
+                                #expect(!text.contains(leaked), "skin=\(skin.rawValue) 文案「\(text)」泄露金融词「\(leaked)」")
+                            }
+                            for word in forbidden {
+                                #expect(!text.contains(word), "文案「\(text)」包含禁用词「\(word)」")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

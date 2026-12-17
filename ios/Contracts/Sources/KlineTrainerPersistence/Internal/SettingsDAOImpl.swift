@@ -21,6 +21,7 @@ enum SettingsDAOImpl {
     private static let keyCopySanitizationMode = "copy_sanitization_mode"
     private static let keyMultiGridLayoutConfig = "multi_grid_layout_config"
     private static let keyPadSubChartCapacityConfig = "pad_sub_chart_capacity_config"
+    private static let keyPositionPresetsConfig = "position_presets_config"
 
     static func loadSettings(_ db: Database) throws -> AppSettings {
         // R1 修订（codex high-2）：分 missing vs malformed 两路。
@@ -48,6 +49,7 @@ enum SettingsDAOImpl {
         let copySanitizationMode = CopySanitizationMode.decodeTolerant(from: dict[keyCopySanitizationMode])
         let multiGridLayoutConfig = MultiGridLayoutConfig.decodeTolerant(from: dict[keyMultiGridLayoutConfig])
         let padSubChartCapacityConfig = PadSubChartCapacityConfig.decodeTolerant(from: dict[keyPadSubChartCapacityConfig])
+        let positionPresetsConfig = TradePositionPresetsConfig.decodeTolerant(from: dict[keyPositionPresetsConfig])
 
         return AppSettings(commissionRate: commissionRate,
                            minCommissionEnabled: minCommissionEnabled,
@@ -63,7 +65,8 @@ enum SettingsDAOImpl {
                            chartSkin: chartSkin,
                            copySanitizationMode: copySanitizationMode,
                            multiGridLayoutConfig: multiGridLayoutConfig,
-                           padSubChartCapacityConfig: padSubChartCapacityConfig)
+                           padSubChartCapacityConfig: padSubChartCapacityConfig,
+                           positionPresetsConfig: positionPresetsConfig)
     }
 
     private static func parseDouble(_ raw: String?, default def: Double) throws -> Double {
@@ -194,6 +197,10 @@ enum SettingsDAOImpl {
             db, key: keyPadSubChartCapacityConfig, value: s.padSubChartCapacityConfig,
             defaultValue: .default, encode: { $0.encodeJSONString() }
         )
+        try saveDefaultableJSONSetting(
+            db, key: keyPositionPresetsConfig, value: s.positionPresetsConfig.normalized(),
+            defaultValue: .default, encode: { $0.encodeJSONString() }
+        )
         try saveDefaultableStyleSettings(db, settings: s)
     }
 
@@ -314,7 +321,8 @@ enum SettingsDAOImpl {
             keyChartSkin,
             keyCopySanitizationMode,
             keyMultiGridLayoutConfig,
-            keyPadSubChartCapacityConfig
+            keyPadSubChartCapacityConfig,
+            keyPositionPresetsConfig
         ])
     }
 

@@ -521,6 +521,7 @@ public final class InMemorySettingsDAO: SettingsDAO, @unchecked Sendable {
         var normalized = s
         normalized.drawingGlobalDefaults = s.drawingGlobalDefaults.normalized()
         normalized.chartIndicatorConfig = s.chartIndicatorConfig.normalized()
+        normalized.positionPresetsConfig = s.positionPresetsConfig.normalized()
         if let rawBackendBaseURL = s.backendBaseURL {
             guard case .valid(let url, _) = BackendURLConfig.validate(rawBackendBaseURL) else {
                 throw AppError.internalError(
@@ -549,7 +550,8 @@ public final class InMemorySettingsDAO: SettingsDAO, @unchecked Sendable {
                                candleGlyphStyle: settings.candleGlyphStyle,
                                subChartBarStyle: settings.subChartBarStyle,
                                chartSkin: settings.chartSkin,
-                               copySanitizationMode: settings.copySanitizationMode)
+                               copySanitizationMode: settings.copySanitizationMode,
+                               positionPresetsConfig: settings.positionPresetsConfig)
     }
 
     /// R-plan-24-1：腐坏恢复——写全部键为默认（含 total_capital=默认 10 万）。
