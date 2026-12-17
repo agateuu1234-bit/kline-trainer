@@ -101,35 +101,29 @@ private extension SettingsPositionPresetsView {
         )
     }
 
-    var effectiveScheme: AppColorScheme {
-        let base = resolveColorScheme(
-            displayMode: settings.settings.displayMode,
-            traitIsDark: colorScheme == .dark
-        )
-        return activeChartSkin.effectiveColorScheme(for: base)
-    }
-
     var alertTintColor: Color {
         if activeChartSkin == .normal {
             return HomeSurfaceTheme.profitColor(for: colorScheme)
         }
-        return AppPalette.palette(for: effectiveScheme, skin: activeChartSkin)
-            .skinTokens.chrome.destructiveActionTint.swiftUIColor
+        let base = resolveColorScheme(displayMode: settings.settings.displayMode, traitIsDark: colorScheme == .dark)
+        let scheme = activeChartSkin.effectiveColorScheme(for: base)
+        return AppPalette.palette(for: scheme, skin: activeChartSkin).skinTokens.chrome.destructiveActionTint.swiftUIColor
+    }
+
+    var unsavedTintColor: Color {
+        activeChartSkin == .normal
+            ? HomeSurfaceTheme.warningColor(for: colorScheme)
+            : HomeSurfaceTheme.accentColor(for: colorScheme)
     }
 
     var parsedValidPresets: [TradePositionPreset]? {
-        var result: [TradePositionPreset] = []
-        result.reserveCapacity(rows.count)
-        for row in rows {
-            guard case .valid(let preset) = SettingsPanelContent.validatePositionPresetInput(
-                row.inputText,
-                kind: row.kind
-            ) else {
-                return nil
-            }
-            result.append(preset)
+        let parsed = rows.compactMap { row -> TradePositionPreset? in
+            if case .valid(let preset) = SettingsPanelContent.validatePositionPresetInput(
+                row.inputText, kind: row.kind
+            ) { return preset }
+            return nil
         }
-        return result
+        return parsed.count == rows.count ? parsed : nil
     }
 
     var duplicateOrListValidationError: String? {
@@ -139,6 +133,13 @@ private extension SettingsPositionPresetsView {
 
     var canSave: Bool {
         !controller.isInteractionDisabled && validPreviewConfig != nil
+    }
+
+    var hasUnsavedValidChanges: Bool {
+        guard settings.loadError == nil, !controller.isSubmitting, let validConfig = validPreviewConfig else {
+            return false
+        }
+        return validConfig != settings.settings.positionPresetsConfig
     }
 
     var validPreviewConfig: TradePositionPresetsConfig? {
@@ -279,7 +280,10 @@ private extension SettingsPositionPresetsView {
 
                 Spacer(minLength: 8)
 
-                Picker("第 \(index + 1) 档类型", selection: kindBinding(for: row.id)) {
+                let kindSelection = rowBinding(for: row.id, \.kind, default: .ratio) { item in
+                    item.inputText = Self.defaultInputText(for: item.kind)
+                }
+                Picker("第 \(index + 1) 档类型", selection: kindSelection) {
                     Text(kindTitle(.ratio)).lineLimit(1).tag(TradePositionPresetKind.ratio)
                     Text(kindTitle(.amount)).lineLimit(1).tag(TradePositionPresetKind.amount)
                     Text(kindTitle(.shares)).lineLimit(1).tag(TradePositionPresetKind.shares)
@@ -305,7 +309,7 @@ private extension SettingsPositionPresetsView {
             }
 
             HStack(spacing: 8) {
-                TextField(placeholder(for: row.kind), text: textBinding(for: row.id))
+                TextField(placeholder(for: row.kind), text: rowBinding(for: row.id, \.inputText, default: ""))
                     .textFieldStyle(.roundedBorder)
                     .monospacedDigit()
                     .accessibilityLabel("第 \(index + 1) 档数值")
@@ -334,6 +338,19 @@ private extension SettingsPositionPresetsView {
 
     var actionButtons: some View {
         VStack(spacing: 10) {
+            if hasUnsavedValidChanges {
+                Text("尚未保存：当前修改未生效，可先收起键盘再点保存")
+                    .font(.system(size: 12, weight: .semibold))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .foregroundStyle(unsavedTintColor)
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(
+                        HomeSurfaceTheme.accentSoftBackground(for: colorScheme),
+                        in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    )
+            }
+
             Button { _ = controller.submit() } label: {
                 Text(controller.isSubmitting ? "正在保存…" : "保存快捷档")
                     .font(.system(size: 14, weight: .bold))
@@ -394,32 +411,17 @@ private extension SettingsPositionPresetsView {
         )
     }
 
-    func kindBinding(for rowID: UUID) -> Binding<TradePositionPresetKind> {
-        rowBinding(for: rowID, \.kind, default: .ratio) { row in
-            row.inputText = Self.defaultInputText(for: row.kind)
-        }
-    }
-
-    func textBinding(for rowID: UUID) -> Binding<String> {
-        rowBinding(for: rowID, \.inputText, default: "")
-    }
-
     func addRow() {
-        guard !controller.isInteractionDisabled,
-              rows.count < TradePositionPresetsConfig.maxCount else { return }
+        guard !controller.isInteractionDisabled, rows.count < TradePositionPresetsConfig.maxCount else { return }
         controller.clearError()
         let existing = Set(parsedValidPresets ?? [])
-        let candidates: [TradePositionPreset] = [
-            .ratio(0.25), .ratio(0.5), .amount(50_000), .shares(500), .ratio(0.1), .ratio(0.75)
-        ]
-        let nextPreset = candidates.first(where: { !existing.contains($0) }) ?? .ratio(0.15)
-        rows.append(Self.makeRow(from: nextPreset))
+        let candidates: [TradePositionPreset] = [.ratio(0.25), .ratio(0.5), .amount(50_000), .shares(500), .ratio(0.1), .ratio(0.75)]
+        rows.append(Self.makeRow(from: candidates.first { !existing.contains($0) } ?? .ratio(0.15)))
         pushValidRowsToController()
     }
 
     func removeRow(id: UUID) {
-        guard !controller.isInteractionDisabled,
-              rows.count > TradePositionPresetsConfig.minCount else { return }
+        guard !controller.isInteractionDisabled, rows.count > TradePositionPresetsConfig.minCount else { return }
         controller.clearError()
         rows.removeAll { $0.id == id }
         pushValidRowsToController()
@@ -436,25 +438,25 @@ private extension SettingsPositionPresetsView {
 
     func kindTitle(_ kind: TradePositionPresetKind) -> String {
         switch kind {
-        case .ratio: return "比例"
-        case .amount: return sanitizer.usesNeutralTerms ? "定额" : "金额"
-        case .shares: return sanitizer.usesNeutralTerms ? "份数" : "股数"
+        case .ratio: "比例"
+        case .amount: sanitizer.usesNeutralTerms ? "定额" : "金额"
+        case .shares: sanitizer.usesNeutralTerms ? "份数" : "股数"
         }
     }
 
     func unitSuffix(for kind: TradePositionPresetKind) -> String? {
         switch kind {
-        case .ratio: return "%"
-        case .amount: return sanitizer.usesNeutralTerms ? nil : "元"
-        case .shares: return sanitizer.usesNeutralTerms ? "份" : "股"
+        case .ratio: "%"
+        case .amount: sanitizer.usesNeutralTerms ? nil : "元"
+        case .shares: sanitizer.usesNeutralTerms ? "份" : "股"
         }
     }
 
     func placeholder(for kind: TradePositionPresetKind) -> String {
         switch kind {
-        case .ratio: return "1~100"
-        case .amount: return "100~100000000"
-        case .shares: return "100 整手"
+        case .ratio: "1~100"
+        case .amount: "100~100000000"
+        case .shares: "100 整手"
         }
     }
 
@@ -482,18 +484,14 @@ private extension SettingsPositionPresetsView {
         case .amount: .amount
         case .shares: .shares
         }
-        return EditablePresetRow(
-            id: UUID(),
-            kind: kind,
-            inputText: SettingsPanelContent.formatPositionPresetInput(preset)
-        )
+        return EditablePresetRow(id: UUID(), kind: kind, inputText: SettingsPanelContent.formatPositionPresetInput(preset))
     }
 
     static func defaultInputText(for kind: TradePositionPresetKind) -> String {
         switch kind {
-        case .ratio: return "20"
-        case .amount: return "10000"
-        case .shares: return "100"
+        case .ratio: "20"
+        case .amount: "10000"
+        case .shares: "100"
         }
     }
 }
