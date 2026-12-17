@@ -152,7 +152,9 @@ private extension SettingsPositionPresetsView {
     var previewCard: some View {
         let validConfig = validPreviewConfig
         let summaryText = validConfig.map(SettingsPanelContent.positionPresetsSummary(for:)) ?? "待修正"
-        let feedbackText = duplicateOrListValidationError ?? "存在未完成或无效档位，请修正下方提示项"
+        let feedbackText = duplicateOrListValidationError != nil
+            ? "存在重复快捷档，请调整为不同档位"
+            : "存在未完成或无效档位，请修正下方提示项"
         return cardContainer {
             HStack {
                 Text(sanitizer.usesNeutralTerms ? "快捷档预览" : "买卖框快捷档预览")
@@ -179,7 +181,10 @@ private extension SettingsPositionPresetsView {
                             .font(.system(size: 12, weight: .semibold)).monospacedDigit()
                             .padding(.horizontal, 10).padding(.vertical, 6)
                             .foregroundStyle(HomeSurfaceTheme.primaryText(for: colorScheme))
-                            .background(HomeSurfaceTheme.mutedBackground(for: colorScheme), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .background(
+                                HomeSurfaceTheme.mutedBackground(for: colorScheme),
+                                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            )
                         }
                     }
                 }
@@ -231,8 +236,8 @@ private extension SettingsPositionPresetsView {
                 .disabled(controller.isInteractionDisabled)
             }
 
-            if duplicateOrListValidationError == nil, let controllerError = controller.errorMessage {
-                Text(controllerError)
+            if let listError = duplicateOrListValidationError ?? controller.errorMessage {
+                Text(listError)
                     .font(.system(size: 12, weight: .semibold))
                     .fixedSize(horizontal: false, vertical: true)
                     .foregroundStyle(alertTintColor)
@@ -334,7 +339,10 @@ private extension SettingsPositionPresetsView {
                     .font(.system(size: 14, weight: .bold))
                     .foregroundStyle(.white)
                     .frame(maxWidth: .infinity).padding(.vertical, 12)
-                    .background(HomeSurfaceTheme.accentGradient(for: colorScheme), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .background(
+                        HomeSurfaceTheme.accentGradient(for: colorScheme),
+                        in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    )
             }
             .buttonStyle(.plain)
             .disabled(!canSave)
@@ -344,7 +352,10 @@ private extension SettingsPositionPresetsView {
                     .font(.system(size: 13.5, weight: .semibold))
                     .foregroundStyle(HomeSurfaceTheme.primaryText(for: colorScheme))
                     .frame(maxWidth: .infinity).padding(.vertical, 11)
-                    .background(HomeSurfaceTheme.mutedBackground(for: colorScheme), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                    .background(
+                        HomeSurfaceTheme.mutedBackground(for: colorScheme),
+                        in: RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    )
             }
             .buttonStyle(.plain)
             .disabled(controller.isInteractionDisabled)
