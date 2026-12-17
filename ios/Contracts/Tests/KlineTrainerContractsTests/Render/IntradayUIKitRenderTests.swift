@@ -142,9 +142,33 @@ struct IntradayUIKitRenderTests {
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
         let renderer = UIGraphicsImageRenderer(size: bounds.size, format: format)
-        return renderer.image { ctx in
-            view.layer.render(in: ctx.cgContext)
+        return renderer.image { _ in
+            view.draw(bounds)
         }
+    }
+
+    private func hasNonUniformPixels(in image: UIImage, rect: CGRect) throws -> Bool {
+        let cg = try #require(image.cgImage)
+        let data = try #require(cg.dataProvider?.data)
+        let ptr = try #require(CFDataGetBytePtr(data))
+        let bpr = cg.bytesPerRow
+        let bytesPerPixel = max(4, cg.bitsPerPixel / 8)
+        let minX = max(0, Int(floor(rect.minX)))
+        let maxX = min(cg.width - 1, Int(ceil(rect.maxX)))
+        let minY = max(0, Int(floor(rect.minY)))
+        let maxY = min(cg.height - 1, Int(ceil(rect.maxY)))
+        guard minX <= maxX, minY <= maxY else { return false }
+        let baseOffset = minY * bpr + minX * bytesPerPixel
+        let r0 = ptr[baseOffset], g0 = ptr[baseOffset + 1], b0 = ptr[baseOffset + 2]
+        for y in minY...maxY {
+            for x in minX...maxX {
+                let off = y * bpr + x * bytesPerPixel
+                if ptr[off] != r0 || ptr[off + 1] != g0 || ptr[off + 2] != b0 {
+                    return true
+                }
+            }
+        }
+        return false
     }
 
     @Test("KLineView rasterizes 1-day and 5-day intraday charts across all skins, compact bounds, and copy sanitization")
@@ -174,15 +198,24 @@ struct IntradayUIKitRenderTests {
                 view.renderState = state
                 let img = rasterize(view, bounds: Self.defaultBounds)
                 #expect(img.size == Self.defaultBounds.size)
-                #expect(view.renderState.intradayState != nil)
+                let intraday = try #require(view.renderState.intradayState)
+                #expect(try hasNonUniformPixels(in: img, rect: intraday.mainPlotFrame))
+                if mode == .oneDay && intraday.points.count == 1 {
+                    let pt = intraday.points[0]
+                    #expect(try hasNonUniformPixels(
+                        in: img,
+                        rect: CGRect(x: pt.x - 4, y: pt.priceY - 4, width: 8, height: 8)
+                    ))
+                }
             }
         }
 
-        // Compact multi-grid bounds + toggling copySanitizationMode with no active crosshair must mark display dirty
+        // Compact multi-grid bounds + toggling KLineView.copySanitizationMode directly marks display dirty
         let compactBounds = CGRect(x: 0, y: 0, width: 170, height: 120)
         engine.chartSkin = .inkPaper
         engine.copySanitizationMode = .colorsOnly
         let compactView = KLineView(frame: compactBounds)
+        compactView.copySanitizationMode = .colorsOnly
         compactView.renderState = RenderStateBuilder.make(
             engine: engine,
             panel: .upper,
@@ -193,15 +226,15 @@ struct IntradayUIKitRenderTests {
         let compactImg = rasterize(compactView, bounds: compactBounds)
         #expect(compactImg.size == compactBounds.size)
         #expect(compactView.renderState.intradayState?.priceAxisTicks.count == 3)
-        engine.copySanitizationMode = .neutralTerms
-        compactView.renderState = RenderStateBuilder.make(
-            engine: engine,
-            panel: .upper,
-            bounds: compactBounds,
-            crosshairInput: CrosshairRenderInput(),
-            options: RenderBuildOptions(topBarStyle: .fusedLeadingPeriodTrailingToggle, maxVisibleSubCharts: 0, compactMainLegend: true)
-        )
-        #expect(compactView.renderState.intradayState != nil)
+        // Clear pending display via layer.displayIfNeeded, then verify property mutation triggers setNeedsDisplay()
+        _ = rasterize(compactView, bounds: compactBounds)
+        compactView.layer.setNeedsDisplay()
+        compactView.layer.displayIfNeeded()
+        #expect(compactView.layer.needsDisplay() == false)
+        compactView.copySanitizationMode = .neutralTerms
+        #expect(compactView.layer.needsDisplay() == true)
+        let neutralImg = rasterize(compactView, bounds: compactBounds)
+        #expect(try hasNonUniformPixels(in: neutralImg, rect: compactBounds))
     }
 
     @Test("ChartContainerView coordinator keeps pan/pinch no-op, blocks drawings, invalidates on mode switch, and toggles fused top bar")

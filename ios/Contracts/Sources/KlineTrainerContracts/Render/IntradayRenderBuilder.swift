@@ -70,18 +70,20 @@ public enum IntradayRenderBuilder {
             return nil
         }
 
-        let clampedTick = min(tick, atomicCandles.count - 1)
-        let revealedCount = clampedTick + 1
+        let revealedEndIndex = revealedPrefixEndIndex(in: atomicCandles, upToTick: tick)
+        guard let upToIndex = revealedEndIndex else { return nil }
+        let revealedCount = upToIndex + 1
         let dayGroups = collectDayGroups(
             atomicCandles: atomicCandles,
-            upToIndex: clampedTick,
+            upToIndex: upToIndex,
             maxDays: mode.dayCount
         )
         guard !dayGroups.isEmpty,
               let previousClose = resolvePreviousClose(
                   firstGroup: dayGroups[0],
                   atomicCandles: atomicCandles,
-                  dailyCandles: allCandles[.daily] ?? []
+                  dailyCandles: allCandles[.daily] ?? [],
+                  tick: tick
               ) else {
             return nil
         }
@@ -130,9 +132,10 @@ public enum IntradayRenderBuilder {
         )
         let mappedMarkers = projectMarkers(
             markers: markers,
-            tick: clampedTick,
+            tick: tick,
             points: points,
             dayGroups: dayGroups,
+            atomicCandles: atomicCandles,
             priceRange: priceRange,
             mainPlotFrame: layout.mainPlotFrame
         )
@@ -231,6 +234,21 @@ public enum IntradayRenderBuilder {
 
     // MARK: - Day Grouping & Previous Close
 
+    private static func revealedPrefixEndIndex(
+        in atomicCandles: [KLineCandle],
+        upToTick tick: Int
+    ) -> Int? {
+        var lastAllowed: Int?
+        for (idx, candle) in atomicCandles.enumerated() {
+            if candle.endGlobalIndex <= tick {
+                lastAllowed = idx
+            } else {
+                break
+            }
+        }
+        return lastAllowed
+    }
+
     private static func shanghaiDayKey(for datetime: Int64) -> DayKey {
         let comps = TrainingSetPeriodSemantics.shanghaiCalendar.dateComponents(
             [.year, .month, .day],
@@ -264,16 +282,19 @@ public enum IntradayRenderBuilder {
     private static func resolvePreviousClose(
         firstGroup: DayGroup,
         atomicCandles: [KLineCandle],
-        dailyCandles: [KLineCandle]
+        dailyCandles: [KLineCandle],
+        tick: Int
     ) -> Double? {
         let firstIdx = firstGroup.startIndex
         if firstIdx > 0 {
             let prev = atomicCandles[firstIdx - 1].close
             if prev.isFinite && prev > 0 { return prev }
         }
+        let firstTickBoundary = atomicCandles[firstIdx].globalIndex ?? firstIdx
         var priorDailyClose: Double?
         for daily in dailyCandles {
-            guard daily.endGlobalIndex < firstIdx else { break }
+            guard daily.endGlobalIndex < firstTickBoundary,
+                  daily.endGlobalIndex <= tick else { break }
             if shanghaiDayKey(for: daily.datetime) < firstGroup.dayKey,
                daily.close.isFinite, daily.close > 0 {
                 priorDailyClose = daily.close
@@ -355,7 +376,7 @@ public enum IntradayRenderBuilder {
                     volume: vol,
                     amount: c.amount,
                     datetime: c.datetime,
-                    globalTick: atomicIdx
+                    globalTick: c.endGlobalIndex
                 )
                 if let last = result.last, last.globalSlot == slot {
                     result[result.count - 1] = point
@@ -569,12 +590,14 @@ public enum IntradayRenderBuilder {
         tick: Int,
         points: [IntradayPoint],
         dayGroups: [DayGroup],
+        atomicCandles: [KLineCandle],
         priceRange: PriceRange,
         mainPlotFrame: CGRect
     ) -> [IntradayMarkerPoint] {
-        guard !markers.isEmpty, !points.isEmpty, let firstTick = dayGroups.first?.startIndex else {
+        guard !markers.isEmpty, !points.isEmpty, let firstGroup = dayGroups.first else {
             return []
         }
+        let firstTick = atomicCandles[firstGroup.startIndex].globalIndex ?? firstGroup.startIndex
         var pointByTick: [Int: IntradayPoint] = [:]
         pointByTick.reserveCapacity(points.count)
         for p in points {
@@ -595,10 +618,11 @@ public enum IntradayRenderBuilder {
                 }
                 matchedPoint = fallbackIdx.flatMap { idx in
                     let candidate = points[idx]
-                    return dayGroups.indices.contains(candidate.dayIndex)
-                        && markerDay >= dayGroups[candidate.dayIndex].startIndex
-                        && markerDay <= dayGroups[candidate.dayIndex].endIndex
-                        ? candidate : nil
+                    guard dayGroups.indices.contains(candidate.dayIndex) else { return nil }
+                    let group = dayGroups[candidate.dayIndex]
+                    let groupStartTick = atomicCandles[group.startIndex].globalIndex ?? group.startIndex
+                    let groupEndTick = atomicCandles[group.endIndex].endGlobalIndex
+                    return (markerDay >= groupStartTick && markerDay <= groupEndTick) ? candidate : nil
                 }
             }
             guard let pt = matchedPoint, marker.price.isFinite, marker.price > 0 else { continue }
@@ -672,18 +696,29 @@ public enum IntradayRenderBuilder {
               ) else {
             return (nil, nil, nil, nil)
         }
+        guard revealedAtomicCandles.indices.contains(aligned.snappedIndex) else {
+            return (nil, nil, nil, nil)
+        }
+        let alignedTick = revealedAtomicCandles[aligned.snappedIndex].endGlobalIndex
         guard let firstTick = points.first?.globalTick,
               let lastTick = points.last?.globalTick,
-              aligned.snappedIndex >= firstTick,
-              aligned.snappedIndex <= lastTick,
-              let ptIdx = points.firstIndex(where: { $0.globalTick == aligned.snappedIndex })
-                ?? points.lastIndex(where: { $0.globalTick <= aligned.snappedIndex }) else {
+              alignedTick >= firstTick,
+              alignedTick <= lastTick,
+              let ptIdx = points.firstIndex(where: { $0.globalTick == alignedTick })
+                ?? points.lastIndex(where: { $0.globalTick <= alignedTick }) else {
             return (nil, nil, nil, nil)
         }
         let pt = points[ptIdx]
         var bandRect: CGRect?
         if let range = aligned.highlightIndexRange {
-            let matching = points.filter { range.contains($0.globalTick) }
+            let loTick = revealedAtomicCandles.indices.contains(range.lowerBound)
+                ? (revealedAtomicCandles[range.lowerBound].globalIndex ?? revealedAtomicCandles[range.lowerBound].endGlobalIndex)
+                : range.lowerBound
+            let hiTick = revealedAtomicCandles.indices.contains(range.upperBound)
+                ? revealedAtomicCandles[range.upperBound].endGlobalIndex
+                : range.upperBound
+            let tickRange = min(loTick, hiTick)...max(loTick, hiTick)
+            let matching = points.filter { tickRange.contains($0.globalTick) }
             if let first = matching.first, let last = matching.last, last.slotIndex > first.slotIndex {
                 let halfSlot = (layout.mainPlotFrame.width / CGFloat(max(1, totalSlots))) * 0.5
                 let minX = max(layout.mainPlotFrame.minX, first.x - halfSlot)

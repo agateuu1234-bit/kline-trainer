@@ -143,6 +143,7 @@ extension KLineView {
         ctx.setLineCap(.round)
         if state.points.count == 1 {
             let p = state.points[0]
+            palette.intradayPriceLine.setFill()
             ctx.fillEllipse(in: CGRect(x: p.x - 1.5, y: p.priceY - 1.5, width: 3, height: 3))
         } else {
             ctx.move(to: CGPoint(x: state.points[0].x, y: state.points[0].priceY))

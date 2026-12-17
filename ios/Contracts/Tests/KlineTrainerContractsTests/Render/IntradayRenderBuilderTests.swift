@@ -169,6 +169,52 @@ struct IntradayRenderBuilderTests {
         #expect(cleanState.points.count == 15)
         #expect(cleanState.points.allSatisfy { $0.globalTick <= partialTick })
         #expect(cleanState.points.last?.globalTick == partialTick)
+
+        // Regression: an in-range array subscript whose endGlobalIndex > tick must also be excluded from both plot and sync.
+        let m1FutureEnd = [
+            Self.makeCandle(
+                period: .m1,
+                datetime: Self.shanghaiTimestamp(2025, 3, 3, 9, 31),
+                open: 100.0, high: 101.0, low: 99.0, close: 100.5,
+                volume: 500, globalIndex: 0, endGlobalIndex: 0
+            ),
+            Self.makeCandle(
+                period: .m1,
+                datetime: Self.shanghaiTimestamp(2025, 3, 3, 9, 32),
+                open: 100.5, high: 102.0, low: 100.0, close: 101.8,
+                volume: 800, globalIndex: 1, endGlobalIndex: 10
+            )
+        ]
+        let syncFromFuture = CrosshairSyncState(
+            sourcePanel: .lower,
+            sourcePeriod: .m1,
+            sourceCandle: m1FutureEnd[1],
+            sourceIndex: 1
+        )
+        let prefixGuarded = try #require(
+            IntradayRenderBuilder.build(
+                mode: .oneDay,
+                allCandles: [.m1: m1FutureEnd],
+                tick: 5,
+                bounds: Self.defaultBounds,
+                crosshairInput: CrosshairRenderInput(primaryPoint: nil, syncedTarget: nil, syncedState: syncFromFuture)
+            )
+        )
+        #expect(prefixGuarded.points.count == 1)
+        #expect(prefixGuarded.points[0].globalTick == 0)
+        #expect(prefixGuarded.syncedPointIndex == nil)
+
+        let firstFutureOnly = [
+            Self.makeCandle(
+                period: .m1,
+                datetime: Self.shanghaiTimestamp(2025, 3, 3, 9, 31),
+                open: 100.0, high: 101.0, low: 99.0, close: 100.5,
+                volume: 500, globalIndex: 0, endGlobalIndex: 10
+            )
+        ]
+        #expect(
+            IntradayRenderBuilder.build(mode: .oneDay, allCandles: [.m1: firstFutureOnly], tick: 0, bounds: Self.defaultBounds) == nil
+        )
     }
 
     @Test("Empty base period early intraday still renders valid intraday state")
