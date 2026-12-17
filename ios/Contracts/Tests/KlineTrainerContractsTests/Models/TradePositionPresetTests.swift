@@ -139,4 +139,41 @@ struct TradePositionPresetTests {
         """
         #expect(TradePositionPresetsConfig.decodeTolerant(from: onlyBadJSON) == .default)
     }
+
+    @Test("ratio midpoint normalization uses decimal half-up and respects shortest-decimal nextDown")
+    func ratioDecimalMidpointAndNextDown() {
+        let midpointJSON = """
+        [
+          {"kind":"ratio","value":0.145},
+          {"kind":"ratio","value":0.285},
+          {"kind":"ratio","value":0.565},
+          {"kind":"ratio","value":0.575}
+        ]
+        """
+        #expect(TradePositionPresetsConfig.decodeTolerant(from: midpointJSON).presets == [
+            .ratio(0.15), .ratio(0.29), .ratio(0.57), .ratio(0.58)
+        ])
+
+        let belowMidpoints = TradePositionPresetsConfig(presets: [
+            .ratio(0.145.nextDown),
+            .ratio(0.285.nextDown),
+            .ratio(0.565.nextDown),
+            .ratio(0.575.nextDown)
+        ]).normalized()
+        #expect(belowMidpoints.presets == [
+            .ratio(0.14), .ratio(0.28), .ratio(0.56), .ratio(0.57)
+        ])
+    }
+
+    @Test("all 1...100 integer percent ratios normalize and JSON round-trip cleanly")
+    func allIntegerPercentRatiosRoundTrip() {
+        for pct in 1...100 {
+            let ratio = Double(pct) / 100.0
+            let config = TradePositionPresetsConfig(presets: [.ratio(ratio)])
+            #expect(config.normalized() == config)
+            let json = config.encodeJSONString()
+            #expect(json != nil)
+            #expect(TradePositionPresetsConfig.decodeTolerant(from: json) == config)
+        }
+    }
 }

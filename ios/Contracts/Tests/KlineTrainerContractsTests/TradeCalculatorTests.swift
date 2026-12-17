@@ -299,9 +299,11 @@ struct TradeCalculatorBuyPresetTests {
 
         for preset in [TradePositionPreset.ratio(0.5), .amount(1_000), .shares(100)] {
             #expect(TradeCalculator.sharesForBuyPreset(cash: .greatestFiniteMagnitude, price: 10, preset: preset, fees: noMin) == 0)
+            #expect(TradeCalculator.sharesForBuyPreset(cash: .greatestFiniteMagnitude, price: .greatestFiniteMagnitude / 1_000, preset: preset, fees: noMin) == 0)
             #expect(TradeCalculator.sharesForBuyPreset(cash: 100_000, price: .greatestFiniteMagnitude, preset: preset, fees: noMin) == 0)
             #expect(TradeCalculator.sharesForBuyPreset(cash: 100_000, price: .leastNonzeroMagnitude, preset: preset, fees: noMin) == 0)
             #expect(TradeCalculator.sharesForBuyPreset(cash: 1e300, price: 1e-300, preset: preset, fees: noMin) == 0)
+            #expect(TradeCalculator.sharesForBuyPreset(cash: 1e-70, price: 1e-73, preset: preset, fees: noMin) == 0)
         }
     }
 }
@@ -365,6 +367,13 @@ struct TradeCalculatorSellPresetTests {
         for preset in [TradePositionPreset.ratio(1.0), .amount(1_000), .shares(200)] {
             let s = TradeCalculator.sharesForSellPreset(holding: 150, price: .leastNonzeroMagnitude, preset: preset)
             #expect(s == 0 || s == 150)
+        }
+
+        // 超安全域极端价（含 .ratio / .shares / .amount）统一提前返回 0
+        for extremePrice in [Double.greatestFiniteMagnitude, .leastNonzeroMagnitude, 1e70, 1e-70] {
+            for preset in [TradePositionPreset.ratio(0.5), .shares(100), .amount(1_000)] {
+                #expect(TradeCalculator.sharesForSellPreset(holding: 350, price: extremePrice, preset: preset) == 0)
+            }
         }
     }
 

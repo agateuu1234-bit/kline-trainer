@@ -71,25 +71,37 @@ public enum TradePositionPreset: Equatable, Hashable, Sendable, Codable {
         }
     }
 
-    /// 规范化单个快捷档：比例取整到 1%...100%，金额取整到整数元，股数校验 100 整手；越界或非有限返回 nil。
+    private static func decimalHalfUpInt(_ value: Double, scaleBy factor: Decimal = 1) -> Int? {
+        guard value.isFinite,
+              let decimal = Decimal(string: String(value)),
+              !decimal.isNaN else {
+            return nil
+        }
+        var scaled = decimal * factor
+        guard !scaled.isNaN else { return nil }
+        var rounded = Decimal()
+        NSDecimalRound(&rounded, &scaled, 0, .plain)
+        guard !rounded.isNaN else { return nil }
+        return Int(rounded.description)
+    }
+
+    /// 规范化单个快捷档：比例按十进制半入取整到 1%...100%，金额取整到整数元，股数校验 100 整手；越界或非有限返回 nil。
     fileprivate func normalizedForConfig() -> TradePositionPreset? {
         switch self {
         case .ratio(let value):
-            guard value.isFinite, value >= Self.minRatio, value <= Self.maxRatio else {
+            guard value.isFinite, value >= Self.minRatio, value <= Self.maxRatio,
+                  let percent = Self.decimalHalfUpInt(value, scaleBy: 100),
+                  (1...100).contains(percent) else {
                 return nil
             }
-            let percent = Int((value * 100).rounded(.toNearestOrAwayFromZero))
-            guard (1...100).contains(percent) else { return nil }
             return .ratio(Double(percent) / 100.0)
         case .amount(let value):
-            guard value.isFinite, value >= Self.minAmount, value <= Self.maxAmount else {
+            guard value.isFinite, value >= Self.minAmount, value <= Self.maxAmount,
+                  let yuan = Self.decimalHalfUpInt(value),
+                  (Int(Self.minAmount)...Int(Self.maxAmount)).contains(yuan) else {
                 return nil
             }
-            let rounded = value.rounded(.toNearestOrAwayFromZero)
-            guard rounded >= Self.minAmount, rounded <= Self.maxAmount else {
-                return nil
-            }
-            return .amount(rounded)
+            return .amount(Double(yuan))
         case .shares(let value):
             guard value >= Self.minShares,
                   value <= Self.maxShares,

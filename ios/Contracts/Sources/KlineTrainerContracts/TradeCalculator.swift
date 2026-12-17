@@ -237,6 +237,10 @@ public enum TradeCalculator {
     ) -> Int {
         guard preset.isValid else { return 0 }
         guard cash > 0, price > 0, cash.isFinite, price.isFinite else { return 0 }
+        guard safeDecimalMagnitudeRange.contains(cash),
+              safeDecimalMagnitudeRange.contains(price) else {
+            return 0
+        }
         guard fees.commissionRate.isFinite, fees.commissionRate >= 0 else { return 0 }
 
         let maxShares = maxBuyableShares(cash: cash, price: price, fees: fees)
@@ -269,6 +273,7 @@ public enum TradeCalculator {
         preset: TradePositionPreset
     ) -> Int {
         guard preset.isValid, holding > 0, price > 0, price.isFinite else { return 0 }
+        guard safeDecimalMagnitudeRange.contains(price) else { return 0 }
 
         let maxLots = holding / shareLotSize
         switch preset {
@@ -281,8 +286,6 @@ public enum TradeCalculator {
             if Decimal(holding) <= targetDec { return holding }
             return maxLotsWithinBudget(budget: targetDec, price: Decimal(1), maxLots: maxLots) * shareLotSize
         case .amount(let amount):
-            if price > safeDecimalMagnitudeRange.upperBound { return 0 }
-            if price < safeDecimalMagnitudeRange.lowerBound { return holding }
             guard let amountDec = canonicalDecimal(amount),
                   let priceDec = canonicalDecimal(price) else {
                 return 0
