@@ -180,6 +180,10 @@ Non-drawing body tap on inactive panel fires onActivatePanel while top bar tap d
 Single-pane suppresses forwardLowerPanelTopTapIfNeeded across panels
 D1.5+D1.6.1: Single-pane switches KLineView to .legendOnly, keeps vertical swipe & legend scroll, and returns on topBar tap
 D1.6.1-2A: Single-pane legend tap & pan respect DrawingShield and toggle when unshielded
+KLineView rasterizes 1-day and 5-day intraday charts across all skins, compact bounds, and copy sanitization
+ChartContainerView coordinator keeps pan/pinch no-op, blocks drawings, invalidates on mode switch, and toggles fused top bar
+Crosshair snap and bidirectional CrosshairSyncBridge work between intraday upper panel and daily lower panel
+SinglePanePeriodBar, TradeActionBar, ReviewControlBar, QuickSheet, and shortcut 't' support intraday labels and actions
 KLineView 可实例化（spec L1179 final class）
 renderState 可读写（compile-check：let 字段 + init 重建模式）
 D145 / P3 / §3 #16: 生产渲染注册表 KLineView.drawingTools 只读转发 DrawingToolRegistry.tools（11/11 已实现工具，无 legacy 工具）

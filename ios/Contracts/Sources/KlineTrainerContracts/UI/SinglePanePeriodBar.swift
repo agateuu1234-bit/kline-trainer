@@ -28,12 +28,20 @@ public enum SinglePanePeriodBarMetrics {
 struct SinglePanePeriodBar: View {
     let periods: [Period]
     let currentPeriod: Period
+    var intradayMode: IntradayChartMode = .off
     let onSelectPeriod: (Period) -> Void
+    var onSelectIntradayMode: ((IntradayChartMode) -> Void)? = nil
     let onReturnToDual: (() -> Void)?
     var isTemporarilyZoomedFromMultiGrid: Bool = false
     var barHeight: CGFloat = SinglePanePeriodBarMetrics.height
     var horizontalLeadingInset: CGFloat = 0
     var horizontalTrailingInset: CGFloat = 0
+    var chartSkin: AppChartSkin = .default
+    var copySanitizationMode: CopySanitizationMode = .default
+
+    private var sanitizer: DisplayTextSanitizer {
+        DisplayTextSanitizer(skin: chartSkin, mode: copySanitizationMode)
+    }
 
     private var isCompactBar: Bool {
         barHeight <= SinglePanePeriodBarMetrics.compactLandscapeHeight
@@ -53,6 +61,15 @@ struct SinglePanePeriodBar: View {
                 ScrollViewReader { proxy in
                     let scroll = ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 4) {
+                            if onSelectIntradayMode != nil {
+                                intradayButton(.oneDay)
+                                    .id("intraday_\(IntradayChartMode.oneDay.rawValue)")
+                                intradayButton(.fiveDay)
+                                    .id("intraday_\(IntradayChartMode.fiveDay.rawValue)")
+                                Divider()
+                                    .frame(height: isCompactBar ? 12 : 14)
+                                    .padding(.horizontal, 2)
+                            }
                             ForEach(periods, id: \.self) { period in
                                 periodButton(period)
                                     .id(period)
@@ -63,10 +80,26 @@ struct SinglePanePeriodBar: View {
                         .contentShape(Rectangle())
                         .onTapGesture {}
                     }
-                    .onAppear { proxy.scrollTo(currentPeriod, anchor: .center) }
+                    .onAppear {
+                        if intradayMode.isActive {
+                            proxy.scrollTo("intraday_\(intradayMode.rawValue)", anchor: .center)
+                        } else {
+                            proxy.scrollTo(currentPeriod, anchor: .center)
+                        }
+                    }
                     .onChange(of: currentPeriod) { _, next in
+                        guard !intradayMode.isActive else { return }
                         withAnimation(.easeInOut(duration: 0.15)) {
                             proxy.scrollTo(next, anchor: .center)
+                        }
+                    }
+                    .onChange(of: intradayMode) { _, next in
+                        withAnimation(.easeInOut(duration: 0.15)) {
+                            if next.isActive {
+                                proxy.scrollTo("intraday_\(next.rawValue)", anchor: .center)
+                            } else {
+                                proxy.scrollTo(currentPeriod, anchor: .center)
+                            }
                         }
                     }
 
@@ -104,8 +137,30 @@ struct SinglePanePeriodBar: View {
         .accessibilityIdentifier("singlePanePeriodBar")
     }
 
+    private func intradayButton(_ mode: IntradayChartMode) -> some View {
+        let isSelected = (intradayMode == mode)
+        let title = sanitizer.intradayShortLabel(for: mode)
+        let identifier = mode == .oneDay
+            ? "singlePaneIntradayOneDayChip"
+            : "singlePaneIntradayFiveDayChip"
+        return Button { onSelectIntradayMode?(mode) } label: {
+            Text(title)
+                .font(.system(size: isCompactBar ? 11 : 12, weight: isSelected ? .semibold : .regular))
+                .foregroundStyle(isSelected ? Color.accentColor : Color.primary)
+                .padding(.horizontal, 8)
+                .padding(.vertical, isCompactBar ? 2 : 4)
+                .background(
+                    RoundedRectangle(cornerRadius: 5)
+                        .fill(isSelected ? Color.accentColor.opacity(0.14) : Color.clear)
+                )
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .accessibilityIdentifier(identifier)
+    }
+
     private func periodButton(_ period: Period) -> some View {
-        let isSelected = (period == currentPeriod)
+        let isSelected = (!intradayMode.isActive && period == currentPeriod)
         return Button { onSelectPeriod(period) } label: {
             Text(period.shortLabel)
                 .font(.system(size: isCompactBar ? 11 : 12, weight: isSelected ? .semibold : .regular))

@@ -11,8 +11,9 @@ extension ChartContainerView.Coordinator {
     func moveCrosshairForTesting(to location: CGPoint) { moveCrosshair(to: location) }
     func exitCrosshairForTesting() { exitCrosshair(releaseOwnership: true) }
 
-    func setSyncedCrosshair(_ target: SyncedCrosshairTarget?) {
+    func setSyncedCrosshair(_ target: SyncedCrosshairTarget?, syncedState: CrosshairSyncState? = nil) {
         syncedCrosshairTarget = target
+        syncedCrosshairState = syncedState
         if !crosshairActive {
             setCrosshair(nil)
         }
@@ -25,6 +26,7 @@ extension ChartContainerView.Coordinator {
         lastPublishedSyncState = nil
         if clearSyncedTarget {
             syncedCrosshairTarget = nil
+            syncedCrosshairState = nil
         }
         setCrosshair(nil)
     }
@@ -44,6 +46,7 @@ extension ChartContainerView.Coordinator {
         guard !pendingSyncReplayScheduled,
               !crosshairActive,
               syncedCrosshairTarget == nil,
+              syncedCrosshairState == nil,
               let activeState = bridge?.currentState,
               activeState.sourcePanel != panel else {
             return
@@ -54,6 +57,7 @@ extension ChartContainerView.Coordinator {
             self.pendingSyncReplayScheduled = false
             guard !self.crosshairActive,
                   self.syncedCrosshairTarget == nil,
+                  self.syncedCrosshairState == nil,
                   let latestState = self.crosshairSyncBridge?.currentState,
                   latestState.sourcePanel != self.panel else {
                 return
@@ -79,12 +83,15 @@ extension ChartContainerView.Coordinator {
 
     private func clearCrosshairIfPeriodOrPaneChanged(engine: TrainingEngine) {
         let currentPeriod = engine.period(of: panel)
+        let currentIntradayMode = engine.intradayMode(of: panel)
         let periodChanged = lastSyncedPeriod != nil && lastSyncedPeriod != currentPeriod
         let paneModeChanged = lastSyncedPaneMode != nil && lastSyncedPaneMode != engine.paneMode
+        let intradayChanged = lastSyncedIntradayMode != nil && lastSyncedIntradayMode != currentIntradayMode
         lastSyncedPeriod = currentPeriod
         lastSyncedPaneMode = engine.paneMode
-        guard periodChanged || paneModeChanged,
-              crosshairActive || syncedCrosshairTarget != nil else {
+        lastSyncedIntradayMode = currentIntradayMode
+        guard periodChanged || paneModeChanged || intradayChanged,
+              crosshairActive || syncedCrosshairTarget != nil || syncedCrosshairState != nil else {
             return
         }
         demotePrimaryCrosshair(clearSyncedTarget: true)
@@ -103,7 +110,8 @@ extension ChartContainerView.Coordinator {
         case .exitOwnerCleared:
             demotePrimaryCrosshair(clearSyncedTarget: true)
         case .none:
-            if incomingOwner == nil, lastSyncedOwner != nil, syncedCrosshairTarget != nil {
+            if incomingOwner == nil, lastSyncedOwner != nil,
+               syncedCrosshairTarget != nil || syncedCrosshairState != nil {
                 setSyncedCrosshair(nil)
             }
         }
@@ -111,10 +119,11 @@ extension ChartContainerView.Coordinator {
     }
 
     private func clearCrosshairIfDisallowed(engine: TrainingEngine, drawing: Bool) {
-        if !engine.paneMode.isMultiPanel, syncedCrosshairTarget != nil {
+        if !engine.paneMode.isMultiPanel,
+           syncedCrosshairTarget != nil || syncedCrosshairState != nil {
             setSyncedCrosshair(nil)
         }
-        if drawing, crosshairActive || syncedCrosshairTarget != nil {
+        if drawing, crosshairActive || syncedCrosshairTarget != nil || syncedCrosshairState != nil {
             demotePrimaryCrosshair(clearSyncedTarget: true)
             scheduleAsyncBridgeClear()
         }
@@ -131,22 +140,36 @@ extension ChartContainerView.Coordinator {
 
     private func buildSyncState(
         snappedIndex: Int,
-        visibleCandles: ArraySlice<KLineCandle>,
+        state: KLineRenderState,
         engine: TrainingEngine
     ) -> CrosshairSyncState? {
-        guard visibleCandles.indices.contains(snappedIndex) else { return nil }
+        if let intraday = state.intradayState {
+            guard intraday.points.indices.contains(snappedIndex),
+                  let atomic = TrainingSetPeriodSemantics.resolveAtomicCandles(in: engine.allCandles)?.candles else {
+                return nil
+            }
+            let globalTick = intraday.points[snappedIndex].globalTick
+            guard atomic.indices.contains(globalTick) else { return nil }
+            return CrosshairSyncState(
+                sourcePanel: panel,
+                sourcePeriod: intraday.atomicPeriod,
+                sourceCandle: atomic[globalTick],
+                sourceIndex: globalTick
+            )
+        }
+        guard state.visibleCandles.indices.contains(snappedIndex) else { return nil }
         let period = engine.period(of: panel)
         return CrosshairSyncState(
             sourcePanel: panel,
             sourcePeriod: period,
-            sourceCandle: visibleCandles[snappedIndex],
+            sourceCandle: state.visibleCandles[snappedIndex],
             sourceIndex: snappedIndex
         )
     }
 
     func publishSyncedCrosshair(
         snappedIndex: Int,
-        visibleCandles: ArraySlice<KLineCandle>,
+        state: KLineRenderState,
         engine: TrainingEngine,
         force: Bool = false
     ) {
@@ -154,7 +177,7 @@ extension ChartContainerView.Coordinator {
               engine.paneMode.visiblePanels.contains(panel),
               let syncState = buildSyncState(
                   snappedIndex: snappedIndex,
-                  visibleCandles: visibleCandles,
+                  state: state,
                   engine: engine
               ),
               force || syncState != lastPublishedSyncState else {
@@ -173,21 +196,32 @@ extension ChartContainerView.Coordinator {
     ) -> KLineRenderState {
         guard boundsChanged,
               crosshairActive,
-              let point = crosshairPoint,
-              !CrosshairLayout.containsInteractivePoint(
-                  point,
-                  mainPlotFrame: state.viewport.mainChartFrame,
-                  frames: state.frames,
-                  subCharts: state.subCharts
-              ),
-              let clamped = CrosshairLayout.clampedInteractivePoint(
-                  point,
-                  mainPlotFrame: state.viewport.mainChartFrame,
-                  frames: state.frames,
-                  subCharts: state.subCharts
-              ) else {
+              let point = crosshairPoint else {
             return state
         }
+        let clampedPoint: CGPoint?
+        if let intraday = state.intradayState {
+            guard !IntradayRenderBuilder.containsInteractivePoint(point, in: intraday) else {
+                return state
+            }
+            clampedPoint = IntradayRenderBuilder.clampedInteractivePoint(point, in: intraday)
+        } else {
+            guard !CrosshairLayout.containsInteractivePoint(
+                point,
+                mainPlotFrame: state.viewport.mainChartFrame,
+                frames: state.frames,
+                subCharts: state.subCharts
+            ) else {
+                return state
+            }
+            clampedPoint = CrosshairLayout.clampedInteractivePoint(
+                point,
+                mainPlotFrame: state.viewport.mainChartFrame,
+                frames: state.frames,
+                subCharts: state.subCharts
+            )
+        }
+        guard let clamped = clampedPoint else { return state }
         crosshairPoint = clamped
         let maxVisibleSubs = currentMaxVisibleSubCharts(for: bounds, view: view, engine: engine)
         return RenderStateBuilder.make(
@@ -212,6 +246,7 @@ extension ChartContainerView.Coordinator {
               !crosshairActive,
               crosshairPoint == nil,
               !pendingSyncedRevealScheduled,
+              !engine.intradayMode(of: panel).isActive,
               let target = syncedCrosshairTarget,
               engine.paneMode.isMultiPanel,
               engine.paneMode.visiblePanels.contains(panel),
@@ -244,6 +279,7 @@ extension ChartContainerView.Coordinator {
               let target = syncedCrosshairTarget,
               let engine,
               let view,
+              !engine.intradayMode(of: panel).isActive,
               engine.paneMode.isMultiPanel,
               engine.paneMode.visiblePanels.contains(panel),
               !isDrawing(engine: engine),
@@ -260,6 +296,9 @@ extension ChartContainerView.Coordinator {
         in state: KLineRenderState,
         displayScale: CGFloat
     ) -> Int? {
+        if let intraday = state.intradayState {
+            return IntradayRenderBuilder.snappedPointIndex(at: pointX, in: intraday)
+        }
         guard state.viewport.geometry.candleStep > 0,
               !state.visibleCandles.isEmpty else {
             return nil
@@ -284,7 +323,7 @@ extension ChartContainerView.Coordinator {
               ),
               let updated = buildSyncState(
                   snappedIndex: snappedIdx,
-                  visibleCandles: state.visibleCandles,
+                  state: state,
                   engine: engine
               ),
               updated != lastPublishedSyncState else {
@@ -315,14 +354,14 @@ extension ChartContainerView.Coordinator {
         lastSnappedIndex = latestIdx
         publishSyncedCrosshair(
             snappedIndex: latestIdx,
-            visibleCandles: latestState.visibleCandles,
+            state: latestState,
             engine: engine
         )
     }
 
     private func applySyncedCrosshair(_ state: CrosshairSyncState?) {
         guard let state else {
-            if syncedCrosshairTarget != nil {
+            if syncedCrosshairTarget != nil || syncedCrosshairState != nil {
                 setSyncedCrosshair(nil)
             }
             return
@@ -336,6 +375,10 @@ extension ChartContainerView.Coordinator {
             return
         }
         clearPrimaryCrosshairIfActive()
+        if engine.intradayMode(of: panel).isActive {
+            setSyncedCrosshair(nil, syncedState: state)
+            return
+        }
         let aligned = resolveAlignedSyncedTarget(for: state, engine: engine)
         if let aligned, !view.bounds.isEmpty {
             _ = engine.scrollPanelToRevealCandle(index: aligned.snappedIndex, renderBounds: view.bounds, panel: panel)

@@ -709,13 +709,15 @@ expect 1 total-baseline-above-delta.log  "高于上限" \
 #   新增 `MultiGridLayoutConfigTests`/`MultiGridCapacityTests`/`MultiGridSettingsPersistenceTests`/`TrainingEngineMultiGridTests`/`TrainingLayoutMetricsTests` host 测试（+30，Persistence 由 host swift test 执行）与 `MultiGridRenderAndSyncUIKitTests`（+8 UIKit），实得 3026 / uikit 268。pass-main-current.log 与 all-passed.tests.json 已用本轮真 Mac Catalyst 构建同步重裁。
 #   【WP-A6 · iPad 多宫格交互、自定义副图容量、智能放大镜、切周期手感动效与 9 屏性能/护盾收口（D2b-2）】total 3026→3069（+43），uikit 268→281（+13）：
 #   新增 `MultiGridZoomStateTests`/`PadSubChartCapacityTests`/`DrawingLoupeMultiGridTests`/`PeriodSwipeMultiGridLayoutTests`/`DrawingStylePanelMultiGridDockTests`/`IndicatorLegendFusedTopBarTests`（以及 `PadSubChartCapacityPersistenceTests`，由 host swift test 执行）与 UIKit（`PeriodSwipeMultiGridUIKitTests` +4、`MultiGridPerfAndShieldUIKitTests` +7、`MultiGridRenderAndSyncUIKitTests` +2），实得 3069 / uikit 281。pass-main-current.log 与 all-passed.tests.json 已用本轮真 Mac Catalyst 构建同步重裁。
+#   【WP-A7 · 当日分时图与五日分时（P1-1a）】total 3069→3082（+13），uikit 281→285（+4）：
+#   新增 `IntradayRenderBuilderTests`（+9：0 未来泄露、空基准周期早期分时、午休与 5 日分组、对称 Y 轴与 VWAP、3 分 80 槽与买卖标记、双向十字光标联动、暗色/伪装皮肤与脱敏、TrainingEngine 步进与周期切换失效、`t` 快捷键）与 `IntradayUIKitRenderTests`（+4 UIKit：全皮肤与紧凑光栅化、手势/画线/融合顶栏守卫、分时↔K线联动十字光标、单屏条/快速周期表/底栏脱敏与快捷键桥），实得 3082 / uikit 285。pass-main-current.log 与 all-passed.tests.json 已用本轮真 Mac Catalyst 构建同步重裁。
 out=$(env -u UIKIT_EXPECTED_TESTS_SCRIPT -u CATALYST_TOTAL_BASELINE_FILE bash "$GATE" "$FIX/pass-main-current.log" 2>&1)
 got=$?
-if [ "$got" -eq 0 ] && grep -qF "GATE PASS" <<<"$out" && grep -qF "Test run with 3069 tests" <<<"$out"; then
-    echo "  ok   — 活基线覆盖：代表当前分支的真日志经活基线（uikit 281 / total 3069）→ GATE PASS 且回显 3069 (exit=$got)"
+if [ "$got" -eq 0 ] && grep -qF "GATE PASS" <<<"$out" && grep -qF "Test run with 3082 tests" <<<"$out"; then
+    echo "  ok   — 活基线覆盖：代表当前分支的真日志经活基线（uikit 285 / total 3082）→ GATE PASS 且回显 3082 (exit=$got)"
     PASSED=$((PASSED + 1))
 else
-    echo "  FAIL — 活基线覆盖本该 GATE PASS 且回显 3069，实得 exit=$got, out=$out"
+    echo "  FAIL — 活基线覆盖本该 GATE PASS 且回显 3082，实得 exit=$got, out=$out"
     FAILED=$((FAILED + 1))
 fi
 

@@ -168,7 +168,9 @@ final class TrainingKeyboardShortcutHostController: UIViewController {
             UIKeyCommand(input: "b", modifierFlags: [], action: selector),
             UIKeyCommand(input: "b", modifierFlags: .shift, action: selector),
             UIKeyCommand(input: "s", modifierFlags: [], action: selector),
-            UIKeyCommand(input: "s", modifierFlags: .shift, action: selector)
+            UIKeyCommand(input: "s", modifierFlags: .shift, action: selector),
+            UIKeyCommand(input: "t", modifierFlags: [], action: selector),
+            UIKeyCommand(input: "t", modifierFlags: .shift, action: selector)
         ]
         for digit in 1...9 {
             commands.append(UIKeyCommand(input: "\(digit)", modifierFlags: [], action: selector))

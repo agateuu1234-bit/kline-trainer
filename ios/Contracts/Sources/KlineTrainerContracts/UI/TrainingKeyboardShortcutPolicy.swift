@@ -35,6 +35,7 @@ public enum TrainingKeyboardAction: Equatable, Sendable {
     case dismissCrosshair
     case exitDrawingMode
     case selectActivePanel(PanelId)
+    case toggleIntradayMode
 }
 
 /// 快捷键路由所需的实时状态快照与冲突守卫上下文。
@@ -126,6 +127,8 @@ public enum TrainingKeyboardShortcutPolicy {
             return (context.canBuySell && context.canBuy) ? .openTradeBox(.buy) : nil
         case "s":
             return (context.canBuySell && context.canSell) ? .openTradeBox(.sell) : nil
+        case "t":
+            return .toggleIntradayMode
         case "1", "2", "3", "4", "5", "6", "7", "8", "9":
             guard let digit = Int(raw), digit >= 1, digit <= 9,
                   context.paneMode.isMultiPanel else {

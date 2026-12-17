@@ -126,13 +126,16 @@ public struct ChartContainerView: UIViewRepresentable {
         weak var crosshairSyncBridge: CrosshairSyncBridge?
         /// WP-A4：本面板作为联动屏时的实时对齐目标（主控时为 nil）。
         var syncedCrosshairTarget: SyncedCrosshairTarget?
+        var syncedCrosshairState: CrosshairSyncState?
         var lastSyncedPeriod: Period?
         var lastSyncedPaneMode: PaneDisplayMode?
+        var lastSyncedIntradayMode: IntradayChartMode?
         var lastPublishedSyncState: CrosshairSyncState?
         var lastRebuiltRenderBounds: CGRect = .zero
         var pendingSyncReplayScheduled = false
         var pendingSyncedRevealScheduled = false
         var syncedCrosshairTargetForTesting: SyncedCrosshairTarget? { syncedCrosshairTarget }
+        var syncedCrosshairStateForTesting: CrosshairSyncState? { syncedCrosshairState }
         /// D1：面板顶条切换单/双屏与点击切红框回调。
         var onTogglePane: (() -> Void)?
         var onActivatePanel: (() -> Void)?
@@ -168,6 +171,7 @@ public struct ChartContainerView: UIViewRepresentable {
             let maxVisibleSubCharts: Int
             let paneMode: PaneDisplayMode
             let period: Period
+            let intradayMode: IntradayChartMode
             let visibleCount: Int
             let offset: CGFloat
             let candleCount: Int
@@ -197,6 +201,7 @@ public struct ChartContainerView: UIViewRepresentable {
                 maxVisibleSubCharts: currentMaxVisibleSubCharts(for: bounds, view: view, engine: engine),
                 paneMode: engine.paneMode,
                 period: panelState.period,
+                intradayMode: engine.intradayMode(of: panel),
                 visibleCount: panelState.visibleCount,
                 offset: panelState.offset,
                 candleCount: candleCount,
@@ -210,7 +215,7 @@ public struct ChartContainerView: UIViewRepresentable {
 
         private func needsViewportRebuild(bounds: CGRect, view: KLineView, engine: TrainingEngine) -> Bool {
             if bounds.width <= 0 || bounds.height <= 0 { return true }
-            guard !view.renderState.visibleCandles.isEmpty else { return true }
+            guard !view.renderState.visibleCandles.isEmpty || view.renderState.intradayState != nil else { return true }
             return lastBuiltViewportKey != currentViewportFreshnessKey(bounds: bounds, view: view, engine: engine)
         }
 
@@ -289,6 +294,7 @@ public struct ChartContainerView: UIViewRepresentable {
             }
             arbiter.onPinch = { [weak self] scale, focus, phase in
                 guard let self, let engine = self.engine else { return }
+                guard !engine.intradayMode(of: self.panel).isActive else { return }
                 if phase == .began {
                     self.periodSwipeController?.cancelTransition()
                 }
@@ -298,6 +304,12 @@ public struct ChartContainerView: UIViewRepresentable {
 
         private func handlePanPhase(deltaX: CGFloat, velocityX: CGFloat, phase: GesturePhase) {
             guard let engine, let view else { return }
+            if engine.intradayMode(of: panel).isActive {
+                if phase == .ended || phase == .cancelled {
+                    engine.stopDecelerationIfInstantiated(for: panel)
+                }
+                return
+            }
             switch phase {
             case .began:
                 periodSwipeController?.cancelTransition()
@@ -415,6 +427,7 @@ public struct ChartContainerView: UIViewRepresentable {
             // 必须在 bounds 守卫之前无条件读取所有依赖字段，防止首帧 bounds == 0 时漏订阅导致冻结。
             // WP-A6 9 屏性能优化：仅订阅当前面板槽位的 revision，避免单格平移/缩放触发其余 8 格同步失效重绘。
             _ = engine.panelState(for: panel).revision
+            _ = engine.panelIntradayModes
             _ = engine.periodStateRevision
             _ = engine.padSubChartCapacityConfig
             if !engine.paneMode.isMultiGrid && !engine.isTemporarilyZoomedFromMultiGrid {
@@ -479,13 +492,15 @@ public struct ChartContainerView: UIViewRepresentable {
             lastRenderFingerprint = fingerprint
             let makeToken = RenderSignposter.beginMake(panel: panel)
             renderBuildCountForTesting += 1
+            let activeSyncedState = (crosshairPoint == nil) ? syncedCrosshairState : nil
             let newState = RenderStateBuilder.make(
                 engine: engine,
                 panel: panel,
                 bounds: bounds,
                 crosshairInput: CrosshairRenderInput(
                     primaryPoint: crosshairPoint,
-                    syncedTarget: activeSynced
+                    syncedTarget: activeSynced,
+                    syncedState: activeSyncedState
                 ),
                 options: RenderBuildOptions(
                     topBarStyle: topBarStyle,
@@ -515,7 +530,11 @@ public struct ChartContainerView: UIViewRepresentable {
             engine: TrainingEngine
         ) {
             let session = engine.drawingSession
-            if newState.visibleCandles.isEmpty {
+            if newState.intradayState != nil {
+                session.clearViewportMapper(panel: panel)
+                session.setPreviewSource(nil, panel: panel)
+                lastBuiltViewportKey = currentViewportFreshnessKey(bounds: bounds, view: view, engine: engine)
+            } else if newState.visibleCandles.isEmpty {
                 session.clearViewportMapper(panel: panel)
                 session.setPreviewSource(nil, panel: panel)
                 lastBuiltViewportKey = nil
@@ -598,13 +617,15 @@ public struct ChartContainerView: UIViewRepresentable {
             let makeToken = RenderSignposter.beginMakeCrosshair(panel: panel)
             let maxVisibleSubs = currentMaxVisibleSubCharts(for: view.bounds, view: view, engine: engine)
             let activeSynced = (point == nil) ? syncedCrosshairTarget : nil
+            let activeSyncedState = (point == nil) ? syncedCrosshairState : nil
             let newState = RenderStateBuilder.make(
                 engine: engine,
                 panel: panel,
                 bounds: view.bounds,
                 crosshairInput: CrosshairRenderInput(
                     primaryPoint: point,
-                    syncedTarget: activeSynced
+                    syncedTarget: activeSynced,
+                    syncedState: activeSyncedState
                 ),
                 options: RenderBuildOptions(
                     topBarStyle: topBarStyle,
@@ -620,16 +641,24 @@ public struct ChartContainerView: UIViewRepresentable {
         func enterCrosshair(at location: CGPoint) {
             guard let view else { return }
             let state = view.renderState
-            let vp = state.viewport
-            guard vp.geometry.candleStep > 0,
-                  !state.visibleCandles.isEmpty,
-                  CrosshairLayout.containsInteractivePoint(
-                      location,
-                      mainPlotFrame: vp.mainChartFrame,
-                      frames: state.frames,
-                      subCharts: state.subCharts
-                  ) else { return }
+            if let intraday = state.intradayState {
+                guard !intraday.points.isEmpty,
+                      IntradayRenderBuilder.containsInteractivePoint(location, in: intraday) else {
+                    return
+                }
+            } else {
+                let vp = state.viewport
+                guard vp.geometry.candleStep > 0,
+                      !state.visibleCandles.isEmpty,
+                      CrosshairLayout.containsInteractivePoint(
+                          location,
+                          mainPlotFrame: vp.mainChartFrame,
+                          frames: state.frames,
+                          subCharts: state.subCharts
+                      ) else { return }
+            }
             syncedCrosshairTarget = nil
+            syncedCrosshairState = nil
             crosshairActive = true
             arbiter.crosshairMode = true
             periodSwipeController?.cancelTransition()
@@ -644,6 +673,33 @@ public struct ChartContainerView: UIViewRepresentable {
         func moveCrosshair(to location: CGPoint, forcePublish: Bool = false) {
             guard let view else { return }
             let state = view.renderState
+            if let intraday = state.intradayState {
+                guard !intraday.points.isEmpty,
+                      IntradayRenderBuilder.containsInteractivePoint(location, in: intraday) else {
+                    return
+                }
+                setCrosshair(location)
+                let latestState = view.renderState
+                guard let latestIntraday = latestState.intradayState,
+                      let idx = IntradayRenderBuilder.snappedPointIndex(at: location.x, in: latestIntraday) else {
+                    return
+                }
+                if idx != lastSnappedIndex || forcePublish {
+                    if idx != lastSnappedIndex {
+                        snapHaptic.impactOccurred()
+                        lastSnappedIndex = idx
+                    }
+                    if let engine, engine.paneMode.isMultiPanel {
+                        publishSyncedCrosshair(
+                            snappedIndex: idx,
+                            state: latestState,
+                            engine: engine,
+                            force: forcePublish
+                        )
+                    }
+                }
+                return
+            }
             let vp = state.viewport
             guard vp.geometry.candleStep > 0,
                   !state.visibleCandles.isEmpty,
@@ -672,7 +728,7 @@ public struct ChartContainerView: UIViewRepresentable {
                 if let engine, engine.paneMode.isMultiPanel {
                     publishSyncedCrosshair(
                         snappedIndex: idx,
-                        visibleCandles: latestState.visibleCandles,
+                        state: latestState,
                         engine: engine,
                         force: forcePublish
                     )
@@ -813,6 +869,7 @@ public struct ChartContainerView: UIViewRepresentable {
         /// B2.6 §1.4: 非画线/非光标/非图例区域点击主图或第 k 个副图槽位时，同步推进全屏指标轮播。
         private func handleNonDrawingChartTap(at point: CGPoint) {
             guard let engine, let view else { return }
+            guard !engine.intradayMode(of: panel).isActive else { return }
             let state = view.renderState
             guard let zone = ChartTapZoneResolver.resolve(
                 at: point,
@@ -846,6 +903,7 @@ public struct ChartContainerView: UIViewRepresentable {
 
         private func handleDrawingTap(at point: CGPoint, clampToMainPlotTop: Bool) {
             guard let engine, let view else { return }
+            guard !engine.intradayMode(of: panel).isActive else { return }
             let session = engine.drawingSession
             guard session.drawingModeActive, let tool = session.activeDrawingTool else { return }
             // 1a-iv（codex plan-R2-high）：画线模式现在可以有惯性。**顺序 load-bearing**：
@@ -962,6 +1020,7 @@ public struct ChartContainerView: UIViewRepresentable {
         private func captureNodeDragCandidate(at point: CGPoint) {
             nodeDragCandidate = nil                       // 新按下**直接覆盖**旧候选（D140c）
             guard let engine, let view else { return }
+            guard !engine.intradayMode(of: panel).isActive else { return }
             let vp = view.renderState.viewport
             guard vp.geometry.candleStep > 0 else { return }
             let mapper = CoordinateMapper(viewport: vp, displayScale: view.traitCollection.displayScale)

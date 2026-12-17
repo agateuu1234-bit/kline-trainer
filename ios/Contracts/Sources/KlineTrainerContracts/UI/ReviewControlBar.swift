@@ -54,6 +54,7 @@ public struct ReviewControlBar: View {
     @Binding var activePanel: PanelId
     private let paneMode: PaneDisplayMode
     private let visiblePanelPeriods: [(panel: PanelId, period: Period)]
+    private let panelIntradayModes: [PanelId: IntradayChartMode]
     private let isCompactLandscape: Bool
     private let isSpaciousWidth: Bool
     private let landscapeHandedness: LandscapeHandedness
@@ -62,12 +63,14 @@ public struct ReviewControlBar: View {
     private let horizontalSafeTrailing: CGFloat
     private let bottomSafeInset: CGFloat
     private let chartSkin: AppChartSkin
+    private let copySanitizationMode: CopySanitizationMode
     private let onAction: (ReviewControlAction) -> Void
     @Environment(\.colorScheme) private var colorScheme
 
     public init(showsJumpToEnd: Bool, price: Double, upperPeriod: Period, lowerPeriod: Period,
                 activePanel: Binding<PanelId>, paneMode: PaneDisplayMode = .dual,
                 visiblePanelPeriods: [(panel: PanelId, period: Period)] = [],
+                panelIntradayModes: [PanelId: IntradayChartMode] = [:],
                 chartSkin: AppChartSkin = .default,
                 copySanitizationMode: CopySanitizationMode = .default,
                 isCompactLandscape: Bool = false,
@@ -89,7 +92,9 @@ public struct ReviewControlBar: View {
         self._activePanel = activePanel
         self.paneMode = paneMode
         self.visiblePanelPeriods = visiblePanelPeriods
+        self.panelIntradayModes = panelIntradayModes
         self.chartSkin = chartSkin
+        self.copySanitizationMode = copySanitizationMode
         self.isCompactLandscape = isCompactLandscape
         self.isSpaciousWidth = isSpaciousWidth
         self.landscapeHandedness = landscapeHandedness
@@ -222,17 +227,38 @@ public struct ReviewControlBar: View {
         }
     }
 
+    private var sanitizer: DisplayTextSanitizer {
+        DisplayTextSanitizer(skin: chartSkin, mode: copySanitizationMode)
+    }
+
+    private func panelDisplayLabel(for panel: PanelId, fallbackPeriod: Period) -> String {
+        let mode = panelIntradayModes[panel] ?? .off
+        if mode.isActive {
+            return sanitizer.intradayShortLabel(for: mode)
+        }
+        return fallbackPeriod.shortLabel
+    }
+
     private var activePeriodLabel: String {
-        effectivePanelPeriods.first(where: { $0.panel == activePanel })?.period.shortLabel
-            ?? (activePanel == .upper ? upperPeriod : lowerPeriod).shortLabel
+        if let match = effectivePanelPeriods.first(where: { $0.panel == activePanel }) {
+            return panelDisplayLabel(for: match.panel, fallbackPeriod: match.period)
+        }
+        let fallbackPeriod = (activePanel == .upper ? upperPeriod : lowerPeriod)
+        return panelDisplayLabel(for: activePanel, fallbackPeriod: fallbackPeriod)
     }
 
     static func resolvedSinglePeriodLabel(
         visiblePanel: PanelId,
         upperPeriod: Period,
         lowerPeriod: Period,
-        visiblePanelPeriods: [(panel: PanelId, period: Period)]
+        visiblePanelPeriods: [(panel: PanelId, period: Period)],
+        panelIntradayModes: [PanelId: IntradayChartMode] = [:],
+        sanitizer: DisplayTextSanitizer = DisplayTextSanitizer(skin: .default, mode: .default)
     ) -> String {
+        let mode = panelIntradayModes[visiblePanel] ?? .off
+        if mode.isActive {
+            return sanitizer.intradayShortLabel(for: mode)
+        }
         let period = visiblePanelPeriods.first(where: { $0.panel == visiblePanel })?.period
             ?? (visiblePanel == .upper ? upperPeriod : lowerPeriod)
         return period.shortLabel
@@ -243,8 +269,8 @@ public struct ReviewControlBar: View {
         switch paneMode {
         case .dual:
             Picker("步进周期", selection: $activePanel) {
-                Text(upperPeriod.shortLabel).tag(PanelId.upper)
-                Text(lowerPeriod.shortLabel).tag(PanelId.lower)
+                Text(panelDisplayLabel(for: .upper, fallbackPeriod: upperPeriod)).tag(PanelId.upper)
+                Text(panelDisplayLabel(for: .lower, fallbackPeriod: lowerPeriod)).tag(PanelId.lower)
             }
             .pickerStyle(.segmented)
             .frame(width: 104)
@@ -254,18 +280,22 @@ public struct ReviewControlBar: View {
                 visiblePanel: visiblePanel,
                 upperPeriod: upperPeriod,
                 lowerPeriod: lowerPeriod,
-                visiblePanelPeriods: effectivePanelPeriods
+                visiblePanelPeriods: effectivePanelPeriods,
+                panelIntradayModes: panelIntradayModes,
+                sanitizer: sanitizer
             )
             singlePeriodPill(label: label)
         case .multiGrid(let template):
             let items = effectivePanelPeriods
             if template.cellCount == 1 {
-                let label = items.first?.period.shortLabel ?? upperPeriod.shortLabel
+                let first = items.first
+                let label = first.map { panelDisplayLabel(for: $0.panel, fallbackPeriod: $0.period) }
+                    ?? panelDisplayLabel(for: .upper, fallbackPeriod: upperPeriod)
                 singlePeriodPill(label: label)
             } else if items.count == 2 {
                 Picker("步进周期", selection: $activePanel) {
                     ForEach(items, id: \.panel) { item in
-                        Text(item.period.shortLabel).tag(item.panel)
+                        Text(panelDisplayLabel(for: item.panel, fallbackPeriod: item.period)).tag(item.panel)
                     }
                 }
                 .pickerStyle(.segmented)
@@ -277,7 +307,7 @@ public struct ReviewControlBar: View {
                         Button {
                             selectActivePanelAction(item.panel)
                         } label: {
-                            let labelText = item.period.shortLabel
+                            let labelText = panelDisplayLabel(for: item.panel, fallbackPeriod: item.period)
                             if item.panel == activePanel {
                                 Label(labelText, systemImage: "checkmark")
                             } else {

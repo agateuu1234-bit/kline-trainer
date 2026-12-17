@@ -246,7 +246,7 @@ extension KLineView {
         }
     }
 
-    private func drawFusedTopBar(
+    func drawFusedTopBar(
         ctx: CGContext,
         legend: IndicatorLegendData,
         scheme: AppColorScheme
@@ -286,7 +286,9 @@ extension KLineView {
         hairline: CGFloat
     ) {
         let firstRowHeight = min(24, topBarRect.height)
-        let labelText = renderState.panel.period.shortLabel
+        let sanitizer = DisplayTextSanitizer(skin: renderState.chartSkin, mode: copySanitizationMode)
+        let labelText = renderState.intradayState.map { sanitizer.intradayShortLabel(for: $0.mode) }
+            ?? renderState.panel.period.shortLabel
         let pillFont = UIFont.systemFont(
             ofSize: isCompactMultiGridLegend ? 9.5 : 10,
             weight: .semibold

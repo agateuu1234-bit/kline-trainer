@@ -118,6 +118,7 @@ public struct TrainingPeriodQuickSheet: View {
     public var body: some View {
         NavigationStack {
             Form {
+                intradaySection
                 enabledSection
                 if !disabledAvailablePeriods.isEmpty {
                     disabledSection
@@ -170,6 +171,54 @@ public struct TrainingPeriodQuickSheet: View {
         #endif
         .onDisappear {
             onFlushAutosave()
+        }
+    }
+
+    private var targetIntradayPanel: PanelId {
+        if case .single(let visiblePanel) = engine.paneMode {
+            return visiblePanel
+        }
+        return engine.activePanel
+    }
+
+    private var hasAtomicIntradayData: Bool {
+        TrainingSetPeriodSemantics.resolveAtomicCandles(in: engine.allCandles) != nil
+    }
+
+    private var intradaySection: some View {
+        let panel = targetIntradayPanel
+        let currentMode = engine.intradayMode(of: panel)
+        return Section {
+            ForEach([IntradayChartMode.off, .oneDay, .fiveDay], id: \.self) { mode in
+                let label = mode == .off
+                    ? sanitizer.intradayKLineOptionTitle
+                    : sanitizer.intradayFullLabel(for: mode)
+                let isSelected = (currentMode == mode)
+                let isDisabled = mode.isActive && !hasAtomicIntradayData
+                Button {
+                    guard !isDisabled else { return }
+                    engine.setIntradayMode(mode, for: panel)
+                    onFlushAutosave()
+                } label: {
+                    HStack {
+                        Text(label)
+                            .foregroundStyle(isDisabled ? .tertiary : .primary)
+                        Spacer()
+                        if isSelected {
+                            Image(systemName: "checkmark")
+                                .foregroundStyle(Color.accentColor)
+                        }
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(isDisabled)
+                .accessibilityIdentifier("periodSheetIntraday_\(mode.rawValue)")
+                .moveDisabled(true)
+                .deleteDisabled(true)
+            }
+        } header: {
+            Text(sanitizer.intradaySectionTitle)
         }
     }
 

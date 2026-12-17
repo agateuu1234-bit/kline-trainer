@@ -90,6 +90,8 @@ public struct KLineRenderState: Equatable, Sendable {
     public let chartSkin: AppChartSkin
     /// WP-A4：跨屏联动十字光标对齐目标（仅联动屏非主控态承载；`nil` 表示无联动光标）。
     public let syncedCrosshair: SyncedCrosshairTarget?
+    /// WP-A7：当日分时 / 五日分时完整渲染态（非分时模式为 `nil`）。
+    public let intradayState: IntradayRenderState?
 
     public init(panel: PanelViewState,
                 frames: ChartPanelFrames,
@@ -119,7 +121,8 @@ public struct KLineRenderState: Equatable, Sendable {
                 visualCandles: ArraySlice<KLineCandle>? = nil,
                 subChartBarStyle: SubChartBarStyle = .default,
                 chartSkin: AppChartSkin = .default,
-                syncedCrosshair: SyncedCrosshairTarget? = nil) {
+                syncedCrosshair: SyncedCrosshairTarget? = nil,
+                intradayState: IntradayRenderState? = nil) {
         self.panel = panel
         self.frames = frames
         self.viewport = viewport
@@ -149,6 +152,7 @@ public struct KLineRenderState: Equatable, Sendable {
         self.subChartBarStyle = subChartBarStyle
         self.chartSkin = chartSkin
         self.syncedCrosshair = syncedCrosshair
+        self.intradayState = intradayState
     }
 
     public static let empty: KLineRenderState = .init(

@@ -387,6 +387,11 @@ public struct TrainingView: View {
     // syncPanelShields()）都读这一处。
     private var stylePanelWillBeVisible: Bool { showsDrawingShell && isDrawingActive && typeRowExpanded && !engine.drawingSession.isPolylineDraftActive && !engine.drawingSession.isTextEditingActive && !DrawingEditRouter.isReadOnlySelection(engine: engine) }
     private func toggleDrawing() {
+        if !engine.drawingSession.drawingModeActive,
+           engine.intradayMode(of: activePanel).isActive {
+            presentToast(sanitizer.intradayDrawingDisabledToast)
+            return
+        }
         // 交易边界（codex rebased-R1-high）：进/出画线**同步**作废未确认买卖框——不依赖会被 SwiftUI
         // coalesce 掉的 .onChange（drawingModeActive 若在一次 update 内 false→true→false，onChange 看不到净变化）。
         // 这是画线模式唯一的 UI 开/关入口（画图钮/退出钮/复盘浮动钮都走它）。下方 .onChange 保留作纵深。
@@ -932,6 +937,7 @@ public struct TrainingView: View {
                     activePanel: activePanelBinding,
                     paneMode: engine.paneMode,
                     visiblePanelPeriods: visiblePanelPeriods,
+                    panelIntradayModes: engine.panelIntradayModes,
                     chartSkin: activeChartSkin,
                     copySanitizationMode: engine.copySanitizationMode,
                     buyEnabled: engine.buyEnabled,
@@ -1010,6 +1016,7 @@ public struct TrainingView: View {
                          activePanel: activePanelBinding,
                          paneMode: engine.paneMode,
                          visiblePanelPeriods: visiblePanelPeriods,
+                         panelIntradayModes: engine.panelIntradayModes,
                          chartSkin: activeChartSkin,
                          copySanitizationMode: engine.copySanitizationMode,
                          isCompactLandscape: layoutConfig.isCompactLandscape,
@@ -1382,6 +1389,9 @@ public struct TrainingView: View {
                              onTogglePosition: { handleToggleStylePanelPosition() },
                              showsTextInputBar: showsDrawingShell && isDrawingActive && engine.drawingSession.isTextEditingActive,
                              onSelectSinglePanePeriod: { handleSelectSinglePanePeriod($0) },
+                             onSelectSinglePaneIntradayMode: { panel, mode in
+                                 setIntradayMode(mode, for: panel)
+                             },
                              allowsReturnToDual: !isExplicitPadSingleCell,
                              onReturnToDual: resolvedReturnToDualCallback,
                              periodSwipeController: periodSwipeController,
@@ -1578,7 +1588,27 @@ public struct TrainingView: View {
             }
         case .selectActivePanel(let panel):
             engine.setActivePanel(panel)
+        case .toggleIntradayMode:
+            let targetPanel: PanelId
+            if case .single(let visiblePanel) = engine.paneMode {
+                targetPanel = visiblePanel
+            } else {
+                targetPanel = activePanel
+            }
+            let nextMode = engine.intradayMode(of: targetPanel).nextCycleMode
+            setIntradayMode(nextMode, for: targetPanel)
         }
+    }
+
+    private func setIntradayMode(_ mode: IntradayChartMode, for panel: PanelId) {
+        tradeStrip = nil
+        drawingSettingsPresented = false
+        clearAllCrosshairs()
+        if mode.isActive, isDrawingActive {
+            _ = DrawingEditRouter.commitOrCancelTextEdit(engine: engine)
+        }
+        engine.setIntradayMode(mode, for: panel)
+        lifecycle.autosave(immediate: true)
     }
 
     private func clearAllCrosshairs() {
@@ -1877,6 +1907,7 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
     let onTogglePosition: () -> Void               // ⇅ 回调（替代已删的 onLongPressType）
     var showsTextInputBar: Bool = false
     var onSelectSinglePanePeriod: ((Period) -> Void)?
+    var onSelectSinglePaneIntradayMode: ((PanelId, IntradayChartMode) -> Void)? = nil
     var allowsReturnToDual: Bool = true
     var onReturnToDual: (() -> Void)?
     var periodSwipeController: PeriodSwipeTransitionController? = nil
@@ -2193,6 +2224,7 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
             SinglePanePeriodBar(
                 periods: engine.availableSessionPeriodOrder,
                 currentPeriod: engine.period(of: visiblePanel),
+                intradayMode: engine.intradayMode(of: visiblePanel),
                 onSelectPeriod: { period in
                     if let onSelectSinglePanePeriod {
                         onSelectSinglePanePeriod(period)
@@ -2200,11 +2232,20 @@ struct ChartPanelsContainer<Upper: View, Lower: View>: View {
                         engine.selectSinglePanePeriod(period)
                     }
                 },
+                onSelectIntradayMode: { mode in
+                    if let onSelectSinglePaneIntradayMode {
+                        onSelectSinglePaneIntradayMode(visiblePanel, mode)
+                    } else {
+                        engine.setIntradayMode(mode, for: visiblePanel)
+                    }
+                },
                 onReturnToDual: resolvedReturnToDualAction(for: visiblePanel),
                 isTemporarilyZoomedFromMultiGrid: engine.isTemporarilyZoomedFromMultiGrid,
                 barHeight: singlePanePeriodBarHeight,
                 horizontalLeadingInset: horizontalLeadingInset,
-                horizontalTrailingInset: horizontalTrailingInset
+                horizontalTrailingInset: horizontalTrailingInset,
+                chartSkin: chartSkin,
+                copySanitizationMode: engine.copySanitizationMode
             )
         }
     }

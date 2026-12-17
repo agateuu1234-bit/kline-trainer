@@ -16,6 +16,7 @@ extension ChartContainerView.Coordinator {
         let periodStateRevision: Int
         let crosshairPoint: CGPoint?
         let syncedCrosshairTarget: SyncedCrosshairTarget?
+        let syncedCrosshairState: CrosshairSyncState?
         let drawingsRevision: Int
         let markerCount: Int
         let lastMarkerTick: Int?
@@ -55,6 +56,7 @@ extension ChartContainerView.Coordinator {
             maxVisibleSubCharts: maxVisibleSubCharts,
             paneMode: engine.paneMode,
             period: slotState.period,
+            intradayMode: engine.intradayMode(of: panel),
             visibleCount: slotState.visibleCount,
             offset: slotState.offset,
             candleCount: candleCount,
@@ -77,6 +79,7 @@ extension ChartContainerView.Coordinator {
             periodStateRevision: engine.periodStateRevision,
             crosshairPoint: crosshairPoint,
             syncedCrosshairTarget: activeSynced,
+            syncedCrosshairState: (crosshairPoint == nil) ? syncedCrosshairState : nil,
             drawingsRevision: engine.drawingsRevision,
             markerCount: engine.markers.count,
             lastMarkerTick: engine.markers.last?.globalTick,
@@ -121,6 +124,7 @@ extension ChartContainerView.Coordinator {
             return false
         }
         return !view.renderState.visibleCandles.isEmpty
+            || view.renderState.intradayState != nil
             || engine.allCandles[fingerprint.viewportKey.period]?.isEmpty == true
     }
 
