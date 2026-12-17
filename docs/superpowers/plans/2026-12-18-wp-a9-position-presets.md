@@ -4,9 +4,9 @@
 
 **目标：** 在保留默认 5 档、既有交易/佣金计算与手动确认下单路径的前提下，支持自定义「比例 / 金额 / 股数」仓位快捷档并接入设置持久化与买卖框填入。
 
-**架构：** 在 `KlineTrainerContracts` 新增 `TradePositionPreset` / `TradePositionPresetsConfig`，扩展 `TradeCalculator`、`DisplayTextSanitizer`、`TradeBoxContent`、`TradeBoxView` 与 `SettingsPositionPresetsView`；在 `AppSettings` + `SettingsDAOImpl` 复用 `settings` 键值表持久化（`decodeTolerant` 容错、默认删键），由 `SettingsRoute` / `SettingsPanel`（拆出独立 `EntryRow` 以严守 `< 500` 行源码守卫）挂载编辑页，并在 `TrainingView` 将持久化配置注入 `TradeBoxView`。
+**架构：** 在 `KlineTrainerContracts` 新增 `TradePositionPreset` / `TradePositionPresetsConfig`，扩展 `TradeCalculator`、`DisplayTextSanitizer`、`TradeBoxContent`、`TradeBoxView` 与 `SettingsPositionPresetsView`（配单飞提交状态控制）；在 `AppSettings` + `SettingsDAOImpl` 复用 `settings` 键值表持久化（`decodeTolerant` 容错、默认删键），由 `SettingsRoute` / `SettingsPanel`（拆出独立 `EntryRow` 以严守 `< 500` 行源码守卫）挂载编辑页，并在 `TrainingView` 将持久化配置注入 `TradeBoxView`。
 
-**技术栈：** Swift 6 / SwiftUI / GRDB (`ios/Contracts` + `ios/KlineTrainer.xcodeproj`, iOS 17.6+ & Mac Catalyst)，Swift Testing / XCTest / Mac Catalyst / iOS Simulator。
+**技术栈：** Swift 6 / SwiftUI / GRDB (`ios/Contracts` + `ios/KlineTrainer/KlineTrainer.xcodeproj`, iOS 17.6+ & Mac Catalyst)，Swift Testing / XCTest / Mac Catalyst / iOS Simulator。
 
 **权威依据（W2 阶段，按 `workflow-routing` 不单写 Spec）：**
 - [PROJECT_STATUS.md](../../../PROJECT_STATUS.md)（`WP-A9` 队列与路线 II 边界）
@@ -28,11 +28,11 @@
 
 ## 细化设计决议（Product Precedent & Tradeoffs）
 
-1. **档位容量（`1...5` 档，默认 5 档）：** 备选 A 为无限横向滚动，备选 B 为 `1...5` 档单行按钮条。选定 B（`minCount = 1, maxCount = 5`），确保 iPhone 竖屏与 `compactLandscapeBody` 单行不增高、不遮图；默认值为 `[.ratio(0.2), .ratio(0.4), .ratio(0.6), .ratio(0.8), .ratio(1.0)]`。
-2. **金额档位（`.amount(Double)`）语义：**
-   - **方案 A（目标成交市值 + `maxBuyableShares` 钳位）：** 买入以 `amount / price` 向下取 `100` 股整手，再钳位至 `maxBuyableShares(cash: cash, price: price, fees: fees)`。
-   - **方案 B（严格含费预算）：** `maxBuyableShares(cash: min(amount, cash), price: price, fees: fees)`。
-   - **选定方案 A：** 与既有 `sharesForBuyTier`（`cash * ratio / price` 整手截断 + `limitShares` 钳位）口径一致，`¥50,000 @ ¥10.00` 填入 `5,000` 股而非因 ¥5 佣金缩水至 `4,900` 股，同时 `maxBuyableShares` 保证可用现金临界时绝不超支。卖出按 `amount / price` 向下取整手并钳位至 `holding`（若 `amount / price >= Double(holding)` 且 `holding > 0` 则返 `holding` 允许清仓）。
+1. **档位容量（`1...5` 档，默认 5 档）与窄面板单行适配：** 默认 `[.ratio(0.2), .ratio(0.4), .ratio(0.6), .ratio(0.8), .ratio(1.0)]`（`minCount = 1, maxCount = 5`）。`TradeBoxView` 挂载于 `TrainingView` 活跃面板 `overlay(alignment: .bottom)`（含横屏双屏与 iPad 三列多宫格等窄面板）。档位行采用 `ViewThatFits(in: .horizontal)`：当 5 个不截断标签可放下时单行等宽排列；当面板过窄（如 5 个不同最长合法标签 `¥99,999,999`、`¥99,999,998`、`¥99,999,997`、`10,000,000股`、`9,999,900股`）时自动回退为**仅限该行的可辅助访问水平 `ScrollView(.horizontal, showsIndicators: false)`**（`fixedSize` 按钮完整展示精确标签，不省略成 `...`），以 `.clipped()` 限幅在面板宽度内。**单价、限额、预估与确认钮位于独立非滚动布局行；`zeroFillHint` 仅在触发时按需显示于独立非裁剪文本行，平时不预留空白占位，且出现时绝不遮挡或隐藏单价、确认钮或档位行。**
+2. **金额与自定义比例计算语义（零容差精确十进制预算比较，保留旧默认路径）：**
+   - **默认路径保留：** 配置等于 `.default`（或调用既有 `sharesForBuyTier` / `sharesForSellTier`）时，100% 沿用既有 `PositionTier` 计算与原标签，零改动既有 `TradeCalculator` 报价/佣金/比例方法与 `robustFloor`。
+   - **自定义 `.amount(Double)` 语义：** 选定**方案 A（目标成交市值 + `maxBuyableShares` 钳位）**（相较方案 B 严格含费预算，方案 A 与既有 `sharesForBuyTier` 市值比口吻一致：`¥50,000 @ ¥10` 填入 `5,000` 股，同时经 `maxBuyableShares` 严保买不超现金）。
+   - **零容差权威比较（不用任何 `ulp` 或 `1e-6` 上调窗口）：** 对自定义 `sharesForBuyPreset` / `sharesForSellPreset` 先守卫 `preset.isValid`、`price > 0 && price.isFinite` 及有限域边界（买再以 `maxLots = maxBuyableShares / 100` 限上界；非有限或超金融安全域如极小正价/极大值先经有限比率守卫返回 `0` 或卖出 `holding`）。在有限金融域内，用 Swift 最短往返转换 `Decimal(string: String(x))`（仅依赖 `Foundation.Decimal`，不引入新库，校验非 `nil` 且 `!isNaN`）构建精确十进制预算与整数手名义金额，再通过二分搜寻 `lots in 0...maxLots` 找到满足 `Decimal(lots * 100) * priceDec <= budgetDec` 的最大整手（卖出 `.ratio` 比较 `Decimal(lots * 100) <= Decimal(holding) * ratioDec`；卖出 `.amount` 先查 `Decimal(holding) * priceDec <= amountDec` 决定是否允许奇数持仓全清，否则按整手二分）。由此：**无任何向上容差**——`cash = 100_000.0.nextDown`（或 `99_999.9999`）@ `1%` / `price = 10` 严格返回 `0` 股，同时 `10_000 * 0.29` vs `1000 * 2.9` 与 `290` vs `1000 * 0.29` 等真实十进制等值精确匹配不误减手。
 3. **编辑粒度、标签一致性与默认标签保留：**
    - **比例：** 编辑范围为整数 **`1% ... 100%`**（`1%` 步进，内部存 `Double(pct) / 100.0`，范围 `0.01...1.00`）。当整套配置等于 `.default` 时，`TradeBoxContent` 严格保留 `"1/5"`, `"2/5"`, `"3/5"`, `"4/5"`, `"全仓"`/`"清仓"`（中性词 `"满配"`/`"归零"`）；自定义配置下各比例按保存值精确渲染为 `"\(pct)%"`（`1.00` 仍渲染 `"全仓"`/`"清仓"` 或 `"满配"`/`"归零"`），确保展示值与保存值完全一致。
    - **金额：** 编辑范围为整数 **`100 ... 100_000_000` 元**（`1` 元整数粒度，`rounded()` 存整数元，禁用科学计数/十六进制/小数误差）。标签与保存值严格一致：整万显示 `"¥X万"`，其余整千且 `>= 10_000` 显示 `"¥X.X万"`，其余按千分位精确显示 `"¥12,345"`（不截断精度）；脱敏模式去 `"¥"`。
@@ -40,18 +40,20 @@
 4. **重复项处理（明确双层规则）：**
    - **编辑提交层：** `SettingsPositionPresetsView` 校验是否存在规范化后相等的重复项；若重复则阻断保存并提示「存在重复快捷档，请修改后再保存」。
    - **持久化容错层：** `TradePositionPresetsConfig.normalized()` 与 `decodeTolerant` 对历史/外部脏 JSON 执行**保序去重**（保留首个合法规范化项），丢弃非法项后截断至 `5` 档；若为空则回退 `.default`（不误报 `dbCorrupted`）。
-5. **数值安全（`robustFloor` 前置防 Trap 守卫）：** `TradeCalculator` 计算 `quotient` 后，调用 `robustFloor` 前必须先校验 `price > 0 && price.isFinite`、`quotient.isFinite && quotient >= 0 && quotient < Double(Int.max)`（卖出若 `quotient >= Double(holding)` 直接返 `holding`，绕开无谓大数转 `Int` trap）。
-6. **UI 反馈：** 快捷档计算结果为 `0` 股时不禁用按钮，点击后置 `qty = 0` 并展示内联轻量提示（如 `"当前不足 1 手（100 股）"`，脱敏后 `"可用不足 100 份"`），`confirm` 保持禁用；`−100`/`+100`/键盘编辑时清除该提示。
+5. **数值安全与编辑器单飞回滚机制：**
+   - `TradeCalculator` 计算前须守卫 `price > 0 && price.isFinite`、`preset.isValid` 及受控金融域（超出 `Decimal` 安全范围的极端值按有限比率上/下界提前返回 `0` 或 `holding`，绝不触发 `Decimal` 溢出或 `Int` trap）。
+   - `SettingsPositionPresetsView` 复用项目既有单飞提交通道（`@MainActor @Observable` 编辑器提交控制器 + `isSubmitting` 排他锁，**同一时刻至多 1 次保存**），提交前检查 `settings.loadError == nil`（阻断态绝不触达 DAO），失败时展示错误、将草稿回滚至 `settings.settings.positionPresetsConfig`，重试可正常提交。
+6. **UI 反馈：** 快捷档计算结果为 `0` 股时不禁用按钮，点击后置 `qty = 0` 并按需展示非裁剪内联提示（如 `"当前不足 1 手（100 股）"`，脱敏后 `"可用不足 100 份"`），`confirm` 保持禁用；`−100`/`+100`/键盘编辑时清除该提示。
 
 ---
 
 ## Review Focus
 
-1. **卖出印花税 + 佣金边界与整手阈值精度：** 高费率/最低 5 元佣金 + `0.05%` 印花税下，`quoteSell` 净现金负值拦截；`999.99 / 10.00 -> 0` vs `1000.00 / 10.00 -> 100` 及浮点下溢（如 `3000.0 / 3.0`）整手精度（Task 2）。
-2. **`robustFloor` 极端/非有限值防崩溃：** `.nan`、`±.infinity`、`Double.greatestFiniteMagnitude`、极小正价 `Double.leastNonzeroMagnitude` 必须在转 `Int` 前安全返回 `0`（或卖出返 `holding`）（Task 2）。
-3. **编辑粒度、标签一致与重复/脏数据：** 保存值与标签无精度丢失、默认 5 档原标签保留、编辑重复拦截 vs `decodeTolerant` 保序去重与空列表兜底（Task 1, Task 3, Task 6）。
-4. **设置保存失败回滚与源码守卫：** `SettingsStore.update` 抛错或 `loadError != nil` 时草稿回滚且内存不污染；`SettingsPanel.swift` 保持 `< 500` 行及 `TrainingViewShellSourceGuardTests` 全绿（Task 4, Task 5, Task 6）。
-5. **隐身皮肤与脱敏穷举：** 4 皮肤 × 2 脱敏模式 × 3 种预设全枚举纯单测，确保零红绿泄露、零 `¥`/`股`/`全仓`/`清仓` 泄露（Task 3）。
+1. **自定义边界与零容差十进制整手精度：** 自定义预设禁用任何向上容差（含 `1e-6` 与 `8 * ulp`），改用受界校验的 `Decimal(string: String(x))` 精确预算比较 + 非法预设拒绝，覆盖 `100_000.0.nextDown` / `99_999.9999 @ 1% / ¥10 -> 0`、精确整手 `100`、十进制等值 `10_000 * 0.29 / 2.9 -> 1000`、`amount = 290 @ ¥0.29 -> 1000` 及印花税+佣金卖出边界（Task 2）。
+2. **极端/非有限值防崩溃与溢出守卫：** `.nan`、`±.infinity`、`Double.greatestFiniteMagnitude`、极小正价 `Double.leastNonzeroMagnitude` 必须在转换与整手计算前安全返回 `0`（或卖出返 `holding`）（Task 2）。
+3. **窄面板单行适配与无遮挡：** 在最窄支持面板（横屏双屏半屏、iPad 三列网格）下以 5 个不同最长合法标签实测水平可滚动不裁字，并在低现金买不足 1 手或小持仓（如 `holding = 50` 点 `50%`）零股态下实测 `zeroFillHint` 与单价/确认/行均可见（Task 5 & §A.4）。
+4. **编辑器单飞保存失败恢复与拦截：** 经实际编辑器提交路径验证并发单飞阻断、写失败回滚草稿 + 报错 + 重载不变 + 重试成功，以及 `loadError != nil` 时不触达 DAO；`SettingsPanel.swift` 保持 `< 500` 行及 `TrainingViewShellSourceGuardTests` 全绿（Task 6）。
+5. **默认标签与隐身皮肤穷举：** `.default` 100% 保留原 5 档标签与行为；4 皮肤 × 2 脱敏模式 × 3 种预设全枚举单测零红绿/敏感词泄露（Task 3）。
 
 ---
 
@@ -77,6 +79,7 @@
   - `ios/Contracts/Tests/KlineTrainerContractsTests/UI/DisplayTextSanitizerTests.swift`
   - `ios/Contracts/Tests/KlineTrainerContractsTests/UI/TradeBoxContentTests.swift`
   - `ios/Contracts/Tests/KlineTrainerContractsTests/UI/SettingsPanelContentTests.swift`
+  - `ios/Contracts/Tests/KlineTrainerContractsTests/UI/SettingsPositionPresetsViewTests.swift`（New，测试编辑器真实提交流程、单飞排他与失败回滚）
 
 ---
 
@@ -87,7 +90,7 @@
 - Test: `ios/Contracts/Tests/KlineTrainerContractsTests/Models/TradePositionPresetTests.swift`
 
 **Interfaces:**
-- Produces: `TradePositionPresetKind`, `TradePositionPreset` (`.ratio(Double)`, `.amount(Double)`, `.shares(Int)`), `TradePositionPresetsConfig` (`static let default`, `static let minCount = 1`, `static let maxCount = 5`, `func normalized() -> Self`, `func encodeJSONString() -> String?`, `static func decodeTolerant(from raw: String?) -> Self`)
+- Produces: `TradePositionPresetKind`, `TradePositionPreset` (`.ratio(Double)`, `.amount(Double)`, `.shares(Int)`, `var isValid: Bool`), `TradePositionPresetsConfig` (`static let default`, `static let minCount = 1`, `static let maxCount = 5`, `func normalized() -> Self`, `func encodeJSONString() -> String?`, `static func decodeTolerant(from raw: String?) -> Self`)
 
 - [ ] **Step 1: Write the failing test**
 在 `TradePositionPresetTests.swift` 编写测试：
@@ -100,7 +103,7 @@ Run: `swift test --package-path ios/Contracts --disable-sandbox --filter TradePo
 Expected: FAIL
 
 - [ ] **Step 3: Implement `TradePositionPreset.swift`**
-使用显式 `{ "kind": ..., "value": ... }` 编码结构实现 `TradePositionPreset` 与 `TradePositionPresetsConfig`（含 `isDefault` 判断、`normalized()` 保序去重及范围归一化）。
+使用显式 `{ "kind": ..., "value": ... }` 编码结构实现 `TradePositionPreset`（`isValid` 校验：`.ratio` 有限且在 `0.01...1.00`、`.amount` 为 `100...100_000_000` 整数元、`.shares` 为 `100...10_000_000` 且 `100` 整手）与 `TradePositionPresetsConfig`（含 `isDefault` 判断、`normalized()` 范围归一化/非法丢弃/保序去重及截断兜底）。
 
 - [ ] **Step 4: Run test to verify it passes**
 Run: `swift test --package-path ios/Contracts --disable-sandbox --filter TradePositionPresetTests`
@@ -118,24 +121,26 @@ Expected: PASS
 - Test: `ios/Contracts/Tests/KlineTrainerContractsTests/TradeCalculatorTests.swift`
 
 **Interfaces:**
-- Consumes: `TradePositionPreset`, `FeeSnapshot`, 既有 `maxBuyableShares`, `quoteBuy`, `quoteSell`, `robustFloor`, `shareLotSize`（**既有方法签名与实现零修改**）
+- Consumes: `TradePositionPreset`, `FeeSnapshot`, 既有 `maxBuyableShares`, `quoteBuy`, `quoteSell`, `shareLotSize`（**既有方法签名与实现——含 `robustFloor`、`sharesForBuyTier`、`sharesForSellTier`——零修改**）
 - Produces:
   - `public static func sharesForBuyPreset(cash: Double, price: Double, preset: TradePositionPreset, fees: FeeSnapshot) -> Int`
   - `public static func sharesForSellPreset(holding: Int, price: Double, preset: TradePositionPreset) -> Int`
 
 - [ ] **Step 1: Write the failing test**
 在 `TradeCalculatorTests.swift` 新增测试（不弱化既有测试）：
-  - `sharesForBuyPreset`：比例与既有 `sharesForBuyTier` 对齐且受 `maxBuyableShares` 钳位；金额方案 A 整手截断与买费临界钳位（`cash = 1005` vs `1004.99` @ `price = 10`, `min5 = true`）；整手阈值精度（`999.99 / 10.0 -> 0`、`1000.00 / 10.0 -> 100`、FP 下溢 `robustFloor` 边界）；
-  - `sharesForSellPreset`：比例/金额/股数整手截断，奇股 `holding = 150` 时 `100%` / `200股` / 超持仓金额返 `150`；
-  - 极端/非有限值防 trap：`.nan`、`±.infinity`、`Double.greatestFiniteMagnitude`、`Double.leastNonzeroMagnitude` 入 `sharesForBuyPreset`/`sharesForSellPreset` 均安全返回 `0`（或合法上限 `holding`），不崩溃；
-  - 显式 `quoteSell` 联动边界：用 `sharesForSellPreset` 输出喂给 `quoteSell`，校验 `0.05%` 印花税 + 佣金（含最低 5 元触发）扣减，以及极低持仓市值导致 `cash + proceeds < 0` 时 `quoteSell` 返回 `.failure(.insufficientCash)`。
+  - `sharesForBuyPreset`：合法比例/整数金额（`>= 100`）对齐精确整手并受 `maxBuyableShares` 钳位（`cash = 1005` vs `1004.99` @ `price = 10`, `min5 = true`）；
+  - **零容差边界与十进制等值：** 精确整手 `cash = 100_000, .ratio(0.01), price = 10 -> 100`、`amount = 1000, price = 10 -> 100`；十进制等值不误截断 `cash = 10_000, .ratio(0.29), price = 2.9 -> 1000`、`amount = 290, price = 0.29 -> 1000`；**严格零容差不超买**：`cash = 100_000.0.nextDown, .ratio(0.01), price = 10 -> 0`、`cash = 99_999.9999, .ratio(0.01), price = 10 -> 0`、`amount = 999, price = 10 -> 0`；
+  - **拒绝非法预设：** `.ratio(0)` / `.ratio(-0.1)` / `.ratio(1.2)` / `.ratio(.nan)`、`.amount(0)` / `.amount(99)` / `.amount(999.5)` / `.amount(-100)`、`.shares(50)` / `.shares(150)` / `.shares(-100)` 均直接返回 `0`；
+  - `sharesForSellPreset`：比例/金额/股数整手截断，奇股 `holding = 150` 时 `100%` / `200股` / `amount = 1500 @ ¥10` 返 `150`，而 `amount = 1499 @ ¥10` 返 `100` 不整清；
+  - 极端/非有限值防 trap：`.nan`、`±.infinity`、`Double.greatestFiniteMagnitude`、`Double.leastNonzeroMagnitude` 均安全返回 `0`（或合法 `holding`）；
+  - 显式 `quoteSell` 联动边界：用 `sharesForSellPreset` 输出喂给 `quoteSell`，校验 `0.05%` 印花税 + 佣金（含最低 5 元）扣减及 `cash + proceeds < 0` 拦截。
 
 - [ ] **Step 2: Run test to verify it fails**
 Run: `swift test --package-path ios/Contracts --disable-sandbox --filter TradeCalculatorTests`
 Expected: FAIL
 
-- [ ] **Step 3: Implement `sharesForBuyPreset` & `sharesForSellPreset`**
-严格前置守卫 `isFinite` 与 `< Double(Int.max)` 后再调用 `robustFloor`，复用 `maxBuyableShares` 保证零超支；不动任何既有方法。
+- [ ] **Step 3: Implement `sharesForBuyPreset`, `sharesForSellPreset` & bounded canonical `Decimal` helper**
+新增私有辅助（`canonicalDecimal(_:)` + 整数整手二分比较 `Decimal(lots * 100) * priceDec <= budgetDec`），先守卫 `preset.isValid` 与有限域边界后再算，零容差且完全不动既有报价、`robustFloor` 与 `sharesForBuyTier`/`sharesForSellTier`。
 
 - [ ] **Step 4: Run test to verify it passes**
 Run: `swift test --package-path ios/Contracts --disable-sandbox --filter TradeCalculatorTests`
@@ -172,7 +177,7 @@ Run: `swift test --package-path ios/Contracts --disable-sandbox --filter "Displa
 Expected: FAIL
 
 - [ ] **Step 3: Implement `DisplayTextSanitizer` & `TradeBoxContent` extensions**
-保留原 `fillShares(_ tier:)` / `tierLabels` 兼容调用；按决议 3 实现精确且与保存值一致的格式化与中性词映射。
+`positionPresets == .default` 时 `TradeBoxContent.fillShares(_ preset:)` 与 `presetItems` 直接委托既有 `sharesForBuyTier` / `sharesForSellTier` 与 `tierLabels`，100% 保留默认路径与老标签；自定义配置走 `sharesForBuyPreset` / `sharesForSellPreset` 与决议 3 精确标签。
 
 - [ ] **Step 4: Run test to verify it passes**
 Run: `swift test --package-path ios/Contracts --disable-sandbox --filter "DisplayTextSanitizerTests|TradeBoxContentTests"`
@@ -220,14 +225,15 @@ Expected: PASS
 - Test: `ios/Contracts/Tests/KlineTrainerContractsTests/UI/TradeBoxContentTests.swift`（补充连续切换填入 + 零股提示清除逻辑验证）
 
 - [ ] **Step 1: Write the failing test**
-在 `TradeBoxContentTests.swift` 补充验证：从零股提示态切换到有效快捷档或手动输入有效股数时，`zeroFillHint` 为 `nil` 且不改变 `confirm` 前的手动确认原则。
+在 `TradeBoxContentTests.swift` 补充验证：从零股提示态切换到有效快捷档或手动输入有效股数时，`zeroFillHint` 为 `nil` 且不改变 `confirm` 前的手动确认原则；验证 5 个不同最长合法标签（`¥99,999,999`、`¥99,999,998`、`¥99,999,997`、`10,000,000股`、`9,999,900股`）的 `presetItems` 生成，并在对应低资金买入态（`cash = 500, price = 10`）或小持仓卖出态（`holding = 50` 含比例档 `50%`）下验证 `zeroFillHint` 触发与可确认状态分离。
 
 - [ ] **Step 2: Run test to verify it fails**
 Run: `swift test --package-path ios/Contracts --disable-sandbox --filter TradeBoxContentTests`
 Expected: FAIL
 
 - [ ] **Step 3: Update `TradeBoxView.swift` & `TrainingView.swift`**
-  - `TradeBoxView` 接入 `positionPresets: TradePositionPresetsConfig = .default`，将 `portraitBody` 与 `compactLandscapeBody` 快捷行切换为 `live.presetItems`（保留单行紧凑排版与皮肤 `tint`），点击仅 `setQty(item.shares)` 并更新 `zeroFillHint`，绝不调用 `onConfirm`；手动增减或输入时清除 `zeroFillHint`。
+  - `TradeBoxView` 接入 `positionPresets: TradePositionPresetsConfig = .default`，在 `portraitBody` 与 `compactLandscapeBody` 将快捷行替换为基于 `ViewThatFits(in: .horizontal)` 的自适应单行控件：放得下时等宽单行展示 `live.presetItems`；窄面板放不下时自动切为 `ScrollView(.horizontal, showsIndicators: false)` 内单行不截断按钮（支持辅助功能横向滚达全部 5 档，`.clipped()` 限幅不撑破面板）。
+  - 点击档位仅 `setQty(item.shares)` 并按需更新 `zeroFillHint`（`zeroFillHint == nil` 时不渲染占位空间），绝不调用 `onConfirm`；单价、限额、预估与确认钮布局独立保护，不因长标签或提示行隐藏。
   - `TrainingView.swift` 向 `TradeBoxView` 传入 `positionPresets: lifecycle.coordinator.settings.settings.positionPresetsConfig`；不改 `TrainingView.init`、`TradeConfirmGuard.apply` 及 `TradeActionBar.swift`。
 
 - [ ] **Step 4: Run test to verify it passes（含 `TrainingViewShellSourceGuardTests`）**
@@ -239,7 +245,7 @@ Expected: PASS
 
 ---
 
-### Task 6: `SettingsRoute`、`SettingsPanel` 与 `SettingsPositionPresetsView` 设置编辑及回滚
+### Task 6: `SettingsRoute`、`SettingsPanel` 与 `SettingsPositionPresetsView` 设置编辑及单飞回滚
 
 **Files:**
 - Modify: `ios/Contracts/Sources/KlineTrainerContracts/UI/SettingsRoute.swift`
@@ -247,31 +253,35 @@ Expected: PASS
 - Modify: `ios/Contracts/Sources/KlineTrainerContracts/UI/SettingsPanelContent.swift`
 - Create: `ios/Contracts/Sources/KlineTrainerContracts/UI/SettingsPositionPresetsView.swift`
 - Test: `ios/Contracts/Tests/KlineTrainerContractsTests/UI/SettingsPanelContentTests.swift`
+- Create Test: `ios/Contracts/Tests/KlineTrainerContractsTests/UI/SettingsPositionPresetsViewTests.swift`
 
 **Interfaces:**
 - Consumes: `SettingsStore.update`, `SettingsStore.loadError`, `TradePositionPresetsConfig`, `DisplayTextSanitizer`
-- Produces: `SettingsRoute.positionPresets`, `SettingsPositionPresetsEntryRow`, `SettingsPositionPresetsView`, `SettingsPanelContent.positionPresetsSummary(for:)` 与输入校验纯函数
+- Produces: `SettingsRoute.positionPresets`, `SettingsPositionPresetsEntryRow`, `PositionPresetsEditorController`（单飞提交、失败回滚与 `loadError` 守卫）, `SettingsPositionPresetsView`, `SettingsPanelContent.positionPresetsSummary(for:)` 与输入校验纯函数
 
 - [ ] **Step 1: Write the failing test**
-在 `SettingsPanelContentTests.swift` 增加：
-  - `positionPresetsSummary` 默认显示 `"默认 5 档"`，自定义显示 `"自定义 N 档"`；
-  - 比例/金额/股数文本输入解析与粒度校验（`1...100` 整数 `%`、`100...100_000_000` 整数元、`100` 整手股数、拒非整手/小数/越界/科学计数）、重复档位检测返回明确报错且阻断保存。
+  - 在 `SettingsPanelContentTests.swift` 增加：`positionPresetsSummary` 默认显示 `"默认 5 档"`、自定义显示 `"自定义 N 档"`；比例/金额/股数文本解析与粒度校验（`1...100` 整数 `%`、`100...100_000_000` 整数元、`100` 整手股数、拒非整手/小数/越界/科学计数）及重复档位报错。
+  - 在 `SettingsPositionPresetsViewTests.swift`（采用 `LockedGatedSettingsDAO` / `StubSettingsDAO`）经**实际编辑器提交路径** `PositionPresetsEditorController` 测试：
+    1. **单飞互斥：** 首笔保存门控挂起期间，重入保存被 `isSubmitting` 阻断，避免乱序覆盖更新后草稿；
+    2. **确定性写失败恢复：** 初始持久化配置 `A` → 编辑草稿为 `B` → 触发实际保存且 DAO 抛错 → 断言暴露失败提示、`draft` 立即回滚为 `A`、`store.settings.positionPresetsConfig == A` 且 `try dao.loadSettings().positionPresetsConfig == A`；
+    3. **失败后重试成功：** 清除 DAO 故障 → 改草稿为 `C` 并触发保存 → 断言成功、`draft == C`、`store == C`、`dao == C` 且错误清除；
+    4. **阻断加载态保护：** `SettingsStore` 初始化 `loadError != nil` 时触发实际保存 → 报错提示且 `dao.saveSettings` 调用计数严格为 `0`。
 
 - [ ] **Step 2: Run test to verify it fails**
-Run: `swift test --package-path ios/Contracts --disable-sandbox --filter SettingsPanelContentTests`
+Run: `swift test --package-path ios/Contracts --disable-sandbox --filter "SettingsPanelContentTests|SettingsPositionPresetsViewTests"`
 Expected: FAIL
 
 - [ ] **Step 3: Implement `SettingsRoute`, `SettingsPanel`, `SettingsPanelContent`, `SettingsPositionPresetsView`**
   - `SettingsRoute` 加 `case positionPresets`。
-  - `SettingsPanel.swift` 仅在 `tradingAndCapitalSection` 插入 `NavigationLink(value: SettingsRoute.positionPresets) { SettingsPositionPresetsEntryRow(settings: dependencies.settings) }` 并在 `destinationView` 加 `case .positionPresets`（确保文件仍 `< 500` 行，不改 `Dependencies` / `Actions` 签名）。
-  - `SettingsPositionPresetsView`（`< 500` 行，遵守安全 `Binding` 守卫规范）支持 `1...5` 档增删改与「恢复默认 5 档」；保存前校验粒度与无重复；若 `settings.loadError != nil` 或 `settings.update` 抛错，**将编辑草稿回滚至 `settings.settings.positionPresetsConfig`** 并提示错误 Toast。
+  - `SettingsPanel.swift` 仅在 `tradingAndCapitalSection` 插入 `NavigationLink(value: SettingsRoute.positionPresets) { SettingsPositionPresetsEntryRow(settings: dependencies.settings) }` 并在 `destinationView` 加 `case .positionPresets`（确保文件 `< 500` 行，不改 `Dependencies` / `Actions` 签名）。
+  - `SettingsPositionPresetsView`（`< 500` 行，遵守安全 `Binding` 守卫）与 `PositionPresetsEditorController` 支持 `1...5` 档增删改与「恢复默认 5 档」；按钮提交统一走单飞 `saveDraft()` / `resetToDefault()`，保存期间禁用重复提交，`loadError != nil` 禁用写操作，失败即回滚草稿并弹错，重试可恢复。
 
 - [ ] **Step 4: Run tests to verify pass（含全部 Settings 源码守卫）**
-Run: `swift test --package-path ios/Contracts --disable-sandbox --filter "SettingsPanelContentTests|SettingsDrawingDefaultsSourceGuardTests|SettingsChartIndicatorsSourceGuardTests|SettingsServerViewSourceGuardTests"`
+Run: `swift test --package-path ios/Contracts --disable-sandbox --filter "SettingsPanelContentTests|SettingsPositionPresetsViewTests|SettingsDrawingDefaultsSourceGuardTests|SettingsChartIndicatorsSourceGuardTests|SettingsServerViewSourceGuardTests"`
 Expected: PASS
 
 - [ ] **Step 5: Commit**
-`git add ios/Contracts/Sources/KlineTrainerContracts/UI/SettingsRoute.swift ios/Contracts/Sources/KlineTrainerContracts/UI/SettingsPanel.swift ios/Contracts/Sources/KlineTrainerContracts/UI/SettingsPanelContent.swift ios/Contracts/Sources/KlineTrainerContracts/UI/SettingsPositionPresetsView.swift ios/Contracts/Tests/KlineTrainerContractsTests/UI/SettingsPanelContentTests.swift`
+`git add ios/Contracts/Sources/KlineTrainerContracts/UI/SettingsRoute.swift ios/Contracts/Sources/KlineTrainerContracts/UI/SettingsPanel.swift ios/Contracts/Sources/KlineTrainerContracts/UI/SettingsPanelContent.swift ios/Contracts/Sources/KlineTrainerContracts/UI/SettingsPositionPresetsView.swift ios/Contracts/Tests/KlineTrainerContractsTests/UI/SettingsPanelContentTests.swift ios/Contracts/Tests/KlineTrainerContractsTests/UI/SettingsPositionPresetsViewTests.swift`
 
 ---
 
@@ -288,7 +298,7 @@ Expected: PASS
 3. **增量质量与 Diff 检查：** `scripts/quality-check.sh --incremental --swift --shell --base origin/main --enforce-mode lint`、`git diff --stat origin/main`、`git diff --check origin/main`。
 4. **iOS Simulator 构建与无用户数据实证：**
    - `xcodebuild build -project ios/KlineTrainer/KlineTrainer.xcodeproj -scheme KlineTrainer -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO`（`Sources/` 0 警告）。
-   - 在**临时孤立 SHA 归档**内运行临时 XCUITest 与无用户隐私数据的测试夹具截屏（不在主工作区或 PR 提交任何永久 XCUITest 工程/工具）：以预算可控的**代表性路径**覆盖 iPhone 竖屏、iPhone 紧凑横屏、iPad 弹窗与 4 套皮肤 × 2 种脱敏模式（默认 5 档、自定义混合档保存与重启恢复、点击填入不成交、手动改数确认、不足 1 手提示）。
+   - 在**临时孤立 SHA 归档**内运行临时 XCUITest 与无用户隐私数据的测试夹具截屏（不在主工作区或 PR 提交任何永久 XCUITest 工程/工具）：以预算可控的**代表性路径**覆盖 iPhone 竖屏、iPhone 紧凑横屏双屏、iPad 三列多宫格/弹窗与 4 套皮肤 × 2 种脱敏模式；**必须包含最窄受支持面板宽度下 5 个不同最长合法标签（`¥99,999,999`、`¥99,999,998`、`¥99,999,997`、`10,000,000股`、`9,999,900股`）的正常填入态及低资金/小持仓（如 `holding = 50` 点 `50%`）`zeroFillHint` 态的渲染与辅助功能横向滚动实证，确认单价、确认钮与按需提示行互不遮挡/隐藏**，以及默认 5 档、自定义混合档保存与重启恢复、点击填入不成交、手动改数确认链路。
 5. **强制独立门禁与合并要求：**
    - 编码前：**独立 L2 Plan Review `PASS`**；
    - 交付前：**独立 Product Experience Review（视觉与交互）`PASS`** + **独立 L2 Pre-PR Review `PASS`**；
@@ -300,4 +310,4 @@ Expected: PASS
 - [ ] **设置编辑、重复拦截与重启恢复：** 在「设置 → 交易与资金 → 仓位快捷档」配置比例（如 `25%`）、金额（如 `50000` 元）、股数（如 `500` 股），输入重复或非整手股数时有清晰提示；杀掉 App 重启后配置仍在。
 - [ ] **快捷填入不成交与手动改数：** 局内点选快捷档仅填入数量框，不会直接成交；点击 `−100`/`+100` 或键盘修改后再点确认才下单。
 - [ ] **整手、不超支与零股提示：** 金额/股数超可用资金时自动钳位；不足 1 手时点击档位显示「不足 1 手」提示且确认钮保持禁用；奇数持仓点「清仓」或足额卖出档可全清。
-- [ ] **皮肤与脱敏及版面：** 隐身皮肤 + 中性术语下无 `¥`/`股`/`全仓`/`清仓` 及红绿泄露；iPhone 横竖屏与 iPad 弹窗单行显示完整、无遮挡。
+- [ ] **皮肤与脱敏及版面：** 隐身皮肤 + 中性术语下无 `¥`/`股`/`全仓`/`清仓` 及红绿泄露；iPhone 横竖屏双屏与 iPad 多宫格窄面板下快捷档单行完整可读（超宽时支持横向滚动），单价、确认钮与零股提示均不被遮挡。
