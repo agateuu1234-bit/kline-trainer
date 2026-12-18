@@ -285,6 +285,36 @@ extension TrainingSessionCoordinator {
     func buildSettlementRecord(engine: TrainingEngine, file: TrainingSetFile, meta: TrainingSetMeta) -> TrainingRecord {
         let starting = engine.initialCapital
         let (year, month) = Self.startYearMonth(from: meta.startDatetime)
+        let buyCount = engine.tradeOperations.filter { $0.direction == .buy }.count
+        let sellCount = engine.tradeOperations.filter { $0.direction == .sell }.count
+        if engine.ledgerMode == .v3Versioned {
+            let closingCash = LedgerNumericBounds.normalizedZero(engine.cashBalance)
+            let profit = LedgerNumericBounds.normalizedZero(closingCash - starting)
+            let returnRate = starting > 0 ? LedgerNumericBounds.normalizedZero(profit / starting) : 0.0
+            let maxDrawdown = LedgerNumericBounds.normalizedZero(
+                Self.drawdownRatio(absolute: engine.drawdown.maxDrawdown, peak: engine.drawdown.peakCapital)
+            )
+            return TrainingRecord(
+                id: nil,
+                trainingSetFilename: file.filename,
+                trainingSetSchemaVersion: file.schemaVersion,
+                createdAt: now(),
+                stockCode: meta.stockCode,
+                stockName: meta.stockName,
+                startYear: year,
+                startMonth: month,
+                totalCapital: starting,
+                profit: profit,
+                returnRate: returnRate,
+                maxDrawdown: maxDrawdown,
+                buyCount: buyCount,
+                sellCount: sellCount,
+                feeSnapshot: engine.fees,
+                finalTick: engine.tick.globalTickIndex,
+                closingCash: closingCash,
+                writerVersion: LedgerWriterVersion.v1ExactCash
+            )
+        }
         return TrainingRecord(
             id: nil,
             trainingSetFilename: file.filename,
@@ -300,8 +330,8 @@ extension TrainingSessionCoordinator {
             maxDrawdown: Self.drawdownRatio(
                 absolute: engine.drawdown.maxDrawdown, peak: engine.drawdown.peakCapital
             ),
-            buyCount: engine.tradeOperations.filter { $0.direction == .buy }.count,
-            sellCount: engine.tradeOperations.filter { $0.direction == .sell }.count,
+            buyCount: buyCount,
+            sellCount: sellCount,
             feeSnapshot: engine.fees,
             finalTick: engine.tick.globalTickIndex
         )

@@ -185,6 +185,9 @@ public final class TrainingEngine {
     public let allCandles: [Period: [KLineCandle]]
     public let fees: FeeSnapshot
     public let initialCapital: Double
+    public let ledgerMode: LedgerSemanticMode
+    public let playableStartTick: Int
+    public internal(set) var lastForceCloseFailure: LedgerFailureReason?
 
     private let animators: (upper: DecelerationAnimator, lower: DecelerationAnimator)
     @ObservationIgnored private let decelerationDriverFactory: (@escaping @MainActor (CGFloat) -> Bool) -> FrameDriving
@@ -273,6 +276,8 @@ public final class TrainingEngine {
         initialMultiGridWindowStartIndex: Int? = nil,
         initialGlobalPeriodOrderBaseline: [Period]? = nil,
         initialGlobalMultiGridConfigBaseline: MultiGridLayoutConfig? = nil,
+        ledgerMode: LedgerSemanticMode = .v2Legacy,
+        playableStartTick: Int? = nil,
         decelerationDriverFactory: @escaping (@escaping @MainActor (CGFloat) -> Bool) -> FrameDriving = { onTick in
             RealFrameDriver(onTick: onTick)
         }
@@ -309,19 +314,16 @@ public final class TrainingEngine {
         self.allCandles = allCandles
         self.fees = flow.feeSnapshot                 // D1
         self.initialCapital = initialCapital
+        self.ledgerMode = ledgerMode
+        self.playableStartTick = Self.validatedPlayableStartTick(playableStartTick, flow: flow, startTick: startTick)
 
         self.tick = TickEngine(maxTick: maxTick, initialTick: startTick)  // D5（前置已保证 startTick 在范围内，无 clamp）
         self.position = initialPosition
         self.cashBalance = initialCashBalance
-        // D3：drawdown seeding（peak = 起始总资金，modules L1604）+ 用 update 把「当前回撤」并入
-        // maxDrawdown，避免低报（codex R2-F1 + R5-F1）。fresh 局 dd=0；resume 局当前回撤 > 携带值时纠正。
         let startPrice = TrainingEngine.price(in: allCandles, atTick: startTick)
-        let startTotal = initialCashBalance + Double(initialPosition.shares) * startPrice
-        var seededDrawdown = DrawdownAccumulator(
-            peakCapital: max(initialDrawdown.peakCapital, initialCapital, startTotal),   // R6-F3：含声明基线 initialCapital
-            maxDrawdown: initialDrawdown.maxDrawdown)
-        seededDrawdown.update(currentCapital: startTotal)   // peak>startTotal 时把当前回撤并入 maxDrawdown
-        self.drawdown = seededDrawdown
+        self.drawdown = LedgerKernel.seededDrawdown(
+            initialCapital: initialCapital, initialCashBalance: initialCashBalance,
+            initialPosition: initialPosition, markPrice: startPrice, initialDrawdown: initialDrawdown, mode: ledgerMode)
         self.markers = initialMarkers
         // P1a Task 12（Z1）：`loadedDrawingsLossy` = 携带的完整有损集（含 unknownRaw）；`drawings` 是其已知投影。
         // 用局部变量而非读回 `self.loadedDrawingsLossy`（@Observable 宏访问器需 self 全初始化后才可读）。
@@ -420,7 +422,9 @@ public final class TrainingEngine {
         initialMultiGridConfig: MultiGridLayoutConfig? = nil,
         initialMultiGridWindowStartIndex: Int? = nil,
         initialGlobalPeriodOrderBaseline: [Period]? = nil,
-        initialGlobalMultiGridConfigBaseline: MultiGridLayoutConfig? = nil
+        initialGlobalMultiGridConfigBaseline: MultiGridLayoutConfig? = nil,
+        ledgerMode: LedgerSemanticMode = .v2Legacy,
+        playableStartTick: Int? = nil
     ) throws -> TrainingEngine {
         // 内部建 flow，先验 maxTick>=0 —— 杜绝外部非法 flow 在读 allowedTickRange 时 trap（final-R8-F1）。
         let maxTick: Int
@@ -470,10 +474,11 @@ public final class TrainingEngine {
         }
         // 钱字段 finite + 非负——`startTotal`/`currentTotalCapital`/`returnRate`/drawdown 数学的前置；
         // resume 状态可能 NaN/Inf 污染（codex final-R4-F2）。
-        guard initialCapital.isFinite, initialCapital >= 0,
+        guard initialCapital.isFinite, ledgerMode == .v3Versioned ? initialCapital > 0 : initialCapital >= 0,
               initialCashBalance.isFinite, initialCashBalance >= 0,
               initialDrawdown.peakCapital.isFinite, initialDrawdown.peakCapital >= 0,
-              initialDrawdown.maxDrawdown.isFinite, initialDrawdown.maxDrawdown >= 0 else {
+              initialDrawdown.maxDrawdown.isFinite, initialDrawdown.maxDrawdown >= 0,
+              playableStartTick.map({ $0 >= 0 && $0 <= startTick }) ?? true else {
             throw AppError.trainingSet(.emptyData)
         }
         // final-R6-F1：两个面板周期必须有非空 candle 数据——`buildRenderState` 读 `allCandles[panel.period]!`
@@ -498,7 +503,8 @@ public final class TrainingEngine {
             initialMultiGridConfig: initialMultiGridConfig,
             initialMultiGridWindowStartIndex: initialMultiGridWindowStartIndex,
             initialGlobalPeriodOrderBaseline: initialGlobalPeriodOrderBaseline,
-            initialGlobalMultiGridConfigBaseline: initialGlobalMultiGridConfigBaseline)
+            initialGlobalMultiGridConfigBaseline: initialGlobalMultiGridConfigBaseline,
+            ledgerMode: ledgerMode, playableStartTick: playableStartTick)
     }
 
     // MARK: - 派生 accessor（只读纯值计算属性；买卖可用门见 E5b / D4）
@@ -542,7 +548,8 @@ public final class TrainingEngine {
 
     /// 本局至今净收益率（plan v1.5 L917）。
     public var returnRate: Double {
-        initialCapital == 0 ? 0 : (currentTotalCapital - initialCapital) / initialCapital
+        if ledgerMode == .v3Versioned { return versionedReturnRate }
+        return initialCapital == 0 ? 0 : (currentTotalCapital - initialCapital) / initialCapital
     }
 
     /// 最大回撤：透传 accumulator —— **非负绝对额，单位元**，运行时形态（modules L510/L1636）。
@@ -558,12 +565,7 @@ public final class TrainingEngine {
     /// `Int(NaN)` 会 trap 崩溃。`total > 0` 不挡 `+inf`（inf>0 为真），故须显式 `isFinite` 守卫
     /// （与 `forceCloseOnEnd` 的 `price.isFinite`、init 的 finite money 前置同风格）→ 退化 0/5 不崩。
     public var currentPositionTier: Int {
-        let holdingValue = Double(position.shares) * currentPrice
-        let total = currentTotalCapital
-        guard total > 0, total.isFinite, holdingValue.isFinite else { return 0 }
-        // 此处 holdingValue 有限、total 有限且 >0 → ratio 有限、×5 有限、rounded 有限 → Int 安全。
-        let raw = (holdingValue / total * 5).rounded(.toNearestOrAwayFromZero)
-        return min(max(Int(raw), 0), 5)
+        LedgerKernel.computePositionTier(holdingValue: Double(position.shares) * currentPrice, total: currentTotalCapital)
     }
 
     // MARK: - 动作可用性门（E5b / D1）
@@ -1180,7 +1182,7 @@ public final class TrainingEngine {
     /// advanceAndAccount 在 review 下无成交、无 forceClose（capability matrix L836）。
     /// 被点击/指令面板对应的有效交易面板：仅当 `requested` 处于当前可见面板集合时按其周期执行，
     /// 否则自动回落至当前活跃红框格 `activePanel`（D2b-1 活跃红框防越界）。
-    private func effectiveTradePanel(_ requested: PanelId) -> PanelId {
+    func effectiveTradePanel(_ requested: PanelId) -> PanelId {
         paneMode.visiblePanels.contains(requested) ? requested : activePanel
     }
 
@@ -1270,8 +1272,9 @@ public final class TrainingEngine {
             resetOffsetAfterAutoTracking(slot)        // D8：autoTracking ⇒ offset==0
         }
         endDrawingSessionIfActive()                 // D45
+        let prevTick = tick.globalTickIndex
         _ = tick.advance(steps: stepsForPeriod(effectiveStepPeriod(for: panel)))
-        drawdown.update(currentCapital: currentTotalCapital)
+        drawdown = nextDrawdownAfterAdvance(fromExclusive: prevTick)
         forceCloseIfEnded()
     }
 
@@ -1289,6 +1292,7 @@ public final class TrainingEngine {
     /// 失败(模式不允许 / quoteBuy 校验失败)返 `.failure(.trade(...))`，**不** mutate、**不** advance（D9）。
     public func buy(panel: PanelId, shares: Int) -> Result<TradeOperation, AppError> {
         guard flow.canBuySell() else { return .failure(.trade(.disabled)) }
+        if ledgerMode == .v3Versioned { return executeV3Buy(panel: panel, shares: shares) }
         let tradePanel = effectiveTradePanel(panel)
         let price = currentPrice
         let entryTick = tick.globalTickIndex
@@ -1319,6 +1323,7 @@ public final class TrainingEngine {
     /// 故下方直接 mutate（与 TradeBoxContent 同一可执行性判定，UI/engine 不再发散）。
     public func sell(panel: PanelId, shares: Int) -> Result<TradeOperation, AppError> {
         guard flow.canBuySell() else { return .failure(.trade(.disabled)) }
+        if ledgerMode == .v3Versioned { return executeV3Sell(panel: panel, shares: shares) }
         let tradePanel = effectiveTradePanel(panel)
         let price = currentPrice
         let entryTick = tick.globalTickIndex
@@ -1363,7 +1368,11 @@ public final class TrainingEngine {
     @discardableResult
     public func forceCloseManually() -> Bool {
         guard flow.canBuySell() else { return false }   // R3-medium：Review/disabled 永不经手动结束达成可结算
-        if position.shares > 0 { performForceClose() }
+        if position.shares > 0 {
+            _ = performForceClose()
+        } else if ledgerMode == .v3Versioned {
+            lastForceCloseFailure = isVersionedSettlementSafe ? nil : .nonFiniteTerminalMetrics
+        }
         return isSettlementSafe
     }
 
@@ -1379,7 +1388,8 @@ public final class TrainingEngine {
     /// 该 mutation 是否允许（负债 / floor / 拒绝）= **预先存在的 spec 级语义决定，归顺位 10 + 治理 residual**；
     /// 本谓词只保证「结算门不把负资金态误报为可结算」。
     private var isSettlementSafe: Bool {
-        position.shares == 0
+        if ledgerMode == .v3Versioned { return isVersionedSettlementSafe }
+        return position.shares == 0
             && currentTotalCapital.isFinite
             && currentTotalCapital >= 0
             && returnRate.isFinite
@@ -1396,8 +1406,19 @@ public final class TrainingEngine {
     /// 覆盖三类病态：①price≤0/非有限 → forceCloseOnEnd 返全零报价（shares==0 短路）；②有限极端价
     /// → `makeSellQuote` 的 notional/proceeds 溢出 inf/NaN（quote 字段守）；③两有限值相加溢出
     /// （`cashBalance + proceeds` → inf，newCash 守）。杜绝把非有限写进 cash/record / 留半平仓态。
+    func commitVersionedTrade(_ prepared: PreparedVersionedTrade, price: Double, advancePanel: PanelId?) -> TradeOperation {
+        position = prepared.nextPosition
+        cashBalance = prepared.nextCash
+        markers.append(TradeMarker(globalTick: prepared.operation.globalTick, price: price, direction: prepared.operation.direction))
+        tradeOperations.append(prepared.operation)
+        LedgerKernel.updateDrawdownIfAvailable(&drawdown, cash: cashBalance, shares: position.shares, markPrice: price, mode: .v3Versioned)
+        if let advancePanel { advanceAndAccount(panel: advancePanel) } else { lastForceCloseFailure = nil }
+        return prepared.operation
+    }
+
     @discardableResult
     private func performForceClose() -> Bool {
+        if ledgerMode == .v3Versioned { return executeV3ForceClose() }
         let price = currentPrice
         let quote = TradeCalculator.forceCloseOnEnd(
             holding: position.shares, averageCost: position.averageCost, price: price, fees: fees)
