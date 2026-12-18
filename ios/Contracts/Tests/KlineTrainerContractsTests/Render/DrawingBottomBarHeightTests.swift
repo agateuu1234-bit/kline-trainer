@@ -86,11 +86,11 @@ struct DrawingBottomBarHeightTests {
             onBuy: {}, onSell: {}, onHold: {}
         )
         let stealthBar = TradeActionBar(
-            content: TradeActionBarContent(price: 9.60, chartSkin: .stealthObsidian, copySanitizationMode: .neutralTerms),
+            content: TradeActionBarContent(price: 9.60, chartSkin: .biReport, copySanitizationMode: .neutralTerms),
             upperPeriod: .m60,
             lowerPeriod: .daily,
             activePanel: .constant(.upper),
-            chartSkin: .stealthObsidian,
+            chartSkin: .biReport,
             copySanitizationMode: .neutralTerms,
             buyEnabled: true,
             sellEnabled: false,

@@ -715,13 +715,15 @@ expect 1 total-baseline-above-delta.log  "高于上限" \
 #   新增 `VpvrCalculatorTests`（+23：以确定性 106-bit 有限精度模型替代旧平手容差，覆盖成交量守恒与多空/混合方向拆分、POC/VA70 严格比较、独立 Decimal 宽整数参考和与近 Int64.max 校验、有符号零/重复分数顺序不变性与边界域守卫，以及新增 R8.1a/R8.1b/R8.2/R8.3 回归测试、VPVRConfig 归一化与编解码、RenderStateBuilder 零未来泄露与分时互斥抑制）、`VpvrSkinAndCopyTests`（+3：4 皮肤色阶与 inkPaper 灰阶零红绿泄露、双档脱敏文案校验、单独启用 VPVR 使用模式无关中性摘要且不误标裸K）与 `VpvrUIKitRenderTests`（+6 UIKit：KLineView VPVR 光栅化与分时抑制、4 皮肤零红绿泄露、平价/窄小边界不越界、Coordinator RenderInputFingerprint 失效重绘、显式与轮播裸K隐藏并在退出后恢复 VPVR、启用与分档变更保持 PanelIndicatorCache 命中并重绘而主图指标变更仍未命中），实得 3114 / uikit 291（XCTest 128）。pass-main-current.log 与 all-passed.tests.json 已用本轮真 Mac Catalyst 脱敏真实构建同步重裁并保留真实测试节点。
 #   【WP-A9 · Presets】total 3114→3153（+39），uikit 291（不变）：
 #   新增 39 条 Contracts 测试（+39 total / 0 UIKit），覆盖模型、计算、脱敏、填充态与编辑器恢复，实得 3153 / uikit 291（XCTest 128）。fixture 日志与结果包由证据保管另行生成。
+#   【WP-A10 · ImmutableCache + Visual R1】total 3153→3158（+5），uikit 291→292（+1）：
+#   新增 4 条 host Contracts 测试（`AppRouterTests` +2、`CacheManagementContentTests` +1、`TradeActionBarContentTests` +1，另有 3 条 M0.1 1.24→1.25 版本号替换净增 0）与 1 条 UIKit-gated 测试（`DrawingBottomBarHeightTests`：375pt TradeActionBar 等高，291→292），实得 3158 / uikit 292（XCTest 128）。pass-main-current.log 与 all-passed.tests.json 已用本轮真 Mac Catalyst 脱敏真实构建同步重裁并保留真实测试节点。
 out=$(env -u UIKIT_EXPECTED_TESTS_SCRIPT -u CATALYST_TOTAL_BASELINE_FILE bash "$GATE" "$FIX/pass-main-current.log" 2>&1)
 got=$?
-if [ "$got" -eq 0 ] && grep -qF "GATE PASS" <<<"$out" && grep -qF "Test run with 3153 tests" <<<"$out"; then
-    echo "  ok   — 活基线覆盖：代表当前分支的真日志经活基线（uikit 291 / total 3153）→ GATE PASS 且回显 3153 (exit=$got)"
+if [ "$got" -eq 0 ] && grep -qF "GATE PASS" <<<"$out" && grep -qF "Test run with 3158 tests" <<<"$out"; then
+    echo "  ok   — 活基线覆盖：代表当前分支的真日志经活基线（uikit 292 / total 3158）→ GATE PASS 且回显 3158 (exit=$got)"
     PASSED=$((PASSED + 1))
 else
-    echo "  FAIL — 活基线覆盖本该 GATE PASS 且回显 3153，实得 exit=$got, out=$out"
+    echo "  FAIL — 活基线覆盖本该 GATE PASS 且回显 3158，实得 exit=$got, out=$out"
     FAILED=$((FAILED + 1))
 fi
 
