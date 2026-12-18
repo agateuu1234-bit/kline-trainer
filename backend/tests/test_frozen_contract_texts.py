@@ -37,7 +37,7 @@ CACHE_MGMT_SWIFT = (
 )
 QMT_PILOT_DB = REPO_ROOT / "backend/qmt_pilot_db.py"
 
-EXPECTED_CONTRACT_VERSION = "1.24"
+EXPECTED_CONTRACT_VERSION = "1.25"
 _LEGACY_SLICE1_TRANSITION_NOTE = "⚠️ 2026-09 切片一起：产物已第 2 代、**App 侧仍为 1**，直到切片二落地"
 _C1_TRANSITION_NOTE = (
     "⚠️ 2026-12 轨道 C C1 起：产物已第 3 代（1m 原子轴 / 9 周期），"
@@ -308,13 +308,13 @@ def _check_frozen_docs_v3_converged(modules_text: str, m01_text: str, ddl_versio
     assert _LEGACY_SLICE1_TRANSITION_NOTE not in modules_text, "modules 仍残留旧切片一过渡态标注"
     assert "App 侧仍为 1" not in modules_text, "modules 仍残留旧「App 侧仍为 1」陈述"
     assert _C1_TRANSITION_NOTE not in modules_text, "modules 仍残留 C1 过渡态标注（应随 C1.5 收敛退役）"
-    assert 'CONTRACT_VERSION = "1.24"' in modules_text, "modules 缺少 CONTRACT_VERSION = \"1.24\" 收敛声明"
+    assert 'CONTRACT_VERSION = "1.25"' in modules_text, "modules 缺少 CONTRACT_VERSION = \"1.25\" 收敛声明"
 
     expected_matrix = {
         "`CONTRACT_VERSION`（顶层标识）": f'`"{EXPECTED_CONTRACT_VERSION}"`',
         "PostgreSQL schema（`schema.sql` migration id）": "`0011_sync_state_stream`",
         "训练组 SQLite `PRAGMA user_version`": f"`{ddl_version}`",
-        "app.sqlite GRDB migration": "`0012_v1.19_trainingset_clock`",
+        "app.sqlite GRDB migration": "`0013_v1.25_immutable_cache_manifest`",
         "Swift 模型版本（`M0.3`）": "`1.6`",
         "`P2 journal states` enum": "`v2`",
     }
@@ -430,10 +430,10 @@ def test_tri_party_guard_self_test():
     matrix_rows = (
         "| 维度 | 当前版本 | 条件 |\n"
         "|---|---|---|\n"
-        '| `CONTRACT_VERSION`（顶层标识） | `"1.24"` | ok |\n'
+        '| `CONTRACT_VERSION`（顶层标识） | `"1.25"` | ok |\n'
         "| PostgreSQL schema（`schema.sql` migration id） | `0011_sync_state_stream` | ok |\n"
         "| 训练组 SQLite `PRAGMA user_version` | `3` | ok |\n"
-        "| app.sqlite GRDB migration | `0012_v1.19_trainingset_clock` | ok |\n"
+        "| app.sqlite GRDB migration | `0013_v1.25_immutable_cache_manifest` | ok |\n"
         "| Swift 模型版本（`M0.3`） | `1.6` | ok |\n"
         "| `P2 journal states` enum | `v2` | ok |\n"
     )
@@ -442,7 +442,7 @@ def test_tri_party_guard_self_test():
         + matrix_rows
         + "#### Migration Rollback 规则\n"
         "expectedSchemaVersion (TRAINING_SET_SCHEMA_VERSION = 3)\n"
-        '`TRAINING_SET_SCHEMA_VERSION = 3` / `CONTRACT_VERSION = "1.24"`\n'
+        '`TRAINING_SET_SCHEMA_VERSION = 3` / `CONTRACT_VERSION = "1.25"`\n'
     )
     valid_m01 = (
         "## CONTRACT_VERSION 矩阵\n"
@@ -489,11 +489,11 @@ def test_tri_party_guard_self_test():
             valid_m01,
             "3",
         )
-    # 变异 ③：m01 矩阵行未更新 0012 / 1.6
+    # 变异 ③：m01 矩阵行未更新 0013 / 1.6
     with pytest.raises(AssertionError, match=r"m01 版本矩阵"):
         _check_frozen_docs_v3_converged(
             valid_modules,
-            valid_m01.replace("0012_v1.19_trainingset_clock", "0011_v1.18_training_epochs"),
+            valid_m01.replace("0013_v1.25_immutable_cache_manifest", "0012_v1.19_trainingset_clock"),
             "3",
         )
     # 变异 ④：App Runner 仍停留在 TRAINING_SET_SCHEMA_VERSION = 2
@@ -546,7 +546,7 @@ def test_tri_party_guard_self_test():
 
 
 def test_cross_language_contract_version_converged():
-    """守卫③：Swift Models / 后端 qmt_pilot_db / M01 矩阵 顶层 CONTRACT_VERSION 三方同为 1.24。"""
+    """守卫③：Swift Models / 后端 qmt_pilot_db / M01 矩阵 顶层 CONTRACT_VERSION 三方同为 1.25。"""
     models_text = MODELS_SWIFT.read_text(encoding="utf-8")
     m_swift = re.search(r'^public let CONTRACT_VERSION = "([^"]+)"', models_text, re.M)
     assert m_swift, "Models.swift 找不到 CONTRACT_VERSION"

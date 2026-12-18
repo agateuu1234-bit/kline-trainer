@@ -28,11 +28,15 @@ public struct AcceptanceJournalRow: Equatable, Sendable {
     public let lastError: String?
     public let sqliteLocalPath: String?
     public let contentHash: String?         // CRC32 hex（M0.1 CHAR(8)）
+    public let contentSha256: String?       // SQLite bytes SHA-256（0013 可空增列）
+    public let logicalFilename: String?     // 逻辑绑定文件名（0013 可空增列）
+    public let schemaVersion: Int?          // 逻辑绑定代次（0013 可空增列）
 
     public init(
         id: Int64, trainingSetId: Int, leaseId: String,
         state: P2JournalState, stateEnteredAt: Int64,
-        lastError: String?, sqliteLocalPath: String?, contentHash: String?
+        lastError: String?, sqliteLocalPath: String?, contentHash: String?,
+        contentSha256: String? = nil, logicalFilename: String? = nil, schemaVersion: Int? = nil
     ) {
         self.id = id
         self.trainingSetId = trainingSetId
@@ -42,6 +46,9 @@ public struct AcceptanceJournalRow: Equatable, Sendable {
         self.lastError = lastError
         self.sqliteLocalPath = sqliteLocalPath
         self.contentHash = contentHash
+        self.contentSha256 = contentSha256
+        self.logicalFilename = logicalFilename
+        self.schemaVersion = schemaVersion
     }
 }
 

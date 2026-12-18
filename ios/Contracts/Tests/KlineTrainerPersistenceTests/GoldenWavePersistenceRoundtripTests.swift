@@ -129,14 +129,14 @@ struct GoldenWavePersistenceRoundtripTests {
         }
     }
 
-    @Test("数据库版本：CONTRACT_VERSION == 1.24 且 PRAGMA user_version == 10")
+    @Test("数据库版本：CONTRACT_VERSION == 1.25 且 PRAGMA user_version == 11")
     func zeroMigrationContractAndSchemaVersion() throws {
-        #expect(CONTRACT_VERSION == "1.24")
+        #expect(CONTRACT_VERSION == "1.25")
         let url = try AppDBFixture.makeFreshDB()
         defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
         let queue = try DatabaseQueue(path: url.path)
         let uv: Int = try queue.read { try Int.fetchOne($0, sql: "PRAGMA user_version") ?? 0 }
-        #expect(uv == 10)
+        #expect(uv == 11)
     }
 
     @Test("finalize 路径：insertRecord / loadRecordBundle 黄金率 2 锚 + 波浪尺 3 锚往返逐字段保真")

@@ -14,16 +14,21 @@ public enum CacheProtectionState: Equatable, Sendable {
     }
 }
 
-struct CacheProtectedTarget: Hashable, Sendable {
-    let filename: String
-    let schemaVersion: Int
+public struct CacheProtectedTarget: Hashable, Sendable {
+    public let filename: String
+    public let schemaVersion: Int
+
+    public init(filename: String, schemaVersion: Int) {
+        self.filename = filename
+        self.schemaVersion = schemaVersion
+    }
 }
 
-enum CacheTargetProtectionState: Equatable, Sendable {
+public enum CacheTargetProtectionState: Equatable, Sendable {
     case known(Set<CacheProtectedTarget>)
     case unknown
 
-    func isProtected(filename: String, schemaVersion: Int) -> Bool {
+    public func isProtected(filename: String, schemaVersion: Int) -> Bool {
         switch self {
         case .known(let targets):
             return targets.contains(CacheProtectedTarget(filename: filename, schemaVersion: schemaVersion))
@@ -32,7 +37,7 @@ enum CacheTargetProtectionState: Equatable, Sendable {
         }
     }
 
-    var filenameState: CacheProtectionState {
+    public var filenameState: CacheProtectionState {
         switch self {
         case .known(let targets): return .known(Set(targets.map(\.filename)))
         case .unknown: return .unknown

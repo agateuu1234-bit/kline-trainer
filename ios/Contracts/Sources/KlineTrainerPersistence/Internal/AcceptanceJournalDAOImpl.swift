@@ -173,7 +173,10 @@ enum AcceptanceJournalDAOImpl {
             stateEnteredAt: row["state_entered_at"],
             lastError: row["last_error"],
             sqliteLocalPath: row["sqlite_local_path"],
-            contentHash: row["content_hash"]
+            contentHash: row["content_hash"],
+            contentSha256: row["content_sha256"],
+            logicalFilename: row["logical_filename"],
+            schemaVersion: row["schema_version"]
         )
     }
 }

@@ -649,7 +649,10 @@ public final class InMemoryAcceptanceJournalDAO: AcceptanceJournalDAO, @unchecke
                 state: state, stateEnteredAt: stamp,
                 lastError: lastError ?? existing.lastError,
                 sqliteLocalPath: sqliteLocalPath ?? existing.sqliteLocalPath,
-                contentHash: contentHash ?? existing.contentHash)
+                contentHash: contentHash ?? existing.contentHash,
+                contentSha256: existing.contentSha256,
+                logicalFilename: existing.logicalFilename,
+                schemaVersion: existing.schemaVersion)
         } else {
             // 首插：mirror production line 102-106：state 必须 .downloaded
             guard state == .downloaded else {
