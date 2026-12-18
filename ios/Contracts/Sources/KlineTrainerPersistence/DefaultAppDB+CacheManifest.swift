@@ -161,3 +161,31 @@ extension DefaultAppDB: CacheManifestDAO {
         }
     }
 }
+
+extension DefaultAppDB: CacheManifestAdoptionStore {
+
+    func fetchAdoptionSnapshot() throws -> CacheAdoptionDBSnapshot {
+        try performRead {
+            try CacheManifestDAOImpl.fetchAdoptionSnapshot($0)
+        }
+    }
+
+    func applyAdoptionWriteBatch(_ batch: CacheAdoptionWriteBatch) throws {
+        try performWrite {
+            try CacheManifestDAOImpl.applyAdoptionWriteBatch($0, batch: batch)
+        }
+    }
+
+    func filterSafeUnlinkPaths(
+        candidates: [CacheGCUnlinkCandidate],
+        activeReaderSha256s: Set<String>
+    ) throws -> [String] {
+        try performRead {
+            try CacheManifestDAOImpl.filterSafeUnlinkPaths(
+                $0,
+                candidates: candidates,
+                activeReaderSha256s: activeReaderSha256s
+            )
+        }
+    }
+}

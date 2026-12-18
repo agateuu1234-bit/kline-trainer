@@ -67,9 +67,13 @@ struct CrossEndContractFixtureIntegrationTests {
         #expect(monthlyEnds.filter { $0 == 0 }.count >= 2)
 
         // Store extracted .db into real disk cache, open with real DefaultAppDB + Coordinator, start session.
+        let appDBURL = try AppDBFixture.makeFreshDB()
+        defer { try? FileManager.default.removeItem(at: appDBURL.deletingLastPathComponent()) }
+        let appDB = try DefaultAppDB(dbPath: appDBURL)
+
         let cacheRoot = CacheFixture.makeTempCacheRoot()
         defer { CacheFixture.cleanup(cacheRoot) }
-        let cache = DefaultFileSystemCacheManager(cacheRoot: cacheRoot)
+        let cache = try DefaultFileSystemCacheManager(cacheRoot: cacheRoot, manifestStore: appDB)
         let storedFile = try cache.store(
             downloadedZip: extractedDBURL,
             meta: TrainingSetMetaItem(
@@ -82,10 +86,7 @@ struct CrossEndContractFixtureIntegrationTests {
             )
         )
         #expect(storedFile.schemaVersion == 2)
-
-        let appDBURL = try AppDBFixture.makeFreshDB()
-        defer { try? FileManager.default.removeItem(at: appDBURL.deletingLastPathComponent()) }
-        let appDB = try DefaultAppDB(dbPath: appDBURL)
+        #expect(storedFile.localURL.path.contains("/objects/"))
 
         let coord = TrainingSessionCoordinator(
             dbFactory: DefaultTrainingSetDBFactory(),
@@ -161,9 +162,13 @@ struct CrossEndContractFixtureIntegrationTests {
         #expect((candles[.weekly] ?? []).map(\.endGlobalIndex) == [0, 7])
         #expect((candles[.monthly] ?? []).map(\.endGlobalIndex) == [0, 0, 23, 31])
 
+        let appDBURL = try AppDBFixture.makeFreshDB()
+        defer { try? FileManager.default.removeItem(at: appDBURL.deletingLastPathComponent()) }
+        let appDB = try DefaultAppDB(dbPath: appDBURL)
+
         let cacheRoot = CacheFixture.makeTempCacheRoot()
         defer { CacheFixture.cleanup(cacheRoot) }
-        let cache = DefaultFileSystemCacheManager(cacheRoot: cacheRoot)
+        let cache = try DefaultFileSystemCacheManager(cacheRoot: cacheRoot, manifestStore: appDB)
         let storedFile = try cache.store(
             downloadedZip: extractedDBURL,
             meta: TrainingSetMetaItem(
@@ -176,11 +181,7 @@ struct CrossEndContractFixtureIntegrationTests {
             )
         )
         #expect(storedFile.schemaVersion == 3)
-        #expect(storedFile.localURL.lastPathComponent.contains("__v3__"))
-
-        let appDBURL = try AppDBFixture.makeFreshDB()
-        defer { try? FileManager.default.removeItem(at: appDBURL.deletingLastPathComponent()) }
-        let appDB = try DefaultAppDB(dbPath: appDBURL)
+        #expect(storedFile.localURL.path.contains("/objects/"))
 
         let coord = TrainingSessionCoordinator(
             dbFactory: DefaultTrainingSetDBFactory(),
@@ -324,13 +325,13 @@ struct CrossEndContractFixtureIntegrationTests {
             sqlitePayload: sqliteBytes
         )
 
-        let cacheRoot = CacheFixture.makeTempCacheRoot()
-        defer { CacheFixture.cleanup(cacheRoot) }
-        let cache = DefaultFileSystemCacheManager(cacheRoot: cacheRoot)
-
         let appDBURL = try AppDBFixture.makeFreshDB()
         defer { try? FileManager.default.removeItem(at: appDBURL.deletingLastPathComponent()) }
         let appDB = try DefaultAppDB(dbPath: appDBURL)
+
+        let cacheRoot = CacheFixture.makeTempCacheRoot()
+        defer { CacheFixture.cleanup(cacheRoot) }
+        let cache = try DefaultFileSystemCacheManager(cacheRoot: cacheRoot, manifestStore: appDB)
 
         let runner = DownloadAcceptanceRunner(
             api: PilotLocalAPIClient(downloadURL: zipURL),
@@ -356,7 +357,7 @@ struct CrossEndContractFixtureIntegrationTests {
             return
         }
         #expect(cachedFile.schemaVersion == 3)
-        #expect(cachedFile.localURL.path.contains("/generations/v3/"))
+        #expect(cachedFile.localURL.path.contains("/objects/"))
         #expect(try appDB.listByState(.confirmed).count == 1)
 
         let coord = TrainingSessionCoordinator(

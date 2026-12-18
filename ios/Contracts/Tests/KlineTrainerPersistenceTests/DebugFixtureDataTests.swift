@@ -235,7 +235,7 @@ struct DebugFixtureDataTests {
         #expect((loaded[.monthly]?.count ?? 0) >= 80)
 
         let db = try DefaultAppDB(dbPath: dir.appendingPathComponent("app.sqlite"))
-        let cache = DefaultFileSystemCacheManager(cacheRoot: dir.appendingPathComponent("cache"))
+        let cache = try DefaultFileSystemCacheManager(cacheRoot: dir.appendingPathComponent("cache"), manifestStore: db)
         _ = try cache.store(downloadedZip: dbURL, meta: TrainingSetMetaItem(
             id: 1, stockCode: seed.meta.stockCode, stockName: seed.meta.stockName,
             filename: seed.trainingSetFilename, schemaVersion: TRAINING_SET_SCHEMA_VERSION, contentHash: "debug"))

@@ -5,6 +5,7 @@
 
 #if DEBUG
 
+import CryptoKit
 import Foundation
 
 // MARK: - P3a fake
@@ -717,12 +718,20 @@ public final class InMemoryCacheManager: CacheManager, @unchecked Sendable {
         let generationBucket: Int
     }
 
+    private struct LogicalKey: Hashable {
+        let filename: String
+        let schemaVersion: Int
+    }
+
     private static func generationBucket(for schemaVersion: Int) -> Int {
         schemaVersion <= 2 ? 0 : schemaVersion
     }
 
     private let lock = NSLock()
     private var store: [StoreKey: TrainingSetFile] = [:]
+    private var boundShaByLogicalKey: [LogicalKey: String] = [:]
+    private var _protectedTargets: Set<CacheProtectedTarget> = []
+    private var _protectedSha256s: Set<String> = []
 
     /// Wave 3 顺位 10b Task 0 knob：测试可注入确定性选取（默认 nil = randomElement）。根治 provenance 测试 flake。lock 保护读写。
     private var _pickOverride: (([TrainingSetFile]) -> TrainingSetFile?)?
@@ -739,6 +748,15 @@ public final class InMemoryCacheManager: CacheManager, @unchecked Sendable {
     private var _touchedFilenames: [String] = []
     public var touchedFilenames: [String] {
         lock.lock(); defer { lock.unlock() }; return _touchedFilenames
+    }
+
+    public func setProtectedTargetsForTesting(
+        _ targets: Set<CacheProtectedTarget>,
+        sha256s: Set<String> = []
+    ) {
+        lock.lock(); defer { lock.unlock() }
+        _protectedTargets = targets
+        _protectedSha256s = sha256s
     }
 
     public init() {}
@@ -758,19 +776,37 @@ public final class InMemoryCacheManager: CacheManager, @unchecked Sendable {
     public func store(downloadedZip: URL, meta: TrainingSetMetaItem) throws -> TrainingSetFile {
         lock.lock(); defer { lock.unlock() }
         let cacheFilename = try Self.normalizedFilename(meta.filename)
+        let sha256 = Self.deriveSha256(for: downloadedZip)
+        let logicalKey = LogicalKey(filename: cacheFilename, schemaVersion: meta.schemaVersion)
+        if let existingSha = boundShaByLogicalKey[logicalKey], existingSha != sha256 {
+            throw AppError.internalError(
+                module: "PR5b-InMemoryCacheManager",
+                detail: "bound digest mismatch for \(cacheFilename) v\(meta.schemaVersion)"
+            )
+        }
         let now = Int64(Date().timeIntervalSince1970)
         let key = StoreKey(id: meta.id, generationBucket: Self.generationBucket(for: meta.schemaVersion))
-        let preservedDownloadedAt = self.store[key]?.downloadedAt ?? now
+        let previousSlot = self.store[key]
+        let previousBoundSha = boundShaByLogicalKey[logicalKey]
+        let preservedDownloadedAt = previousSlot?.downloadedAt ?? now
         let file = TrainingSetFile(
             id: meta.id,
             filename: cacheFilename,
             localURL: downloadedZip,
             schemaVersion: meta.schemaVersion,
             lastAccessedAt: now,
-            downloadedAt: preservedDownloadedAt
+            downloadedAt: preservedDownloadedAt,
+            contentSha256: sha256
         )
         self.store[key] = file
-        evictIfNeededLocked()
+        boundShaByLogicalKey[logicalKey] = sha256
+        do {
+            try evictIfNeededLocked(excludingKey: key)
+        } catch {
+            self.store[key] = previousSlot
+            boundShaByLogicalKey[logicalKey] = previousBoundSha
+            throw error
+        }
         return file
     }
 
@@ -783,7 +819,8 @@ public final class InMemoryCacheManager: CacheManager, @unchecked Sendable {
             id: existing.id, filename: existing.filename, localURL: existing.localURL,
             schemaVersion: existing.schemaVersion,
             lastAccessedAt: now,
-            downloadedAt: existing.downloadedAt
+            downloadedAt: existing.downloadedAt,
+            contentSha256: existing.contentSha256
         )
         _touchedFilenames.append(existing.filename)
     }
@@ -845,14 +882,44 @@ public final class InMemoryCacheManager: CacheManager, @unchecked Sendable {
         f.schemaVersion <= 2 ? "\(f.id)__\(f.filename)" : "\(f.id)__v\(f.schemaVersion)__\(f.filename)"
     }
 
-    /// caller 已 lock。20-cap 驱逐：保留排序后前 20。
-    private func evictIfNeededLocked() {
+    private static func deriveSha256(for url: URL) -> String {
+        let payload: Data
+        if FileManager.default.fileExists(atPath: url.path),
+           let fileData = try? Data(contentsOf: url),
+           !fileData.isEmpty {
+            payload = fileData
+        } else {
+            payload = Data(url.standardizedFileURL.path.utf8)
+        }
+        return SHA256.hash(data: payload).map { String(format: "%02x", $0) }.joined()
+    }
+
+    private func isProtectedLocked(_ file: TrainingSetFile) -> Bool {
+        if _protectedTargets.contains(CacheProtectedTarget(filename: file.filename, schemaVersion: file.schemaVersion)) {
+            return true
+        }
+        if let sha = file.contentSha256, _protectedSha256s.contains(sha) {
+            return true
+        }
+        return false
+    }
+
+    /// caller 已 lock。20-cap 驱逐：按最旧未受保护逐项驱逐；全部受保护时抛错拒绝超容。
+    private func evictIfNeededLocked(excludingKey: StoreKey) throws {
         if store.count <= Self.maxCachedSets { return }
-        let keep = Set(sortedLocked().prefix(Self.maxCachedSets).map {
-            StoreKey(id: $0.id, generationBucket: Self.generationBucket(for: $0.schemaVersion))
-        })
-        for key in Array(store.keys) where !keep.contains(key) {
+        let oldestFirst = sortedLocked().reversed()
+        for candidate in oldestFirst where store.count > Self.maxCachedSets {
+            let key = StoreKey(id: candidate.id, generationBucket: Self.generationBucket(for: candidate.schemaVersion))
+            if key == excludingKey || isProtectedLocked(candidate) {
+                continue
+            }
             store.removeValue(forKey: key)
+        }
+        if store.count > Self.maxCachedSets {
+            throw AppError.internalError(
+                module: "PR5b-InMemoryCacheManager",
+                detail: "cache capacity \(Self.maxCachedSets) exceeded and all remaining items are protected"
+            )
         }
     }
 }
