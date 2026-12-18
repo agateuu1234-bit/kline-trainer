@@ -1,6 +1,6 @@
 # WP-A10-VersionedLedger 设计规格 (Route II / W3 L3)
 
-- **状态**: Draft for Independent L3 Spec Review (Rev 3)
+- **状态**: Draft for Independent L3 Spec Review (Rev 4 — R1 Corrective)
 - **工作流级别**: W3（`workflow-routing`）
 - **基线提交**: `origin/main` `9c49be08c2ef0b5750ba2c2a9cb79f15588d98e1`（已合入 `#303` `WP-A10-ImmutableCache`，本地 `app.sqlite user_version = 11`，`CONTRACT_VERSION = "1.25"`）
 - **交付位置与串行顺序**: `#303 WP-A10-ImmutableCache（已合入） -> WP-A10-VersionedLedger（本包） -> WP-A10 条件单 -> WP-A11 竞价 -> WP-A12 -> WP-A13`
@@ -33,8 +33,8 @@
 | C4 | `opening = 2^40` 与二进制精确残额 `closingCash = 7 * 2^35 + 2^-14`（及 `¥64` 小额真实交易）；于算术/单测中以独立合法全操作边界（`TradeCalculator` 正向净额构造真实可重放序列，不混入 E2E 固定历史K线与伪造终值）验证 | `opening + profit` 往返在特定指数差下发生尾数截断，人工门槛也会误伤低面值合法局 | 无资金上下限（仅校验 `opening > 0 && isFinite`、`closingCash >= 0 && isFinite`）；直接持久化并校对全操作序列与 `closingCash`，保留完整 53-bit IEEE-754 尾数 |
 | C5 | 倒数第二根清仓后进入尾柱 `1e305 / 1e306`、平仓后终局空仓，或 `0` 笔交易直接到终局结算 | `TrainingEngine.sell` 先修改 `cashBalance` 与 `position` 再调 `advanceAndAccount` 易留半残状态；`PositionManager.buy` 写入前未检查 `(newAverage * Double(combinedShares)).isFinite` | 全步采用先求值验证、后提交状态；倒数第二根卖空至 `shares == 0` 在终局 bar 无需强平且 `0 * price` 恒为 `0.0`；`0` 笔交易（`ops == []`、`shares == 0`、`closingCash == opening`）确认为合法有效结算 |
 | C6 | 中途极值：`1500 @ Double.greatestFiniteMagnitude`，中途持仓 K 线 `1e308` 市值溢出，`tierForFraction(Double.greatestFiniteMagnitude)`，坏账 `peakCapital = 0.5, maxDrawdown = 1e308` | `TradeCalculator.tierForFraction` 对非有限/超大值强转 `Int(...)` 触发 trap；`ReviewLedger.state` 要求每步 `total.isFinite` 误报 `.dbCorrupted`；`DrawdownAccumulator` 产生 `+inf` 回撤比；`SettlementContent`/`EpochArchiveContent` 对 `abs(rate)*100` 溢出输出 `"inf%"` 或伪 `0.00%` | `tierForFraction` 与 `PositionManager.buy` 拦截溢出不 trap；中途市值溢出显式为 `.unavailable`（展示 `"—"`），`DrawdownAccumulator` 确定性跳过非有限 MTM 估值使终态平仓仍有效可结；坏账越界 `maxDrawdownRatio` fail-closed 拒绝，界面溢出百分比展示 `"—"` |
-| C7 | Review 过滤未来操作 / 未校验 `FeeSnapshot` 与 `TradeCalculator` 费率常量 | `ReviewLedger.state` 预先 `operations.filter { $0.globalTick <= t }` 放过越界操作，且未对照冻结 `FeeSnapshot` 与 `TradeCalculator` 常量校验；`RecordRepositoryImpl`/`Pending*RepositoryImpl` 解码调 `sanitizedForLegacyCorruption()` | `.v3Versioned` 在任意步检验前先校验全序列 `0 <= op.globalTick <= cutoffTick`（禁止预过滤）、按 `(globalTick, arrayIndex)` 稳定排序、禁用 `sanitizedForLegacyCorruption()` 并逐笔严格核验手续费与印花税 |
-| C8 | Replay 源费率缺失 / 空槽与可恢复性混淆 / 非条件清槽 / 虚假保存提示 | `TrainingSessionCoordinator+Replay` 续局误用 `pending.feeSnapshot`；`HomeView`/`HistoryActionSheet` 未验证可恢复性；`discardSession` 无条件 `clearPending()`；`pending_replay` 缺少实例级 `replaySessionKey`；退出/返回时可能虚假提示已保存 | Replay 开局与续局强绑源 `TrainingRecord` 的 `feeSnapshot` 与 `totalCapital`；`pending_replay` 增加可控 `replay_session_key` 列；全库以多列原文 + sidecar 原文构建 Raw CAS，拒绝任何无凭证清槽或失效状态的“已保存”提示 |
+| C7 | Review 过滤未来操作 / 越界预起点操作 / 未校验 `FeeSnapshot` 与 `TradeCalculator` 费率常量 | `ReviewLedger.state` 预先 `operations.filter { $0.globalTick <= t }` 放过越界操作，且未对照冻结 `FeeSnapshot` 与 `TradeCalculator` 常量校验；`RecordRepositoryImpl`/`Pending*RepositoryImpl` 解码调 `sanitizedForLegacyCorruption()` | `.v3Versioned` 端上以实际 `startTick = TrainingEngine.startTick(forStartDatetime:meta.startDatetime,...)` 校验 `0 <= startTick <= cutoffTick <= maxTick`（含零交易检查点），在任意步检验前先校验全序列 `startTick <= op.globalTick <= cutoffTick`（禁止预过滤）、按 `(globalTick, arrayIndex)` 稳定排序、禁用 `sanitizedForLegacyCorruption()` 并逐笔严格核验手续费与印花税 |
+| C8 | Replay 源费率缺失 / 同秒同记录串槽 / 损坏误清双槽 / 非条件清槽 / 虚假保存提示 / 自动保存自等待 | `TrainingSessionCoordinator+Replay` 续局误用 `pending.feeSnapshot`；`HomeView`/`HistoryActionSheet` 未验证可恢复性；`discardSession` 无条件 `clearPending()`；`pending_replay` 缺少实例级 `replaySessionKey`；`CacheManifestDAOImpl+Lifecycle.evictCorruptBoundSlot` 损坏即删双槽与 sidecar；`autosaveTask` 锁边界若误入 `saveProgress` 会自等待死锁 | Replay 开局与续局强绑源 `TrainingRecord` 的 `feeSnapshot` 与 `totalCapital`；`replaySessionKey` 贯穿 lease 校验、sidecar 封套与条件清槽；v3 `.m1` 缓存缺失/损坏不删 `pending_*` 槽与 sidecar 而保留并允许同 SHA 合法重下修复；`fenceAndDrainAutosaves()` 仅在外部生命周期边界执行，退出前须经纯值预检 + 持久化回读核验后方可报告“已保存” |
 
 ---
 
@@ -51,10 +51,11 @@ public enum LedgerWriterVersion {
 }
 ```
 
-1. **`TrainingRecord`**（[AppState.swift](../../../ios/Contracts/Sources/KlineTrainerContracts/AppState.swift)，实际字段含 `createdAt`、`finalTick` 等，无 `endedAt`）：
+1. **`TrainingRecord`**（[AppState.swift](../../../ios/Contracts/Sources/KlineTrainerContracts/AppState.swift)，实际字段含 `createdAt`、`finalTick`、`epochId`、`epochRevision` 等，无 `endedAt`）：
    - 追加两个可选 `Codable` 属性（默认 `nil`，`CodingKeys` 末尾兼容老快照解码）：
      - `public var closingCash: Double? = nil`
      - `public var writerVersion: Int? = nil`
+   - `epochRevision` 在 `writerVersion == 1` 时由 `app.sqlite` 真实持久化并回读（现行 `RecordRepositoryImpl.recordFromRow` 硬编码 `revision: nil`，使 B3 与延迟重试无法核验期次修订）；迁移前/legacy 记录保持 `epochRevision == nil`。
 2. **`PendingTraining` 与 `PendingReplay`**（`AppState.swift`，实际字段含 `globalTickIndex`、`accumulatedCapital`、`cashBalance`、`startedAt` 等）：
    - 两者新增 `public var writerVersion: Int? = nil`；
    - `PendingReplay` 新增 `public var replaySessionKey: String? = nil`；
@@ -65,9 +66,10 @@ public enum LedgerWriterVersion {
 ### 2.2 成对不变量（Fail-Closed）
 
 任意 `TrainingRecord` 必须严格落入以下二选一有效态：
-- **Legacy 态**: `writerVersion == nil && closingCash == nil`（允许 `trainingSetSchemaVersion == 2` 或迁移前存量 `3`）。
+- **Legacy 态**: `writerVersion == nil && closingCash == nil`（允许 `trainingSetSchemaVersion == 2` 或迁移前存量 `3`；存量行 `epochRevision` 与持久化请求摘要保持 `nil`）。
 - **Versioned v1 态**: `writerVersion == 1 && closingCash != nil`，且满足：
   - `trainingSetSchemaVersion == 3`（`.m1` 专用，严禁 `.m3` 使用）；
+  - `epochRevision != nil && epochRevision! >= 1`（持久化层非空，供 B3 与延迟幂等核验）；
   - `closingCash.isFinite && closingCash >= 0.0`（`-0.0` 规范化为 `+0.0`）；
   - `totalCapital.isFinite && totalCapital > 0.0`；
   - `profit.isFinite && profit == LedgerNumericBounds.normalizedZero(closingCash! - totalCapital)`；
@@ -89,7 +91,12 @@ public enum LedgerWriterVersion {
 1. **`training_records`**:
    - `ALTER TABLE training_records ADD COLUMN closing_cash REAL CHECK (closing_cash IS NULL OR (typeof(closing_cash) IN ('real', 'integer') AND closing_cash >= 0.0 AND closing_cash <= 1.7976931348623157e+308));`
    - `ALTER TABLE training_records ADD COLUMN writer_version INTEGER CHECK (writer_version IS NULL OR (typeof(writer_version) = 'integer' AND writer_version = 1));`
-   - `BEFORE INSERT` & `BEFORE UPDATE` 触发器（覆盖全量写入与更新）：若 `(NEW.closing_cash IS NULL) != (NEW.writer_version IS NULL)` 或 `(NEW.writer_version = 1 AND NEW.training_set_schema_version != 3)`（注意覆盖所有 `!= 3`，不只 `= 2`），直接 `RAISE(ABORT, 'invalid_versioned_ledger_record')`。
+   - `ALTER TABLE training_records ADD COLUMN epoch_revision INTEGER CHECK (epoch_revision IS NULL OR (typeof(epoch_revision) = 'integer' AND epoch_revision >= 1));`
+   - `ALTER TABLE training_records ADD COLUMN settlement_request_digest TEXT CHECK (settlement_request_digest IS NULL OR (typeof(settlement_request_digest) = 'text' AND length(settlement_request_digest) = 64 AND settlement_request_digest NOT GLOB '*[^0-9a-f]*'));`
+   - `BEFORE INSERT` & `BEFORE UPDATE` 触发器（覆盖全量写入与更新）：
+     - 若 `(NEW.closing_cash IS NULL) != (NEW.writer_version IS NULL)`，直接 `RAISE(ABORT, 'invalid_versioned_ledger_record')`；
+     - 若 `NEW.writer_version = 1 AND (NEW.training_set_schema_version != 3 OR NEW.epoch_revision IS NULL OR NEW.epoch_revision < 1 OR NEW.settlement_request_digest IS NULL)`（覆盖所有 `!= 3` 及缺失权威版本证据），直接 `RAISE(ABORT, 'invalid_versioned_ledger_record')`；
+     - 迁移前存量 `training_records` 与新/旧 `.m3 (schemaVersion = 2)` 行天然保持上述 4 个可加列均为 `NULL`，零回填、零破坏。
 2. **`pending_training`**:
    - `ALTER TABLE pending_training ADD COLUMN writer_version INTEGER CHECK (writer_version IS NULL OR (typeof(writer_version) = 'integer' AND writer_version = 1));`
    - `BEFORE INSERT` & `BEFORE UPDATE` 触发器：若 `NEW.writer_version = 1 AND (NEW.training_set_schema_version != 3 OR NEW.session_key IS NULL OR length(trim(NEW.session_key)) = 0)` 则 `RAISE(ABORT, 'invalid_versioned_pending_training')`。
@@ -105,8 +112,16 @@ public enum LedgerWriterVersion {
    - `writerVersion == 1`: 校验配对与非负有限不变量后直接返回 `closingCash!`；
    - `writerVersion == nil`: 校验 `closingCash == nil`，计算 `let legacy = LedgerNumericBounds.normalizedZero(totalCapital + profit)`，非有限则抛 `.dbCorrupted`，返回 `max(0.0, legacy)`；
    - **禁止根据数值是否符合严格口径反向猜测 `writerVersion`**。
-2. **Epoch 链读取与混合推进**：
-   - 归档 Epoch 统计（`EpochRepositoryImpl.statistics(epochId:)`）与 `RecordRepositoryImpl.listRecords` / `statistics()` 按既有稳定排序 **`(created_at ASC, id ASC)`** 折叠历史记录，`writerVersion == 1` 记录直接取精确 `closingCash`，不走 `totalCapital + profit`；
+2. **Epoch 链因果折叠与 UI 时间展示顺序严格分离**：
+   - **因果账本折叠与归档结余（按真实提交序 `id ASC/DESC`，禁止按 `created_at` 排序）**：
+     - 归档 Epoch 统计（`EpochRepositoryImpl.statistics(epochId:)`）保持现行 `ORDER BY id DESC LIMIT 1`（按提交序取末条记录，不因系统时钟回调而取错早期记录），并直接读取 `resolvedClosingCash()`；
+     - `RecordRepositoryImpl.statistics()` 的 `currentCapital` 改按 `ORDER BY id DESC LIMIT 1` 取末条已提交记录并读取 `resolvedClosingCash()`（替代原 `ORDER BY created_at DESC, id DESC` 与 `total_capital + profit`）；
+     - `HomeSparkline.build` 改按因果提交序 **`id ASC`** 排列并逐条读取 `resolvedClosingCash()`（不因时钟倒拨打乱资产走势或用 `totalCapital + profit` 消去 `99.95`）；
+     - `AnalyticsCareerEngine`（已按 `id ASC` 排序）将 `validCapitalRecords`、`computeDiscontinuitySequences`、`buildCapitalCurve` 改为统一通过 `resolvedClosingCash()` 传递/展示单局期末资金（避免 `1e20 -> 99.95` 被 `canonical + profit = 0.0 != 99.95` 误判为重置断层）；`resolveCapitalTotals`（`range == .all` 且无断层且包含 `writerVersion == 1` 连续链时）与 `EpochArchiveContent.computeEpochMetrics`（归档周期按 `id ASC` 折叠且无断层且含 `writerVersion == 1` 时）以末条记录 `resolvedClosingCash() - epochInitialCapital` 计算净盈亏，防止如 `100 -> 1e20 -> 99.95` 区间因累加 `profit` 抵消丢数；存在历史断层的旧周期保留分段累加语义；
+     - 后端 B3 继续沿用 `sync_seq ASC` 与 `epoch_revision` 因果顺序调用 `verify_record_and_fold` 传递 `next_capital`（`writerVersion == 1` 为 `record.closingCash`），绝不依赖客户端时钟。
+   - **UI 历史列表时间展示序（只读展示，保留既有时间戳序）**：
+     - `RecordRepositoryImpl.listRecords`、`EpochRepositoryImpl.listRecords`、`HomeContent.buildSortedRows` 与 `EpochArchiveContent.buildSessions` 维持既有 `ORDER BY created_at DESC, id DESC` 历史展示顺序；
+     - 上述列表行及 `SettlementContent.resolvedCapitalValue`（Normal 模式）展示单局期末资金时统一读取 `record.resolvedClosingCash()`（Replay 模式保持展示起始 `record.totalCapital`），不重新计算 `totalCapital + profit`。
    - 活跃 Epoch 权威余额唯一来自 `settings.total_capital`（`EpochRepositoryImpl.activeBalance()`），绝不从 SwiftUI 缓存或展示态反推；
    - 新局结算后 `settings.total_capital` 直接写入精确 `closingCash`（若为 `0.0` 则如实写 `0.0`，下一局开局因 `<= 0` 按既有“资金不足 / 需重置或开新周期”提示，不伪造正余额）。
 3. **M0.1 / M0.3 矩阵变更与全写入入口**：
@@ -132,9 +147,10 @@ public enum LedgerWriterVersion {
 
 ### 3.2 `.v3Versioned` 精确计算、分组与边界不变量
 
-1. **操作合法性与冻结费率校验（含负值 `totalCost` 的卖出净额）**：
+1. **操作合法性与冻结费率校验（含负值 `totalCost` 的卖出净额与端上可玩下界）**：
+   - **端上可玩下界（Playable Lower Bound）**：端上所有 `.v3Versioned` 校验路径（Live、Pending 恢复、Replay、Review、`finalize` 与 `pendingCheckpointStatus`）均通过本地 `#303` 不可变 reader 实际读取 `meta` 与 `allCandles`，计算 `startTick = TrainingEngine.startTick(forStartDatetime: meta.startDatetime, in: allCandles)` 与 `maxTick`；**无论 `ops` 是否为空**，强制要求 `0 <= startTick <= cutoffTick <= maxTick`（Review 时 `cutoffTick == record.finalTick`；Pending 恢复/检查点校验时 `cutoffTick == pending.globalTickIndex`；终局时 `cutoffTick == terminalTick`）；
    - 每笔 `TradeOperation` 必须先独立校验：
-     - `0 <= op.globalTick <= cutoffTick`（Review 时 `cutoffTick == record.finalTick`；Pending 恢复时 `cutoffTick == pending.globalTickIndex`；终局时 `cutoffTick == terminalTick`）；**Review 步进查任意中间时刻 `t` 前，必须先校验全部操作，严禁 `operations.filter { $0.globalTick <= t }` 隐藏未来越界或损坏操作**；
+     - **`startTick <= op.globalTick <= cutoffTick`**（禁止对含预热柱的包接受 `op.globalTick < startTick`；**Review 步进查任意中间时刻 `t` 前，必须先校验全部操作，严禁 `operations.filter { $0.globalTick <= t }` 隐藏未来越界或预起点损坏操作**）；
      - 按 `(op.globalTick, arrayIndex)` 稳定排序（不使用 `createdAt`）；
      - `op.price.isFinite && op.price > 0.0`，`op.shares >= 1`（`Int`，不超过 `Int32.max` / 持仓累加防 `Int.max` 溢出），`op.commission.isFinite && op.commission >= 0.0`，`op.stampDuty.isFinite && op.stampDuty >= 0.0`，`op.totalCost.isFinite`；
      - `TradeCalculator` 等价报价公式与精确运算分组（Swift 与 Python 逐字一致，v3 不使用容差近似或 scale tolerance）：
@@ -151,14 +167,14 @@ public enum LedgerWriterVersion {
 3. **端上确定性原子步进估值日程、回撤域与 B3 校验边界（反例 C6）**：
    - **回撤累加器合法域**：`DrawdownAccumulator` 在 `.v3Versioned` 初始化、恢复与重放中始终要求 `peakCapital.isFinite && peakCapital >= openingCapital > 0`（单调不降），`maxDrawdown.isFinite && 0.0 <= maxDrawdown && maxDrawdown <= peakCapital`；终局空仓必有 `peakCapital >= max(openingCapital, closingCash)`；序列化出的 `TrainingRecord.maxDrawdown`（比率）必须有限且满足 `-1.0 <= maxDrawdown <= 0.0`（`-0.0` 归一为 `0.0`）。传入如 `peakCapital = 0.5, maxDrawdown = 1e308` 直接报 `.dbCorrupted` / 校验失败，无人工资金上限。
    - **端上（Live / Pending 恢复 / Replay / Review）统一“经过原子 tick”日程（零额外 sidecar）**：
-     - 鉴于现有 `TrainingEngine.advanceAndAccount` 在大周期步进时会直接跨过中间原子 tick，`.v3Versioned` 将 live 步进与回放日程统一为同一确定性循环（不需要在 DB 增加整串步进历史 sidecar）：
-       1. 在起局 `startTick`：以 `openingCapital` 置初始 `DrawdownAccumulator`；若有在 `startTick` 发生的交易 op，按 `(globalTick, arrayIndex)` 逐笔执行并于每笔成交后以 `close(startTick)` 更新一次 MTM 净值；
-       2. 每当周期从 `prevTick` 推进到 `newTick`（`prevTick < newTick`，不论单步或大周期多步跨越）时，按序遍历每一个经过的原子 tick `tau`（`(prevTick + 1)...newTick`）：先在 `tau` 执行一次抵达 K 线收盘价 `close(tau)` 的持仓 MTM 净值观测（`DrawdownAccumulator.update`），再按 `(globalTick, arrayIndex)` 顺序执行所有落在该 `tau` 上的交易操作（含同 tick 多笔或终局强平），并于每笔操作后以 `close(tau)` 更新一次 Post-op MTM 净值。
+     - 鉴于现有 `TrainingEngine.advanceAndAccount` 在大周期步进时会直接跨过中间原子 tick，`.v3Versioned` 将 live 步进与回放日程统一为同一确定性循环（不需要在 DB 增加整串步进历史 sidecar），并以通过不可变 reader 算得的 `startTick = TrainingEngine.startTick(forStartDatetime: meta.startDatetime, in: allCandles)` 为唯一可玩起点（预热柱 `0..<startTick` 不产生交易也不纳入可玩估值起点）：
+       1. 在起局 `startTick`（前置已验证 `startTick <= cutoffTick <= maxTick`）：以 `openingCapital` 置初始 `DrawdownAccumulator`；若有在 `startTick` 发生的交易 op，按 `(globalTick, arrayIndex)` 逐笔执行并于每笔成交后以 `close(startTick)` 更新一次 MTM 净值；
+       2. 每当周期从 `prevTick` 推进到 `newTick`（`startTick <= prevTick < newTick <= cutoffTick`，不论单步或大周期多步跨越）时，按序遍历每一个经过的原子 tick `tau`（`(prevTick + 1)...newTick`）：先在 `tau` 执行一次抵达 K 线收盘价 `close(tau)` 的持仓 MTM 净值观测（`DrawdownAccumulator.update`），再按 `(globalTick, arrayIndex)` 顺序执行所有落在该 `tau` 上的交易操作（含同 tick 多笔或终局强平），并于每笔操作后以 `close(tau)` 更新一次 Post-op MTM 净值。
      - **语义收益与无隐藏 flag**：
-       - 大周期单次跳转 `0 -> 4` 与 4 次单步 `0 -> 1 -> 2 -> 3 -> 4` 产生**逐 bit 完全一致**的 `peakCapital` 与 `maxDrawdown`；同 tick 多笔操作顺序确定；
+       - 大周期单次跳转 `startTick -> startTick + 4` 与 4 次单步会产生**逐 bit 完全一致**的 `peakCapital` 与 `maxDrawdown`；同 tick 多笔操作顺序确定；
        - 任何持仓 tick `tau`（`shares > 0`）若 `!(Double(shares) * close(tau)).isFinite || !(cash + holdingValue).isFinite`，`EquityValuation` 返回 `.unavailable`（HUD 与 Review 展示 `"—"`），且 `DrawdownAccumulator.update` 确定性跳过本次观测（不写入 `+inf` 或伪 `0`），**不依赖任何未持久化隐藏标志位**，同时因 `t = startTick` 与平仓终局 `shares == 0` 必为有限数，终局 `peakCapital >= max(openingCapital, closingCash)` 始终成立且可正常结算；
-       - 对 `.v3Versioned` 的 `PendingTraining` / `PendingReplay` 恢复校验：根据持久化 `(openingCapital, feeSnapshot, ops, globalTickIndex)` 与本地完整原子 K 线按上述完全相同日程重演，逐项校对 `cashBalance`、`positionData` 与恢复出的 `drawdown`（`peakCapital` 与 `maxDrawdown` 必须精确一致），并保留 `.v2Legacy` / 历史记录既有 stored ratio 读取语义（不因历史缺失步进轨迹而重算旧记录回撤）。
-   - **B3 服务端回撤校验域（离线无 K 线）**：因 B3 后端无本地原子 K 线数据与外部行情依赖，B3 **不重演历史盘中 K 线 MTM 回撤**，仅验证有序成交现金账本、精确 `closingCash`/`profit`/`returnRate` 以及终局存储 `record.maxDrawdown` 合法域（`-1.0 <= maxDrawdown <= 0.0` 且有限，且 `0` 笔交易时 `maxDrawdown == 0.0`）。
+       - 对 `.v3Versioned` 的 `PendingTraining` / `PendingReplay` 恢复校验：根据持久化 `(openingCapital, feeSnapshot, ops, globalTickIndex)` 与本地不可变 reader 的 `meta` + 完整原子 K 线校验 `startTick <= globalTickIndex <= maxTick`（含 `ops == []` 检查点），并按上述完全相同日程重演，逐项校对 `cashBalance`、`positionData` 与恢复出的 `drawdown`（`peakCapital` 与 `maxDrawdown` 必须精确一致），并保留 `.v2Legacy` / 历史记录既有 stored ratio 读取语义（不因历史缺失步进轨迹而重算旧记录回撤）。
+   - **B3 服务端回撤校验域（离线无 K 线）**：因 B3 后端无本地原子 K 线数据与外部行情依赖，B3 **不重演历史盘中 K 线 MTM 回撤**，仅保持已文档化的无 K 线边界 `0 <= op.globalTick <= record.finalTick` 与 `0 <= record.finalTick`（不能也无需验证 `meta.startDatetime`），验证有序成交现金账本、精确 `closingCash`/`profit`/`returnRate` 以及终局存储 `record.maxDrawdown` 合法域（`-1.0 <= maxDrawdown <= 0.0` 且有限，且 `0` 笔交易时 `maxDrawdown == 0.0`）。
    - **精确 `returnRate` 有限性校验**：
      - 结算端按 `profit = normalizeZero(closingCash - openingCapital)`、`returnRate = normalizeZero(profit / openingCapital)` 重算并要求二者均 `.isFinite`（避免极小期初被巨大盈利除出 `+inf` 后污染记录）；若非有限则拒绝结算，已入库异常历史行在 UI 展示格式化中遇到非有限或 `(abs(rate) * 100.0).isFinite == false` 时显示 `"—"`，不显示 `"inf%"` 也不伪报 `"0.00%"`。
 
@@ -166,51 +182,96 @@ public enum LedgerWriterVersion {
 
 ## 4. 原子持久化、槽位恢复、CAS 清理与生命周期
 
-### 4.1 `SessionFinalizationPort` 唯一单事务与幂等账户隔离
+### 4.1 `SessionFinalizationPort` 唯一单事务、冻结请求身份与幂等账户隔离
 
-`EpochRepositoryImpl.finalizeSession(record:ops:drawings:sessionKey:)`（实现 `SessionFinalizationPort`）在**单一 `dbQueue.write` 事务**内原子执行（且不在事务锁内访问外部缓存文件）：
-1. **幂等性核验优先（含完整操作序列与版本字段）**：
-   - 若 `training_records WHERE session_key = ?` 已存在记录 `existing`：
-     - 必须核验 `existing` 与入参 `TrainingRecord` **全部不可变存储字段**一致（`trainingSetFilename`、`trainingSetSchemaVersion`、`createdAt`、`stockCode`、`stockName`、`startYear`、`startMonth`、`totalCapital`、`profit`、`returnRate`、`maxDrawdown`、`buyCount`、`sellCount`、`feeSnapshot`、`finalTick`、`epochId`、`epochRevision`、`closingCash`、`writerVersion`）以及完整有序 `ops` 序列与有序 `drawings`（非仅计数）；任一不符立即报错拒绝；
-     - 若一致，**绝不再次改写 `settings.total_capital`**，返回 `(id: existingId, totalCapital: currentActiveBalance)`——其中 `currentActiveBalance` 读取当前活跃 Epoch 的真实账户余额 `authoritativeActiveCapital(db, activeEpoch)`（若已有后续局次推进过余额，避免旧重试返回过期 `closingCash` 造成调用方/UI 账户余额回滚）；同时单次结算面板自身依据本局 `record.resolvedClosingCash()` 展示本局期末现金，严格分离“单局期末结余”与“当前活跃周期总资产”。
-2. **Epoch 锁与端口全量不变量核验**：
-   - 校验活跃 Epoch 与 `epoch_revision` 匹配，`canonicalOpening = authoritativeActiveCapital(db, activeEpoch) > 0 && isFinite`；
-   - 若 `record.writerVersion == 1`：
-     - 核验 `record.trainingSetSchemaVersion == 3`、`closingCash >= 0 && isFinite`、`normalizedZero(record.totalCapital) == normalizedZero(canonicalOpening)`（精确相等！）、`profit == normalizedZero(closingCash! - canonicalOpening)`、`returnRate` 有限且相等、`maxDrawdown in [-1.0, 0.0]`；
-     - 对包含 `0` 笔或 `N` 笔 `ops` 执行内核终局校验（确认末仓 `shares == 0`、全序列操作合法且复算现金精确等于 `closingCash!`）；
-     - 确定更新账户余额 `nextBalance = closingCash!`；
-   - 若 `record.writerVersion == nil`：新建 `.m1 (schemaVersion == 3)` 会话**严禁**以 `writerVersion == nil` 写入；`finalizeSession` 仅允许以下两类受控入口写 `writerVersion == nil`：(i) `.m3 (schemaVersion == 2)` 完整保留既有 v2 逻辑；(ii) 符合 §4.2(2B) 全部本地零现金丢失验证门控的迁移前 `.m1` 既有 pending 延续（要求 `1e-6` 期初内合法 + 本地 B3-legacy 镜像重放校验通过 + `normalizedZero(canonicalOpening + record.profit) == normalizedZero(actualFinalLiveCash)` 证明无大数消去丢现金）。
-3. **原子落库与条件清槽**：
-   - 插入 `training_records`、`trade_operations`、`drawings`，更新 `settings.total_capital = nextBalance`；
-   - 仅当当前 `pending_training` 行的 `session_key == sessionKey` 时，在同一事务内删除 `pending_training` 行并清除 `settings['pending_training_period_state']`（不跨越 `sessionKey` 误删他人槽位）；
-   - 事务提交退出 DB 锁后，按 `#303` 原有机制触发缓存引用更新与可选容量收敛（无 DB 锁倒置）。
+1. **进程内逻辑请求冻结（`TrainingSessionCoordinator`）**：
+   - 现行 `buildSettlementRecord` 每次被调用都以 `now()` 重新生成 `createdAt`，导致未提交前重试也会变化；
+   - 在 `TrainingSessionCoordinator` 上维护与当前局绑定的冻结终局请求（`frozenSettlementRequest`，在开局/续局/`endSession()` 时重置）：在外部生命周期边界完成 `fenceAndDrainAutosaves()`、校验 `validateFinalizeDrawingsLossy` 后首次构造 `TrainingRecord` 时，一次性冻结 `terminalCreatedAt = now()` 及不可变 `TrainingRecord` 载荷（含 `epochId`、`epochRevision`、`closingCash`、`writerVersion`）；同一局进程内结算失败重试直接复用该冻结请求，不重新生成 `createdAt`。进程崩溃后若事务未提交，原检查点保持可恢复，可重新生成首次尚未写入的结算请求；若已提交，原槽已在同事务条件清理，从持久化记录按 `sessionKey` 查询已结算结果，禁止以重铸后的画线或重新生成的时间伪造原请求。外部确有原冻结请求的提交后重试才比较该原请求摘要。
+2. **最小耐久规范请求指纹（`SettlementRequestFingerprint`）与 `epochRevision` 持久化**：
+   - 针对 `RecordRepositoryImpl.insertRecord` 在插表碰撞时重铸 `draw_uuid`、以及现行 `recordFromRow` 将 `epochRevision` 丢弃为 `nil` 导致提交后重试误拒的问题，对 `writerVersion == 1` 记录在**重铸 `draw_uuid` 之前**，依据原始入参计算版本化 SHA-256 规范请求摘要 `settlement_request_digest`，并与 `epoch_revision` 一同写入 `training_records`（`InMemoryAppLedger` 对等实现）：
+   - **规范帧格式（确定性类型标记 + 长度前缀 + IEEE-754 位模式，`normalizedZero` 归一）**：
+     - 协议标签 `"v1"`；所有 `String` 为 `UInt32 LE byteCount + UTF-8`；所有整型为固定宽度 LE；所有 `Double` 经 `LedgerNumericBounds.normalizedZero(x).bitPattern` 编码为 `UInt64 LE`（保证 `-0.0 == +0.0` 且 1-ULP 差异即失配）；`Optional` 显式写入存在位 `0x00`/`0x01`；每个数组（含操作、画线及锚点）先编码元素总数再顺序编码各项，保证空数组与相邻数组边界唯一；严禁使用依赖字典键序的非确定性通用序列化；
+     - 载荷顺序：(a) `sessionKey: String?`、`epochId: Int64?`、`epochRevision: Int64?`；(b) `TrainingRecord` 不可变标量字段（`trainingSetFilename`、`trainingSetSchemaVersion`、`createdAt`、`stockCode`、`stockName`、`startYear`、`startMonth`、`totalCapital`、`profit`、`returnRate`、`maxDrawdown`、`closingCash`、`writerVersion`、`buyCount`、`sellCount`、`finalTick`、`feeSnapshot.commissionRate`、`feeSnapshot.minCommissionEnabled`）；(c) 严格按输入数组顺序遍历 `ops`（`globalTick`、`period.rawValue`、`direction.rawValue`、`price`、`shares`、`positionTier.rawValue`、`commission`、`stampDuty`、`totalCost`、`createdAt`）；(d) 严格按输入数组顺序遍历重铸前原始 `drawings`：编码原始 `dr.id` 与规范图形材料（`toolType.rawValue`、`panelPosition`、`isExtended`、有序 `anchors` `(globalTick, price)`、`revealTick`、规范化 `DrawingStyle(from: dr)` 全属性）。
+   - `RecordRepositoryImpl.recordFromRow` 真实回读 `epoch_revision`、`closing_cash`、`writer_version`（存量/legacy 行保持 `nil`）；不在公开 `TrainingRecord` 或 B3 线协议新增冗余摘要字段。
+3. **单一 `dbQueue.write` 事务幂等核验与账户隔离**：
+   `EpochRepositoryImpl.finalizeSession(record:ops:drawings:sessionKey:)` 在单一 `dbQueue.write` 事务内原子执行（事务锁内绝不访问外部缓存文件）：
+   - **幂等分支优先（在校验当前活跃 Epoch 之前查询 `training_records WHERE session_key = ?`）**：
+     - 若存在 `existing`：
+       - 首先校验 `existing.writerVersion == record.writerVersion`（严禁 `nil` 与 `1` 混用）；
+       - 若 `record.writerVersion == 1`：必须存在非空 `existing.settlementRequestDigest`，重新计算 `SettlementRequestFingerprint(record, ops, drawings, sessionKey)` 严格相等，**同时**核对 `existing` 持久化列（含 `epochId`、`epochRevision`、`createdAt`、`closingCash`、`writerVersion`、`finalTick`、`feeSnapshot` 等）与 `record` 全等——由此：即使已发生后续多局结算、画线在落库时触发过 `draw_uuid` 碰撞重铸、或当前活跃周期已切换/归档/重置，合法的延迟提交后重试仍可通过；而任何账本金额、`writerVersion`、`finalTick`、源信息、费率、有序 `ops`、图形材料/原 `id` 或 `epochRevision` 被篡改的同 key 请求一律拒绝；
+       - 若 `record.writerVersion == nil`：要求 `existing.writerVersion == nil && existing.settlementRequestDigest == nil`，完整保留既有 v2 同 key 幂等行为；
+       - 核验通过后**绝不回写或回滚 `settings.total_capital`**；仅当 `pending_training` 存在且 `session_key == sessionKey` 时条件清除（含 sidecar）；调用 `authoritativeActiveCapital(db, activeEpoch: activeEpoch(db))` 返回 `(id: existingId, totalCapital: currentActiveBalance)`（支持 `0.0` 及全新库 `allows_missing_total_capital == 1` 场景，严格区分端口返回的“当前活跃周期总余额”与结算面板展示的本局 `record.resolvedClosingCash()`）。
+   - **Epoch 锁与端口全量不变量核验（新插入路径）**：
+     - 允许零交易（`ops == []`）且**不要求事先存在任何 `pending_training` 检查点**（全新会话直结）；
+     - 校验活跃 Epoch 与 `epoch_revision` 匹配，`canonicalOpening = authoritativeActiveCapital(db, activeEpoch: activeEpoch) > 0 && isFinite`；
+     - 若 `record.writerVersion == 1`：核验 `record.trainingSetSchemaVersion == 3`、`record.epochRevision == activeEpoch.revision`、`closingCash >= 0 && isFinite`、`normalizedZero(record.totalCapital) == normalizedZero(canonicalOpening)`、`profit == normalizedZero(closingCash! - canonicalOpening)`、`returnRate` 有限且相等、`maxDrawdown in [-1.0, 0.0]`；执行 `LedgerKernel` 终局校验（含 `shares == 0` 与精确复算现金等于 `closingCash!`），设定 `nextBalance = closingCash!`；
+     - 若 `record.writerVersion == nil`：新建 `.m1 (schemaVersion == 3)` 会话**严禁**以 `writerVersion == nil` 写入；仅允许 (i) `.m3 (schemaVersion == 2)` 原逻辑与 (ii) 满足 §4.2(2B) 门控的迁移前 `.m1` 既有 pending 延续。
+   - **原子落库与条件清槽**：
+     - 写入 `training_records`（`writerVersion == 1` 写入 `closing_cash`、`writer_version`、`epoch_revision`、`settlement_request_digest`）、`trade_operations`、`drawings`（保留既有碰撞重铸逻辑），更新 `settings.total_capital = nextBalance`（及 `allows_missing_total_capital = 0`）；
+     - 仅当 `pending_training` 行存在且 `session_key == sessionKey` 时在同一事务内删槽与清除 `settings['pending_training_period_state']`（无检查点时为干净 no-op）；
+     - 事务提交退出 DB 锁后，按 `#303` 原有机制触发可选容量收敛（无 DB 锁倒置）。
 
 ### 4.2 迁移前存量 v3 Pending / Records 显式收敛边界
 
 1. **存量已结算 `training_records`（`schemaVersion = 3, writerVersion = nil, closingCash = NULL`）**:
-   - 永久保持 `NULL` 写入器标识与既有 `.m1HistoricalRead` 历史语义，不篡改、不回填 `closing_cash`。
+   - 永久保持 `writer_version = NULL`、`closing_cash = NULL`、`epoch_revision = NULL`、`settlement_request_digest = NULL` 与 `.m1HistoricalRead` 历史语义，不篡改、不回填。
 2. **迁移前待定槽 `pending_training`（`schemaVersion = 3, writerVersion = nil`）**:
-   - 升级后绝不因 `writerVersion == nil` 静默删槽或伪造新局，也不在线请求后端。按本地纯确定性检验分三路收敛：
-     - **A. 可严格证明的显式升级 -> `writerVersion = 1`**: 当且仅当 `normalizedZero(pending.accumulatedCapital) == normalizedZero(canonicalOpening)`（精确相等）、原始未经 `sanitizedForLegacyCorruption()` 清洗的 `feeSnapshot`、`tradeOperations`、`positionData`、`drawdown`（按 §3.2(3) 遍历 tick 日程精确核验）、`sessionKey` 与 `epochId`/`epochRevision` 全量通过 `.v3Versioned`，且续玩终局满足严格无负强平结算时，写为 `writerVersion = 1, closingCash = exact`（端云完全一致）。
-     - **B. 受限证明的历史延续 -> `writerVersion == nil`（离线本地 B3-mirror + 零消去门控）**: 若未能满足 (A) 的严格相等（例如迁移前 `<= 1e-6` 期初链漂移或既有可兼容非畸形历史特征），**严禁伪标 `writerVersion = 1`**（否则将产生被 B3 拒绝的记录）；仅当同时满足两项本地离线证明才允许按 `writerVersion == nil` 延续并入账：(1) 全序操作、未伪造的原始 `feeSnapshot` 与终局状态通过按 `sync_settled_models.py` legacy 分支规则构建的**本地确定性校验镜像**；(2) **终局零现金丢失门控**——以重构余额公式算出的 `normalizedZero(canonicalOpening + record.profit)` **严格等于（`==`）** 实际终局活期现金 `normalizedZero(actualFinalLiveCash)`（例如若发生 `1e20 -> 99.95` 大数消去导致 `0.0 != 99.95`，则证明该延续会真实丢现金并立即阻断入账！）。
-     - **C. 保守 `unresumable` / 无法安全结算**: 若上述 (A) 与 (B) 均无法满足（含非有限/负费率、负强平已夹断、大数消去丢现金或 JSON 损坏），绝不静默丢弃或开新局，完整保留原始槽位并进入 `unresumable` / `cannotSettle` 友好恢复提示（供用户查看或通过 `Raw CAS` 显式清理）。
+   - 升级后绝不因 `writerVersion == nil` 静默删槽或伪造新局，也不在线请求后端。
+   - **前置原始完整性校验（按旧日程语义独立校验回撤合法域，不要求旧回撤等于新原子步进回撤）**：
+     - 禁用 `sanitizedForLegacyCorruption()` 读取原始 `feeSnapshot`、`tradeOperations`、`positionData`、`drawdown`、`sessionKey`、`epochId`/`epochRevision`；
+     - 通过本地 `#303` 不可变 reader 获取实际 `meta`、`allCandles`、`startTick` 与 `maxTick`；校验 `startTick <= pending.globalTickIndex <= maxTick`、全序 `ops` 满足 `startTick <= op.globalTick <= pending.globalTickIndex`、精确 `cashBalance` 与 `positionData` 与从 `accumulatedCapital` 按 `.v3Versioned` 成交账本重放完全一致；
+     - 对旧 `pending.drawdown` 仅校对**旧日程语义下的回撤域完整性**：`peakCapital.isFinite && peakCapital >= pending.accumulatedCapital > 0` 且 `maxDrawdown.isFinite && 0.0 <= maxDrawdown && maxDrawdown <= peakCapital`（**不因旧大周期跨步跳过中间极值如 `2e20` 导致 `pending.drawdown` 与新原子步进回撤不同而搁浅健康旧档**）；
+   - 通过上述原始完整性校验后，按本地纯确定性检验分三路收敛：
+     - **A. 可严格证明的显式升级 -> `writerVersion = 1`（原子持久化升级）**: 当且仅当 `normalizedZero(pending.accumulatedCapital) == normalizedZero(canonicalOpening)`（精确相等）且上述全部原始现金/仓位/费率/有序操作/边界/身份与旧回撤合法域校验通过时：
+       1. 利用本地 `#303` 不可变 reader 的真实 `allCandles` 与 `(pending.accumulatedCapital, pending.tradeOperations)`，按 §3.2(3) 确定性 v1 原子 tick 日程（`startTick...pending.globalTickIndex`）**显式重算** v1 `DrawdownAccumulator`（不编造历史或来源）；
+       2. 在 `dbQueue.write` 事务内（校验原槽位 `sessionKey` / `startedAt` / 原始行未漂移）原子升级写回 `pending_training`（`writerVersion = 1`、`drawdown = recomputedV1Drawdown`，完整保留原 `sessionKey`、`startedAt`、`epochId`、`epochRevision`、`periodPaneState` sidecar 等），然后再启动 `.v3Versioned` 恢复；续玩与终局均按精确 `writerVersion = 1, closingCash = exact` 结算（例如 `1e20` 买清跳过 `2e20` mark 的旧 `.m1` 档可无损升级并精确结算 `99.95`）。
+     - **B. 受限证明的历史延续 -> `writerVersion == nil`（离线本地 B3-mirror + 零消去门控）**: 若仅因期初存在迁移前 `<= 1e-6` 容差链漂移等原因无法满足 (A) 的精确相等（且原始状态本身合法），**严禁伪标 `writerVersion = 1`**；仅当同时满足两项本地离线证明才允许按 `writerVersion == nil` 延续并入账：(1) 通过按 `sync_settled_models.py` legacy 分支规则构建的**本地确定性校验镜像**；(2) **终局零现金丢失门控**——`normalizedZero(canonicalOpening + record.profit) == normalizedZero(actualFinalLiveCash)`（若发生大数消去丢现金则立即阻断入账）。
+     - **C. 保守 `unresumable` / 无法安全结算**: 若任意原始字段/JSON 损坏、负/非有限费率、负强平夹断、现金/仓位/操作不符、旧 `drawdown` 越界（如 `peakCapital < accumulatedCapital` 或 `maxDrawdown > peakCapital` 或 `< 0`）、预起点越界或 Path B 大数消去丢现金，绝不静默丢弃或开新局，完整保留原始槽位并进入 `unresumable` / `cannotSettle` 提示（供查看或通过 `Raw CAS` 显式清理）。**严禁仅凭数字吻合反向猜测 `writerVersion`**。
 3. **迁移前待定 `pending_replay`（`schemaVersion = 3, writerVersion = nil`）**:
-   - 同样按源 `TrainingRecord` 与原始字段检验；若要重新以严格模式开启全新 Replay，生成新 `replaySessionKey` 并写入 `writerVersion = 1`，不伪造旧槽版本。
+   - 同样按源 `TrainingRecord` 与原始字段校验（合法且源记录有效时可按相同显式升级逻辑重算原子回撤并在新 `replaySessionKey` 下续玩/重开）；若以严格模式开启全新 Replay，生成新 `replaySessionKey` 并写入 `writerVersion = 1`，不伪造旧槽版本。
 
-### 4.3 Raw CAS 全列绑定、`#303` 所有权验证与统一诊断
+### 4.3 Raw CAS 全列绑定、`#303` 损坏保留与修复、Replay 实例鉴权与 Autosave 生命周期
 
 1. **多列全保真 Raw CAS 令牌（`PendingSlotCASToken`）**：
    - 针对 `pending_training`（及 `pending_replay`）实现独立只读原像采集器（不调用 `JSONDecoder`、`Data(base64Encoded:)` 解码失败容忍或 `sanitizedForLegacyCorruption()`）：
      - 从 SQLite Row 依次按列取出全部列值，显式编码 **SQLite 全部 5 种存储类别**（`NULL` / `INTEGER` 64-bit LE / `REAL` IEEE-754 位模式 LE / `TEXT` 原始 UTF-8 字节 / `BLOB` 原始二进制字节——确保即便异常将 `BLOB` 写入 `TEXT` 列也能无崩溃区分具体类型并绑定进 CAS 供安全清理），覆盖全部身份字段（Normal：`session_key`、`epoch_id`、`epoch_revision`；Replay：`record_id`、`started_at`、`replay_session_key`）与全部数据列（`training_set_filename`、`training_set_schema_version`、`writer_version`、`global_tick_index`、`upper_period`、`lower_period`、`position_data`、`fee_snapshot`、`trade_operations`、`drawings`、`started_at`、`accumulated_capital`、`cash_balance`、`drawdown`、`drawing_default_style`）；
      - 同时拼入精确 sidecar 键名及 `settings` 表原始 `value` 文本（区分 `NULL` 与存在文本）；
      - 以长度前缀抗碰撞编码做 SHA-256 生成 `casToken`；
-   - `clearPending(ifCASToken:)` / `clearReplay(ifCASToken:)` 在 `dbQueue.write` 事务内重新计算当前数据库行 + sidecar 原像的 SHA-256，严格一致方执行删除及 sidecar 清除。
-2. **条件清槽与 `#303` `CachePendingSlotOwnerVerifying` 协同**：
-   - `PendingTrainingRepository` 新增 `clearPending(ifSessionKey:)` 与 `clearPending(ifCASToken:)`；`PendingReplayRepository` 保留 `clearReplay(ifRecordId:)` 兼容，并新增 `clearReplay(ifReplaySessionKey:)` 与 `clearReplay(ifCASToken:)`。
-   - 保留 `#303` `CachePendingSlotOwner` 既有签名（`.normal(sessionKey:)`、`.replay(recordId:startedAt:)`）：当同 `recordId` 下出现已有 Replay 槽与新开干净 Replay 并存请求时，`startedAt` + 实例级 `replaySessionKey` 共同界定归属；新开 Replay 提交前必须显式替代或通过条件清槽/覆盖确认清除旧槽，DB 事务提交后再释放或交由 `#303` 既有 `PendingSlotAtomicEvicting` / 后台容量收敛流程处理缓存文件，保持无 DB 锁内文件删除。
-3. **统一可恢复性诊断与全生命周期保护（Preflight / Back / Pop / Discard）**:
-   - 扩展 `pendingCheckpointStatus` 为共享诊断入口，覆盖 Normal 与 Replay：统一核验“槽存在 -> `#303` 训练组可读与 owner/lease 一致 -> 源记录与费率匹配（Replay）-> `LedgerKernel` 确定性可重放”；
-   - **退出/保存/返回生命周期预检**：`TrainingSessionCoordinator.saveProgress` / `saveReplayProgress` / `finalize` 先 `fenceAndDrainAutosaves()`，再校验当前盘面状态可由持久化检查点完整无损重构；在 `TrainingView` 返回按钮、外部导航 Pop、Replay 退出及 `TrainingView+Teardown` 时，若待定状态非法（如缓存失效或检查点校验不通过），**绝不提示“进度已保存”或“可恢复”**，而如实呈递可观测恢复/放弃提示；`discardSession` 与 Replay 退出必须走 `ifSessionKey` / `ifReplaySessionKey` / `ifCASToken` 条件清理。
+   - `clearPending(ifCASToken:)` / `clearReplay(ifCASToken:)` 在 `dbQueue.write` 事务内重新计算当前数据库行 + sidecar 原像的 SHA-256，严格一致方执行该单一目标槽及对应 sidecar 的删除，**绝不影响另一槽位**。
+2. **`#303` 损坏保留、可恢复修复适配与显式 CAS 清理（不重写 `#303` 架构）**：
+   - **分离“数据拥有槽（`pending_training`/`pending_replay` + sidecar）”与“物理缓存安装资格（`is_installed`）”**：
+     - 对 **`schemaVersion == 3`（`.m1`，含迁移前 `writerVersion == nil` 与 `writerVersion == 1`）**：
+       - `PendingSlotCleaner`（`loadTrainingSetForResume`、`openAndReadForRecord`）、`DefaultFileSystemCacheManager+Lease` 与 `CacheManifestDAOImpl+Lifecycle.evictCorruptBoundSlot` **严禁**在缓存文件缺失、零字节或物理损坏时静默删除 `pending_training`、`pending_replay` 或其 `settings` sidecar，**也严禁**静默回退到开新局（尤其当双槽引用同一逻辑 `.m1` 文件时，恢复其一失败绝不可连带抹除另一槽与 sidecar）；
+       - 仅当 `activeReaderCounts[boundSha] == 0` 且实盘确认物理文件缺失/零字节/损坏时，在严格锁序 `cacheQueue -> dbQueue` 内只退役物理安装资格（将 `cache_bindings` 置为 `is_installed = 0, has_local_owner = 0`，**保留 `binding_state = 'bound'`、固定 `bound_sha256` 与 `training_set_id`**）：从而 `listFreshEligibleBindings()` 自动跳过该缺失/坏档不作为新局候选，而双槽及 sidecar 完整可诊断保留；
+       - 若实盘为**健康但摘要不匹配文件**（`.healthyWrongDigest`）或无已知固定摘要（`legacy_unbound`）：**严禁重绑定到错误摘要、严禁不安全覆盖本地路径**，保留未解决槽位并呈递明确用户指引（重下原包或通过 `Raw CAS` 显式单槽丢弃）；
+       - 若 `activeReaderCounts[boundSha] > 0`：严禁实时覆写或摘除，返回可重试活跃读租约错误。
+     - **受保护槽上的同 SHA 合法重下修复适配**：
+       - 现有 `CacheManifestDAOImpl+Lifecycle.retireCorruptOrMissingObject` 对受 `pendingTargets` 保护的对象返回 `false`，导致保护槽留存期间重下同 SHA 包被永久卡死。为此保持 `retireCorruptOrMissingObject` 对破坏性删除的保护不变，同时在 `DefaultFileSystemCacheManager+Publish.publishCore` 与 `CacheManifestDAO` 增加窄修复路径（`repairCorruptOrMissingBoundObject` / `commitPublication` 同 SHA 修复分支）：
+         - 仅当满足全部条件时允许修复：(i) 队列外已将新下载/本地导入文件暂存至 `.staging-<uuid>.sqlite`、经 `dbFactory.openAndVerify(expectedSchemaVersion: 3)` 验证结构完整、且计算得真实 `prepared.sha256` 与 `existingBinding.boundSha256`（及 `existingObj.contentSha256`）**逐字节严格相等**；(ii) 在 `cacheQueue` 内确认 `activeReaderCounts[prepared.sha256, default: 0] == 0`（无活跃 reader）；(iii) 在队列内重验盘上现存目标文件确实缺失或经真实流式 hash、打开及内容检验确证损坏（零字节流式读证据同样属于确证损坏）；**仅摘要不同且文件仍健康的字节不得摘除或覆盖，未知 I/O/活跃租约也必须 fail-closed**；随后按现有不可变发布与孤儿文件规则原子移动已验证 `.staging` 文件至安全 `objects/<sha256>.sqlite`（已有健康同 SHA 目标直接复用，不重写、不产生双副本）；(iv) 在单次 `dbQueue.write` 事务内更新该同 SHA 的 `cache_objects`（`storage_rel_path`、`byte_size`、`last_accessed_at_ns`），并依照 `#303` 原有来源归属、journal 原子发布、容量和最终引用图规则恢复 `cache_bindings.is_installed`，不得伪造 local owner 或确认态（全程不触碰 `pending_training`、`pending_replay` 与 sidecar）；崩溃或事务失败时依据现有 manifest/孤儿恢复规则保持槽位、固定 SHA 及合法重试，禁止 stale unlink；
+       - 修复完成后，原有保留槽可立即无缝恢复；若用户选择放弃而非重下，必须通过 `clearPending(ifCASToken:)` / `clearReplay(ifCASToken:)` 精确清除指定槽位与 sidecar，另一槽完好无损。
+     - 对 **`schemaVersion == 2`（`.m3`）**：完整保留 `#303` 原有真损坏自动清理与 `evictCorruptBoundSlot` 行为不变。
+3. **Replay 同记录/同秒实例隔离（`replaySessionKey` 全链路贯通）**：
+   - `TrainingSessionCoordinator.now` 精度为 1 秒；同秒内对同一 `recordId` 重开新 Replay 会产生相同 `(recordId, startedAt)`。为此将实例级 `replaySessionKey: String?` 贯通全部 Replay 所有权与读取路径：
+     - `CachePendingSlotOwner`: 扩展为 `.replay(recordId: Int64, startedAt: Int64, replaySessionKey: String? = nil)`；
+     - `CachePendingSlotOwnerVerifying`、`CacheManifestDAOImpl.verifyPendingSlotOwner` 与 `RepositoryBackedPendingSlotVerifier`：在 `dbQueue` 内（绝不 DB 回调 Cache；外层保留 `cacheQueue -> dbQueue`）核验 `pending_replay` 的 `(record_id, started_at, training_set_filename, training_set_schema_version, replay_session_key)`：
+       - 若 `owner.replaySessionKey != nil`（且去除空白后非空），行内 `replay_session_key` 必须非空且**严格相等**（`nil`-only 旧路径绝不可匹配带 key 槽位）；
+       - 若 `owner.replaySessionKey == nil`（仅用于迁移前 legacy/v2 无 key 槽），行内 `replay_session_key` 必须为 `NULL`（绝不可匹配带 key 新槽）；
+     - `PendingPeriodStateSidecar.ReplayEnvelope`：新增 `replaySessionKey: String?` 字段；`saveReplayState(_:recordId:startedAt:replaySessionKey:state:)` 与 `loadReplayState(_:recordId:startedAt:replaySessionKey:)` 按完全相同的 `(recordId, startedAt, replaySessionKey)` 与 `nil`/非空隔离规则存取，杜绝同秒旧 sidecar 串附到新 Replay 实例；
+     - `PendingReplayRepository`：新增 `clearReplay(ifReplaySessionKey:)` 与 `clearReplay(ifCASToken:)`，保留 `clearReplay(ifRecordId:)` 仅用于 `activeReplaySessionKey == nil` 的 legacy 兼容；`ReplaySlotInfo` 携带 `writerVersion`、`startedAt` 与 `replaySessionKey`；
+     - `TrainingSessionCoordinator+Replay`：维护 `activeReplaySessionKey: String?`（`endSession()` 清零）；`.m1`（及新增键控）fresh Replay 生成唯一 `makeSessionKey()`，resume 恢复 `pending.replaySessionKey`；`replaySettlementPayload` 与 `discardSession` 在 `activeReplaySessionKey != nil` 时强制走 `clearReplay(ifReplaySessionKey:)`（禁止仅凭 `ifRecordId` 误清同秒替换后的新实例）；`pendingCheckpointStatus` 与 Replay 恢复/诊断全路径统一校验 `replaySessionKey`。
+4. **Autosave 生命周期边界、防自等待、代际守卫与零交易直结**：
+   - **禁止内部自等待与误置 `terminating`**：
+     - `TrainingSessionCoordinator.saveProgress(engine:)`、`saveReplayProgress(engine:)`、`performAutosaveIteration(engine:)` 与后台 `flushAutosave(engine:)` **严禁**调用 `fenceAndDrainAutosaves()`、**严禁**在 `autosaveTask` 内部 `await autosaveTask?.value`、且**严禁**设置 `terminating = true`；
+   - **外部生命周期显式 `fenceAndDrainAutosaves()` + 终局快照捕获 + 代际守卫**：
+     - 仅在真正退出/结算/弃局/替换清理等**外部生命周期边界**（`finalize`、`replaySettlementPayload`、`discardSession`、`back()`、`exitPreservingProgress()`、`endSession()`）先显式调用 `fenceAndDrainAutosaves()` 停止新调度并等待在途 `autosaveTask` 完成，随后再基于当前权威引擎状态捕获终局快照或执行条件写入/清理；
+     - 引入单调递增会话代际计数 `autosaveGeneration: UInt64`（于每次开局/续局/`endSession()` 递增）：`autosaveTask` 在循环入口与每次迭代前校验 `(autosaveGeneration, activeEngine, activeSessionKey/activeReplaySessionKey)` 一致性，仅在匹配且为当前任务时清理 `autosaveTask = nil`，杜绝跨会话延迟写污染；
+   - **失败/取消后可恢复**：
+     - 若 `finalize`、`replaySettlementPayload`、`back()`、`exitPreservingProgress()` 或 `discardSession()` 在 `fenceAndDrainAutosaves()` 之后抛出错误或被取消，且会话尚未调用 `endSession()` 销毁（`autosaveGeneration` 未变，如用户点击结算失败“重试”或取消退出），必须将 `terminating` 恢复为 `false`，确保后续交易、画线与 `flushAutosave` 恢复正常工作而不被永久禁用；
+   - **真实可恢复性三段式验证（纯值预检 -> 落盘 -> 回读核验）**：
+     - `saveProgress` / `saveReplayProgress` 在写库前先在纯值层完成候选快照预检（`encodePosition`、`LossyDrawingArray.reconciled`、`.v3Versioned`/模式不变量），失败不污染已有检查点；
+     - 写入 pending 与 sidecar 后，在 `exitPreservingProgress()` / `back()` / `pendingCheckpointStatus(for:)` 报告“进度已保存”或 `.usable` 之前，必须真实回读数据库已提交的权威检查点，校验当前会话令牌（`sessionKey` 或 `replaySessionKey` + `startedAt`）、`#303` 缓存可读性与 owner 匹配、以及 `startTick <= globalTickIndex <= maxTick` + `LedgerKernel` 确定性可重放性；任一不通过则**绝不提示“已保存”**，如实返回 `.cannotPreserve(reason:)` 或失败提示；
+   - **零历史检查点合法终局（Zero-op / No-prior-checkpoint Finalize）**：
+     - 新开会话或零交易（`ops == []`）会话即便从未触发过任何 `pending_training` 写入（`pending_training` 表无行或 `autosaveTickInterval > 1`），`finalize(engine:)` 在 `fenceAndDrainAutosaves()` 后仍须直接通过 `startTick <= terminalTick <= maxTick` 与 `LedgerKernel` 终局校验，并在 `SessionFinalizationPort` 单事务内完成 `training_records` 写入与 `settings.total_capital` 原子更新（`pendingKey == sessionKey` 清槽自然为 no-op）。
 
 ### 4.4 UI 真实性与盲测兼容
 
@@ -257,10 +318,10 @@ PG `0011_sync_state_stream` 表结构零变更，不改任何安全与权限配�
 
 | 覆盖维度 | 真实环境 / 目标 | 必测用例与反例断言（无 Skip / 无放宽断言） |
 |---|---|---|
-| **账本内核与反例** | `KlineTrainerContractsTests` (Swift Host) | C1 可实现全序列（`1e20` 买清 -> `99.95 / 19990` 精确传递）与**遗留到新版本转移测试**（前置 legacy `1e20` 局 -> 新 `writerVersion = 1` 局 `99.95` -> 混合归档折叠与 B3 顺序通过）、C2 (`100 @ 0.01` 余 `2` 禁止负强平/clamp，余 `10` 得 `5.9995`)、C3 (`100000.nextDown` / `5e-7` 精确拦截)、C4 (独立算术边界 `2^40 -> 7*2^35+2^-14`、`¥64`)、C5 (倒数第二根全平 + 尾柱 `1e306`、预校验防半残、`0` 笔 `ops` 合法结算)、C6 (**大周期多步跳转 vs 单步逐步回撤完全等价**、**同 tick 多操作序回撤**、**中途 `.unavailable` 恢复与终局可结**、`tierForFraction(greatestFiniteMagnitude)` 无 trap、`1500 @ greatestFiniteMagnitude` 拒买、越界 `peak=0.5/maxDrawdown=1e308` 拒、非有限 `returnRate` 与 UI `"—"`)、C7 (Review 全序列禁预过滤、冻结 `FeeSnapshot` 与 `TradeCalculator` 常量精确比对) |
-| **GRDB 迁移与持久化** | `KlineTrainerPersistenceTests`（真实 GRDB + `UserVersionAssertionGuardTests` + `M01MatrixSyncGuardTests`） | `0013 -> 0014` 无损迁移（存量 v2 `.m3` 与存量 v3 `.m1` 零回填）；`PRAGMA user_version == 12`；三表触发器拦截半残配对、`schema != 3` 打 `v1`、`v1` 缺 `session_key`/`replay_session_key`；`finalizeSession` 单事务幂等（校验 `TrainingRecord` 全部字段与全 `ops` 序列，重试不回滚后续 `settings.total_capital`）、条件清槽与 sidecar；新旧混合 Epoch 按 `(created_at, id)` 折叠；**全列 5 存储类型（含 `TEXT` 列注入 `BLOB` 异常）+ sidecar `Raw CAS`**；`InMemoryAppLedger` 同构与 `AppContainer+DebugSeed` |
-| **Coordinator / Replay / UI** | Catalyst（守卫或按需更新 `3158` / `292` 基线）+ iOS Generic App Build | Replay 续局强制源 `record.feeSnapshot` 与 `record.totalCapital`、`replaySessionKey` 隔离；迁移前 `writerVersion == nil` `.m1` pending 三分流（严格升级 vs 离线 B3-mirror+零消去延续 vs `unresumable`——`1e20` 消去不通过延续且不丢弃槽）；`Home`/`Back`/`Pop`/`Teardown` 预检禁假“已保存”；`HomeContent` 盲测脱敏；无法强平提示卡；**若涉实质 UI 变更则补充独立 Visual Reviewer** |
-| **后端 B3/B4 与冻结契约** | Ubuntu Strict CI (`pytest` `1571+`) + `scripts/check_app_schema_drift.sh` | B3 省略/`null` 与 `sync_settled_v1.json` 及老 JSONB 摘要零变化；B3 HTTP 出站保留既有可空字段且新行完整输出 `closingCash`/`writerVersion`；B3 **`StrictInt`/`StrictStr` 拒绝 `True`/`"1"`/`1.0`/畸形空白字符串**、半残/`v2+v1`/偏差 `422`；`verify_record_and_fold`（**仅验证终局回撤域不访问行情 K 线** + `_verify_swift_review_endpoint`）对 `1e20 -> 99.95`、`0` 笔 `ops` 与负净收入合法卖出双端一致；B4 `writerVersion`/`replaySessionKey` 校验与 `sync_state_v1.json` 零变化；`test_openapi.py` & `test_frozen_contract_texts.py` 通过；源码 `0 warnings` |
+| **账本内核与反例** | `KlineTrainerContractsTests` (Swift Host) | C1 可实现全序列（`1e20` 买清 -> `99.95 / 19990` 精确传递）与**遗留到新版本转移测试**（前置 legacy `1e20` 局 -> 新 `writerVersion = 1` 局 `99.95` -> 混合归档折叠与 B3 顺序通过）；C2 (`100 @ 0.01` 余 `2` 禁止负强平/clamp，余 `10` 得 `5.9995`)；C3 (`100000.nextDown` / `5e-7` 精确拦截)；C4 (独立算术边界 `2^40 -> 7*2^35+2^-14`、`¥64`)；C5 (倒数第二根全平 + 尾柱 `1e306`、预校验防半残、`0` 笔 `ops` 合法结算)；C6 (**大周期多步跳转 vs 单步逐步回撤完全等价**、**同 tick 多操作序回撤**、**中途 `.unavailable` 恢复与终局可结**、`tierForFraction(greatestFiniteMagnitude)` 无 trap、`1500 @ greatestFiniteMagnitude` 拒买、越界 `peak=0.5/maxDrawdown=1e308` 拒、非有限 `returnRate` 与 UI `"—"`)；C7 (Review 全序列禁预过滤、冻结 `FeeSnapshot` 与 `TradeCalculator` 常量精确比对)；**端上可玩下界 `startTick`**：含预热柱包（`startTick > 0`）拒绝预起点检查点（含 `ops == []`）与预起点 `op.globalTick < startTick`，精确边界 `startTick`/`maxTick` 与跨步调度一致 |
+| **GRDB 迁移与持久化** | `KlineTrainerPersistenceTests`（真实 GRDB + `UserVersionAssertionGuardTests` + `M01MatrixSyncGuardTests` + `#303` Cache 集成测试） | `0013 -> 0014` 无损迁移（存量 v2 `.m3` 与存量 v3 `.m1` 零回填、`epoch_revision`/`settlement_request_digest` 保持 `NULL`）；`PRAGMA user_version == 12`；三表触发器拦截半残配对、`schema != 3` 打 `v1`、`v1` 缺 `epoch_revision`/`settlement_request_digest`/`session_key`/`replay_session_key`；**延迟提交后幂等重试**：碰撞重铸 `draw_uuid` 后经后续结算/Epoch 切换/重置及零待定场景原请求重试精确通过且不回滚 `total_capital`（端口返回当前余额独立于记录 `closingCash`），同 key 篡改 op/record/drawing/writer/finalTick/fee 拒绝，保留现有 v2 匹配行为；**时钟倒拨混合记录测试**（`id=1 createdAt=2000`, `id=2 createdAt=1000`）：`activeBalance`、`EpochRepositoryImpl.statistics`、`RecordRepositoryImpl.statistics`、`EpochArchiveContent`、`HomeSparkline`、`AnalyticsCareerEngine` 按提交序 `id` 精确折叠 `closingCash`，UI 列表维持 `(createdAt DESC, id DESC)`；**`#303` 损坏保留与修复**：双槽（`pending_training`+`pending_replay`+sidecar）同引损坏/0字节/缺失 `schema3` 文件时恢复其一保留双槽与 sidecar 并降级选包资格、健康错摘要不重绑、目标 `Raw CAS` 单槽清理保留另一槽、无活跃 reader 时合法同 SHA 重下修复恢复、`v2` `.m3` 真坏保持原清理；**Replay 同记录同秒替换**：新 `replaySessionKey` 下旧 owner token/旧 sidecar/`nil` legacy 均不能匹配新槽，条件清槽保新槽；**全列 5 存储类型（含 `TEXT` 列注入 `BLOB`）+ sidecar `Raw CAS`**；`InMemoryAppLedger` 同构与 `AppContainer+DebugSeed` |
+| **Coordinator / Replay / UI** | Catalyst（守卫或按需更新 `3158` / `292` 基线）+ iOS Generic App Build | **Autosave 与生命周期**：`requestAutosave -> performAutosaveIteration -> saveProgress` 不自等待、后台 `flushAutosave` 不置 `terminating`、`back`/`exitPreservingProgress` 预检+写后回读核验、全新/零交易无历史检查点合法直结、`finalize`/退出失败或取消重试正确恢复 autosave 能力；Replay 续局强制源 `record.feeSnapshot` 与 `record.totalCapital`、`replaySessionKey` 同秒隔离；**迁移前 `writerVersion == nil` `.m1` 健康粗步检查点升级**（真实跳过 `2e20` mark、`maxDrawdown == 0.0` 在旧域合法 -> 显式原子升级 `writerVersion = 1` 并重算 v1 回撤 -> 续玩精确结算 `99.95`，无现金丢失；真正坏账仍 fail-closed 不丢槽；`1e20` Path B 消去阻断）；`Home`/`Back`/`Pop`/`Teardown` 预检禁假“已保存”；`HomeContent` 盲测脱敏；无法强平提示卡；**若涉实质 UI 变更则补充独立 Visual Reviewer** |
+| **后端 B3/B4 与冻结契约** | Ubuntu Strict CI (`pytest` `1571+`) + `scripts/check_app_schema_drift.sh` | B3 省略/`null` 与 `sync_settled_v1.json` 及老 JSONB 摘要零变化；B3 HTTP 出站保留既有可空字段且新行完整输出 `closingCash`/`writerVersion`；B3 **`StrictInt`/`StrictStr` 拒绝 `True`/`"1"`/`1.0`/畸形空白字符串**、半残/`v2+v1`/偏差 `422`；`verify_record_and_fold`（**保持无 K 线 `0 <= op.globalTick <= record.finalTick` 边界与终局回撤域校验，不引入外部行情依赖** + `_verify_swift_review_endpoint`）对 `1e20 -> 99.95`、`0` 笔 `ops` 与负净收入合法卖出双端一致；B4 `writerVersion`/`replaySessionKey` 校验与 `sync_state_v1.json` 零变化；`test_openapi.py` & `test_frozen_contract_texts.py` 通过；源码 `0 warnings` |
 
 > 本地执行约束：若默认 SwiftPM 沙盒存在 nested 测试约束，遵循既有 XcodeHost（pinned packages）方式运行双目标测试并保证源码 `0 warnings`。
 
