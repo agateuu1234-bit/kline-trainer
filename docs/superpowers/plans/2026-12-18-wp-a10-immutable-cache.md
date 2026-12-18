@@ -58,7 +58,7 @@
 |---|---|
 | `0013_v1.25_immutable_cache_manifest` + `user_version = 11` + 无 512 上限 + 回滚/升级保留历史 | Task 1 (`Migration0013Tests`, `CacheManifestDAOTests`, `UserVersionAssertionGuardTests`) |
 | M0.1 `1.24 -> 1.25` 三方一致 + `test_frozen_contract_texts.py` + `test_prod_ops_hardening.py` | Task 1 (`M01MatrixSyncGuardTests`, `test_frozen_contract_texts.py`, `backend pytest`) |
-| 流式 `CryptoKit.SHA256` + `objects/<sha>.sqlite` + 复用已有 `storage_rel_path` + orphan 采用/清理 + 旧 `CacheManager` 五方法接 manifest + 全调用方/v2-v3 夹具同步迁移 | Task 2+3 (`CachePublicationAndCrashTests`, `DefaultFileSystemCacheManagerTests`, `CrossEndContractFixtureIntegrationTests`, `CoordinatorDiskEvictionRedlineTests`, `DebugFixtureDataTests`) |
+| 流式 `CryptoKit.SHA256` + `objects/<sha>.sqlite` + 复用已有 `storage_rel_path` + orphan 采用/清理 + 旧 `CacheManager` 五方法接 manifest + 全调用方/v2-v3 夹具与 `AppContainer` 组合根回归同步验证 | Task 2+3 (`CachePublicationAndCrashTests`, `DefaultFileSystemCacheManagerTests`, `CrossEndContractFixtureIntegrationTests`, `CoordinatorDiskEvictionRedlineTests`, `DebugFixtureDataTests`, `AppContainerDebugSeedTests`, `AppRouterSQLiteIntegrationTests`, `EpochLedgerIntegrationTests`, `AppContainerTests`, 完整 `swift test --package-path ios/Contracts`) |
 | 20 逻辑组容量 + 全受保护拒超容 + 409/404 单事务 `.rejected` 撤回（禁止预先分拆 upsert） | Task 2+3 (`CachePublicationAndCrashTests`, `DownloadAcceptanceRunnerIntegrationTests`) |
 | 5 个崩溃注入点（staging 前、落盘后事务前、`.stored` 后 confirm 前、`.confirmPending` 后/409 撤回失败、`unlink` 前） | Task 2+3 (`CachePublicationAndCrashTests`) |
 | 旧档溯源收编（`.stored/.confirmPending/.confirmed`、`rejected-only`、pre-`.stored` 孤儿、真 `direct/legacy`、deletion tombstone 禁复活、同 SHA 多旧路径物理去重至 1 份文件、冲突 `'conflicted'`、损坏留盘、>20 组收敛、幂等） | Task 2+3 (`CacheLegacyAdoptionTests`, `DefaultFileSystemCacheManagerTests`) |
@@ -387,13 +387,13 @@ Expected: FAIL（`adoptLegacyCachesAndRunGC` 尚未实现）。
    - 最后执行启动 GC（覆盖 `objects/` 物理孤儿、无 `cache_objects` 归属的遗留 `unlink` 失败旧路径——须经 manifest tombstone/SHA 匹配与零引用确认——及无引用非 `'bound'` 绑定，对未知坏档保持留盘不删）。
 3. 将 `Compatibility` 接回 `DefaultFileSystemCacheManager+Publish.swift` 处理 `'legacy_unbound'` 重下晋升。
 
-- [ ] **Step 6: 运行 Task 2+3 统一检查点全量受影响测试（Green）并提交**
+- [ ] **Step 6: 运行 Task 2+3 统一检查点完整 Host Swift 回归门禁（Green）并提交**
 
-Run（从仓库根目录执行，核验全新增测试 + 全部已迁移缓存/Runner/Persistence 既有测试及完整包无警告编译）:
+Run（从仓库根目录执行，沿用既有锁定包依赖 / 受控本地 offline 依赖；必须先过全包 Host Swift 回归——覆盖 `AppContainerDebugSeedTests`、`AppRouterSQLiteIntegrationTests`、`EpochLedgerIntegrationTests`、`AppContainerTests` 四组现有组合根/集成套件及全部新增/迁移缓存、Runner、Adoption 套件——再提交；如实记录实际测试结果，不额外附加非原有约束的“0 skipped”条件）:
 ```bash
-swift test --package-path ios/Contracts --filter "CachePublicationAndCrashTests|CacheLegacyAdoptionTests|DefaultFileSystemCacheManagerTests|DownloadAcceptanceRunnerIntegrationTests|CrossEndContractFixtureIntegrationTests|CoordinatorDiskEvictionRedlineTests|DebugFixtureDataTests|DownloadAcceptanceRunnerTests|InMemoryCacheManagerTests"
+swift test --package-path ios/Contracts
 ```
-Expected: PASS（0 编译警告，全通过）
+Expected: PASS（0 编译警告；完整 `KlineTrainerContractsTests` + `KlineTrainerPersistenceTests`——明确含 `AppContainerDebugSeedTests`、`AppRouterSQLiteIntegrationTests`、`EpochLedgerIntegrationTests`、`AppContainerTests` 与 `CachePublicationAndCrashTests`、`CacheLegacyAdoptionTests`、`DefaultFileSystemCacheManagerTests`、`DownloadAcceptanceRunnerIntegrationTests`、`CrossEndContractFixtureIntegrationTests`、`CoordinatorDiskEvictionRedlineTests`、`DebugFixtureDataTests`、`DownloadAcceptanceRunnerTests`、`InMemoryCacheManagerTests`——全部真实通过）
 
 Commit（仅暂存本耦合检查点精确路径）:
 ```bash
