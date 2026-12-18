@@ -65,13 +65,16 @@
    - **未知/模糊归属与冲突**：fail-safe 不虚构 lease 或 `has_local_owner=1`，保留原数据与可恢复旧档；同逻辑键多不同 bytes/ID 旧档置 `'conflicted'` 并留盘；损坏旧档留盘不入 `cache_objects`。重启幂等。
 2. **统一全引用兼容性守卫（Adoption 与 `legacy_unbound` 重下共用）**：任何 `'legacy_unbound'` 绑定晋升为 `'bound'` 前，须用同一可读文件（`loadMeta()` + `loadAllCandles()` -> `maxTick`）校验**全部**指向该 `(filename, schemaVersion)` 的既有记录与待续槽：
    - **匹配 `TrainingRecord`**：校验真实存在字段 `meta.stockCode == stockCode`、`meta.stockName == stockName`、`startYearMonth(meta.startDatetime) == (startYear, startMonth)`、`0 <= finalTick <= maxTick`（不强加无依据字段或误套盲测 UI 规则）。
-   - **匹配 `PendingTraining`/`PendingReplay`**：校验 `0 <= globalTickIndex <= maxTick`、`tradeOperations` ticks 落于 `0...maxTick`、`positionData` 可解码，且 `PendingReplay` 的 `upperPeriod`/`lowerPeriod` 非空。
-   - **不兼容处置**：若错 stock 身份、不够 `maxTick` 或历史引用彼此冲突，**保留旧数据、不 bind 为 `'bound'`、不清除槽位**，保持 `'legacy_unbound'` 或 `'conflicted'` 以达后续合法重下恢复（不因先误 bind 卡死正确文件），且**不命中 `PendingSlotCleaner.isCorruptTrainingSet`**。ref-less 旧缓存通过基础校验即可 bind。
+   - **匹配 `PendingTraining`/`PendingReplay`**：
+     - 基础约束：校验 `0 <= globalTickIndex <= maxTick`、`tradeOperations` ticks 落于 `0...maxTick`、`positionData` 可解码，且 `PendingReplay` 的 `upperPeriod`/`lowerPeriod` 非空。
+     - **无 `TrainingRecord` 兜底的 `PendingTraining`-only 独立身份源**：严禁从候选 SQLite 自述 `meta` 或 `journal.training_set_id` 倒推期望。仅对满足后端真实生成契约（`backend/generate_training_sets.py:560-562` `fname = "{stock_code}_{start_datetime}"` + `.zip`/`.sqlite`，即去规范扩展名后按最右 `_` 拆出非空 `stockCode` 前缀含 `.SZ`/`.SH` 等与合法完整 Unix epoch 秒 `startDatetime`，拒绝 `YYYYMM` 等猜测）的规范旧名，提取独立期望并逐值校验 `meta.stockCode` 与 `meta.startDatetime`（不冒称历史 SHA，通过后锁定本次真实 digest）。不满足该生成契约的旧名（含历史 DEBUG 非规范命名）在无独立 record/catalog 证据时，adoption 必须保持 `'legacy_unbound'`、保留原槽与文件不清档，不凭候选自述认证续局。
+     - **合法重下恢复与新局保护**：上述 `'legacy_unbound'` 槽位（含缺失旧档与非规范旧名待续档）可通过**已授权下载流程提供的独立可信 `LeaseResponse`/`TrainingSetMetaItem`（`filename`、`schemaVersion`、`stockCode`）**结合现有 CRC32/`openAndVerify`/`verifyNonEmpty` 与全引用约束验证后合法恢复，并晋升锁定该次真实 digest（不声称证明旧原始 bytes）；已知 `'bound'` digest 永远禁止不匹配替换。新开 v2/v3 局从已发布 `'bound'` 内容经 `acquirePublishedReader` 取得真实 reader lease 时即已可信固定，持仓 pending 引用受缓存保护不被回收或改绑，无需新增账本字段。
+   - **不兼容处置**：若错 `stockCode`、错 `startDatetime`、不够 `maxTick` 或历史引用彼此冲突，**保留旧数据、不 bind 为 `'bound'`、不清除槽位**，保持 `'legacy_unbound'` 或 `'conflicted'` 以达后续合法恢复（不因先误 bind 卡死正确文件），且**不命中 `PendingSlotCleaner.isCorruptTrainingSet`**。ref-less 旧缓存通过基础校验即可 bind。
 3. **20 组容量与收敛**：`maxCachedSets = 20` 按用户可见 `is_installed == 1` 逻辑绑定计数（共享 bytes 去重使物理对象 `<= 20`）；超限仅驱逐未受保护最旧绑定，全受保护时拒绝超容发布。现盘超 20 组旧档收编时不静默丢失，随退护由 LRU 收敛至 `<= 20`；归档记录不永久 pin 文件。
 
 ## 4. 入口统一、坏档重验与 M0.1 同步
 
-- **全入口统一**：Normal fresh、`replay`、`review`、`resumePending`、`pendingCheckpointStatus` 与 `CacheSetMetadataReader` 均走 `acquirePublishedReader`；保持 `HomeContent.anonymousResumeSubtitle` 与 `DisplayTextSanitizer` 防盲测泄露。
+- **全入口统一**：Normal fresh、`replay`、`review`、`resumePending`、`pendingCheckpointStatus` 与 `CacheSetMetadataReader` 均走 `acquirePublishedReader`（仅 `'bound'` 条目可读；`'legacy_unbound'`/`'conflicted'` 保留槽位不删并返 `.trainingSet(.fileNotFound)` 走既有重下恢复）；保持 `HomeContent.anonymousResumeSubtitle` 与 `DisplayTextSanitizer` 防盲测泄露。
 - **坏档清理守卫（`PendingSlotCleaner`）**：仅在 `isCorruptTrainingSet` 或字节 SHA 失配时带 `expectedSha256` 入 `cacheQueue.sync`；队列内不仅重验绑定与槽位匹配 `expectedSha256`，还**必须重新实际 `openAndVerify` + 流式 hash 当前磁盘文件**确认该份仍真坏后才清槽、退护并延迟 `unlink`；若重验发现已健康或换绑为其他 identity，保持旧槽并返回可恢复或可重试错误，**绝不自动回退走 fresh path**。
 - **协议与 M0.1（保留 `@agateuu1234-bit` CODEOWNERS，不改规则）**：
   - `TrainingSetFile` 兼容追加 `contentSha256: String? = nil`；`AcceptanceJournalRow` 兼容追加 `contentSha256`/`logicalFilename`/`schemaVersion`（均非 Codable）；新增 `CacheManifestDAO`/`CachePublicationPort`（`KlineTrainerContracts` 定义，`DefaultAppDB` 单队列实现）。保留 `DownloadAcceptanceRunner.openAndVerifyForLease` 与 `SUPPORTED_TRAINING_SET_SCHEMA_VERSIONS` 引用以满足 `backend/tests/test_frozen_contract_texts.py` 守卫。
@@ -84,5 +87,5 @@
 | 正统入口 | Normal/Replay/Review/Resume 与设置检视走 `acquirePublishedReader`；盲测零泄露；未发布裸盘文件永不被选 |
 | SHA 复用与 orphan | 已收编 legacy 同 SHA 重发布复用原 `storage_rel_path`（单份物理文件）、`objects/<sha>.sqlite` 同路径孤儿安全采用/清理、重启幂等 |
 | 用户清理与共享 alias | 真单删、全清、共享 digest（`freedBytes == 0` 且他别名仍可用、已删别名不凭 `.confirmed` 幽灵重现）、20 组全受保护拒超容、`active/pending` 竞态与 `unlink` 崩溃重启 GC 均准确 |
-| Adoption 溯源与兼容 | 旧 `.rejected` 留盘/正常 `.confirmed`/真 `direct/legacy`/同 bytes 多旧路径 alias 归属准确；错 `stockCode` 与不够 `maxTick` 旧覆写文件不 bind/不 clear 槽且后续合法重下可恢复；ref-less 健康 v2/v3 正常收编 |
+| Adoption 溯源与兼容 | 旧 `.rejected` 留盘/正常 `.confirmed`/真 `direct/legacy`/同 bytes 多旧路径 alias 归属准确；规范 `PendingTraining`-only（含 `.SZ` 等后缀，无 `TrainingRecord`）遇错 `stockCode` 或错 `startDatetime` 且 `maxTick` 充足时拒 bind 且不删槽、正确文件可合法收编/重下锁定 digest；非规范旧名 `PendingTraining`-only 不按候选 `meta` 认证、可经可信 lease `TrainingSetMetaItem` 重下恢复；错 `TrainingRecord` `stockCode`/不够 `maxTick` 不 bind/不清槽；已知 digest 不匹配永拒；ref-less 健康 v2/v3 正常收编 |
 | 坏档重验与高碰触并发 | `cacheQueue` 内实盘重开重 hash 真坏才清，已健康或换绑保旧槽且不走 fresh path；并发 `select->new bytes/open`、`acquire->evict`、`release->republish`、`same digest GC race` 无 TSan 竞态；`swift test` + `pytest` 守卫全绿 0 警告 |
