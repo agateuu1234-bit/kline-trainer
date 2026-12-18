@@ -4,8 +4,8 @@ import Foundation
 
 @Suite("Contract version")
 struct ContractVersionTests {
-    @Test func contractVersionIs1_25() {
-        #expect(CONTRACT_VERSION == "1.25")
+    @Test func contractVersionIs1_26() {
+        #expect(CONTRACT_VERSION == "1.26")
     }
 }
 

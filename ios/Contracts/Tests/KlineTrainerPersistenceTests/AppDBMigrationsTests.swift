@@ -53,8 +53,8 @@ final class AppDBMigrationsTests: XCTestCase {
         XCTAssertTrue(indexes.contains("idx_cache_bindings_sha_installed"))
     }
 
-    // MARK: - migrator 跑过的 PRAGMA user_version（0013 终态 = 11）
-    func test_full_migrator_sets_user_version_11() throws {
+    // MARK: - migrator 跑过的 PRAGMA user_version（0014 终态 = 12）
+    func test_full_migrator_sets_user_version_12() throws {
         let dbURL = try AppDBFixture.makeFreshDB()
         defer { try? FileManager.default.removeItem(at: dbURL.deletingLastPathComponent()) }
 
@@ -62,7 +62,7 @@ final class AppDBMigrationsTests: XCTestCase {
         let version: Int = try queue.read { db in
             try Int.fetchOne(db, sql: "PRAGMA user_version") ?? 0
         }
-        XCTAssertEqual(version, 11)   // 0001..0012 到 10，0013（immutable_cache_manifest）bump 至 11
+        XCTAssertEqual(version, 12)   // 0001..0013 到 11，0014（versioned_ledger）bump 至 12
     }
 
     // MARK: - 0003_v1.4_purge_leased 实际删 leased 行

@@ -16,9 +16,22 @@ public struct ReplaySlotInfo: Equatable, Sendable {
     public let recordId: Int64
     public let trainingSetFilename: String
     public let trainingSetSchemaVersion: Int
-    public init(recordId: Int64, trainingSetFilename: String, trainingSetSchemaVersion: Int = 2) {
+    public let writerVersion: Int?
+    public let startedAt: Int64
+    public let replaySessionKey: String?
+    public init(
+        recordId: Int64,
+        trainingSetFilename: String,
+        trainingSetSchemaVersion: Int = 2,
+        writerVersion: Int? = nil,
+        startedAt: Int64 = 0,
+        replaySessionKey: String? = nil
+    ) {
         self.recordId = recordId
         self.trainingSetFilename = trainingSetFilename
         self.trainingSetSchemaVersion = trainingSetSchemaVersion
+        self.writerVersion = writerVersion
+        self.startedAt = startedAt
+        self.replaySessionKey = replaySessionKey
     }
 }

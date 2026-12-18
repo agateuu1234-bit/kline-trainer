@@ -5,11 +5,11 @@ import Foundation
 @testable import KlineTrainerPersistence
 
 @MainActor
-@Test func migration0006_createsTable_userVersion11() throws {
+@Test func migration0006_createsTable_userVersion12() throws {
     let queue = try DatabaseQueue()        // in-memory
     try AppDBMigrations.makeMigrator().migrate(queue)
     let uv = try queue.read { try Int.fetchOne($0, sql: "PRAGMA user_version") }
-    #expect(uv == 11)   // 完整 migrator 现终态 = 11（0013 immutable_cache_manifest 新增）
+    #expect(uv == 12)   // 完整 migrator 现终态 = 12（0014 versioned_ledger 新增）
     let exists = try queue.read {
         try Int.fetchOne($0, sql:
             "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='pending_replay'")

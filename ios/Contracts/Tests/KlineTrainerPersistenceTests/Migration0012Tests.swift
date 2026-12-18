@@ -78,11 +78,11 @@ struct Migration0012Tests {
         #expect(slotInfo.trainingSetSchemaVersion == 2)
     }
 
-    @Test("fresh install reaches user_version=11 and all 3 tables contain training_set_schema_version")
-    func freshInstall_reachesV11_withColumn() throws {
+    @Test("fresh install reaches user_version=12 and all 3 tables contain training_set_schema_version")
+    func freshInstall_reachesV12_withColumn() throws {
         let queue = try DatabaseQueue()
         try AppDBMigrations.migrate(queue)
-        #expect(try queue.read { try Int.fetchOne($0, sql: "PRAGMA user_version") } == 11)
+        #expect(try queue.read { try Int.fetchOne($0, sql: "PRAGMA user_version") } == 12)
         for t in ["training_records", "pending_training", "pending_replay"] {
             let cols = try queue.read { db in
                 try Row.fetchAll(db, sql: "PRAGMA table_info(\(t))").map { $0["name"] as String }

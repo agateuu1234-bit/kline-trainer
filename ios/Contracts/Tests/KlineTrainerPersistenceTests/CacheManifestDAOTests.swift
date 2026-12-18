@@ -138,7 +138,7 @@ final class CacheManifestDAOTests: XCTestCase {
     // MARK: - 公开契约签名与 DTO
 
     func test_publicContractsAndSignatureSurface() throws {
-        XCTAssertEqual(CONTRACT_VERSION, "1.25")
+        XCTAssertEqual(CONTRACT_VERSION, "1.26")
         let dao: any CacheManifestDAO = db
         XCTAssertTrue(try dao.listInstalledBindings().isEmpty)
 

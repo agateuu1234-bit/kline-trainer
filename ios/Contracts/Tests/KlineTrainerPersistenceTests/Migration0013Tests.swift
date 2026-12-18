@@ -8,7 +8,7 @@ import Foundation
 @Suite("migration 0013：immutable cache manifest 建表、回填、约束与无 512 上限")
 struct Migration0013Tests {
 
-    @Test("0013 升级路径：保留历史 records/pending/replay/journal，建 cache_objects & cache_bindings 并按 legacy_unbound 回填且 user_version == 11")
+    @Test("0013 升级路径：保留历史 records/pending/replay/journal，建 cache_objects & cache_bindings 并按 legacy_unbound 回填且 user_version == 12")
     func upgradeFromV10_createsManifestTablesBackfillsLegacyUnboundAndPreservesJournal() throws {
         let queue = try DatabaseQueue()
         let migrator = AppDBMigrations.makeMigrator()
@@ -70,7 +70,7 @@ struct Migration0013Tests {
         }
 
         try migrator.migrate(queue)
-        #expect(try queue.read { try Int.fetchOne($0, sql: "PRAGMA user_version") } == 11)
+        #expect(try queue.read { try Int.fetchOne($0, sql: "PRAGMA user_version") } == 12)
 
         try queue.read { db in
             let tables = try String.fetchAll(db, sql: """
@@ -136,7 +136,7 @@ struct Migration0013Tests {
     func schemaConstraintsAndNo512Cap() throws {
         let queue = try DatabaseQueue()
         try AppDBMigrations.migrate(queue)
-        #expect(try queue.read { try Int.fetchOne($0, sql: "PRAGMA user_version") } == 11)
+        #expect(try queue.read { try Int.fetchOne($0, sql: "PRAGMA user_version") } == 12)
 
         let validSha = String(repeating: "a", count: 64)
         let invalidShortSha = "abc"
@@ -252,7 +252,7 @@ struct Migration0013Tests {
                 """, arguments: [sha])
         }
         try AppDBMigrations.migrate(queue)
-        #expect(try queue.read { try Int.fetchOne($0, sql: "PRAGMA user_version") } == 11)
+        #expect(try queue.read { try Int.fetchOne($0, sql: "PRAGMA user_version") } == 12)
         #expect(try queue.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM cache_objects") } == 1)
         #expect(try queue.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM cache_bindings") } == 1)
     }
