@@ -3,7 +3,7 @@
 - **最后更新：** `2026-12-18`
 - **当前 `origin/main` 基线：** `7e097f1e4bcb13af05b7c5cf032d171f7354a5e3`（`PR #302` `WP-A9` 已合入）
 - **Open PR 数：** `0`（以 GitHub 当前为准；本状态随文档 PR 合入同步刷新）
-- **契约与测试基线：** 本分支 `CONTRACT_VERSION = "1.25"`（main 1.24）；Mac Catalyst 基线 `3153` 总测试（`.github/scripts/catalyst-total-baseline.txt`）/ `291` UIKit 测试（`.github/scripts/catalyst-uikit-baseline.txt`）
+- **契约与测试基线：** 本分支 `CONTRACT_VERSION = "1.25"`（main 1.24）；Mac Catalyst 基线 `3158` 总测试（`.github/scripts/catalyst-total-baseline.txt`）/ `292` UIKit 测试（`.github/scripts/catalyst-uikit-baseline.txt`）
 - **服务端保护（GitHub `main` Ruleset `15660830`）：** `enforcement: active`（`bypass_actors: []`、`current_user_can_bypass: "never"`），禁止删分支与强推，强制 PR 合并并要求 4 项严格状态检查：`codeowners-config-check`、`Mac Catalyst build-for-testing on macos-15`、`iOS app build-for-running on macos-15`、`backend pytest (full suite)`
 
 ---
