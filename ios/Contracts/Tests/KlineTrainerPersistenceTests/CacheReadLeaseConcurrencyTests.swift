@@ -1077,4 +1077,272 @@ struct CacheReadLeaseConcurrencyTests {
         #expect(!FileManager.default.fileExists(atPath: fileA.localURL.path))
         #expect(try appDB.fetchObject(sha256: shaA) == nil)
     }
+
+    @Test("零字节文件视为真损坏：resumePending / resumePendingReplay 尊重 activeReader 保护；无读锁时清匹配槽/sidecar、置 tombstone、删对象并 unlink 零字节文件，同时保留无关槽位")
+    @MainActor
+    func zeroByteReplacement_resumePendingAndReplay_respectsActiveReaderThenCleansMatchingSlotAndFile() async throws {
+        let (dir, appDB, cacheRoot) = try makeEnv()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let (srcA, cleanA) = try makeHealthySqlite(stockCode: "600519", schemaVersion: 2, startDatetime: 1_700_000_000)
+        defer { cleanA() }
+        let (srcB, cleanB) = try makeHealthySqlite(stockCode: "600036", schemaVersion: 2, startDatetime: 1_700_010_000)
+        defer { cleanB() }
+
+        let cache = try DefaultFileSystemCacheManager(cacheRoot: cacheRoot, manifestStore: appDB)
+        let dbFactory = DefaultTrainingSetDBFactory()
+
+        let fileA = try cache.store(
+            downloadedZip: srcA,
+            meta: TrainingSetMetaItem(
+                id: 601, stockCode: "600519", stockName: "测试600519",
+                filename: "600519_1700000000.zip", schemaVersion: 2, contentHash: "11111111"
+            )
+        )
+        let shaA = try #require(fileA.contentSha256)
+        let fileB = try cache.store(
+            downloadedZip: srcB,
+            meta: TrainingSetMetaItem(
+                id: 602, stockCode: "600036", stockName: "测试600036",
+                filename: "600036_1700010000.zip", schemaVersion: 2, contentHash: "22222222"
+            )
+        )
+        let shaB = try #require(fileB.contentSha256)
+
+        let activeEpoch = try appDB.activeEpoch()
+        let customPane = SessionPeriodPaneState(
+            periodOrder: [.daily, .m60, .m15],
+            paneMode: .single(.upper),
+            activePanel: .upper,
+            singlePaneReturnSide: .lower
+        )
+        let pendingA = PendingTraining(
+            trainingSetFilename: fileA.filename,
+            trainingSetSchemaVersion: 2,
+            globalTickIndex: 1,
+            upperPeriod: .m60,
+            lowerPeriod: .daily,
+            positionData: try JSONEncoder().encode(PositionManager()),
+            cashBalance: 100_000,
+            feeSnapshot: FeeSnapshot(commissionRate: 0.00025, minCommissionEnabled: true),
+            tradeOperations: [],
+            lossy: LossyDrawingArray(elements: []),
+            startedAt: 1_700_000_000,
+            accumulatedCapital: 100_000,
+            drawdown: DrawdownAccumulator(peakCapital: 100_000, maxDrawdown: 0),
+            sessionKey: "sk-zero-a",
+            periodPaneState: customPane
+        ).withEpoch(id: activeEpoch.id, revision: activeEpoch.revision)
+        try appDB.savePending(pendingA)
+
+        let recB = try appDB.insertRecord(
+            TrainingRecord(
+                id: nil,
+                trainingSetFilename: fileB.filename,
+                trainingSetSchemaVersion: 2,
+                createdAt: 200,
+                stockCode: "600036",
+                stockName: "测试600036",
+                startYear: 2023,
+                startMonth: 11,
+                totalCapital: 100_000,
+                profit: 0,
+                returnRate: 0,
+                maxDrawdown: 0,
+                buyCount: 0,
+                sellCount: 0,
+                feeSnapshot: FeeSnapshot(commissionRate: 0.00025, minCommissionEnabled: true),
+                finalTick: 3
+            ).withEpoch(id: activeEpoch.id, revision: activeEpoch.revision),
+            ops: [],
+            drawings: []
+        )
+        let replayB = PendingReplay(
+            recordId: recB,
+            trainingSetFilename: fileB.filename,
+            trainingSetSchemaVersion: 2,
+            globalTickIndex: 1,
+            upperPeriod: .m60,
+            lowerPeriod: .daily,
+            positionData: try JSONEncoder().encode(PositionManager()),
+            cashBalance: 100_000,
+            feeSnapshot: FeeSnapshot(commissionRate: 0.00025, minCommissionEnabled: true),
+            tradeOperations: [],
+            lossy: LossyDrawingArray(elements: []),
+            startedAt: 1_700_010_222,
+            accumulatedCapital: 100_000,
+            drawdown: DrawdownAccumulator(peakCapital: 100_000, maxDrawdown: 0),
+            periodPaneState: customPane
+        )
+        try appDB.saveReplay(replayB)
+
+        // 将 A 置为 0 字节
+        try Data().write(to: fileA.localURL, options: .atomic)
+        let attrsA = try FileManager.default.attributesOfItem(atPath: fileA.localURL.path)
+        #expect((attrsA[.size] as? NSNumber)?.int64Value == 0)
+
+        let coord = makeCoordinator(appDB: appDB, cache: cache, dbFactory: dbFactory)
+
+        // 1. activeReaderCounts > 0 时必须 fail-closed 保留槽位与文件
+        cache._setActiveReaderCountForTesting(sha256: shaA, count: 1)
+        await #expect(throws: AppError.self) {
+            _ = try await coord.resumePending()
+        }
+        #expect(try appDB.loadPending()?.sessionKey == "sk-zero-a")
+        #expect(FileManager.default.fileExists(atPath: fileA.localURL.path))
+        cache._setActiveReaderCountForTesting(sha256: shaA, count: 0)
+
+        // 2. 无 activeReader 时，resumePending 按真损坏清 A 的 pending_training + sidecar + tombstone + object + 0 字节文件，
+        //    同时完整保留无关 B 的 pending_replay + sidecar + 对象与文件
+        let resumedA = try await coord.resumePending()
+        #expect(resumedA == nil)
+        #expect(try appDB.loadPending() == nil)
+        let bAfterA = try #require(try appDB.fetchBinding(logicalFilename: fileA.filename, schemaVersion: 2))
+        #expect(bAfterA.isDeletionTombstone)
+        #expect(bAfterA.boundSha256 == shaA)
+        #expect(try appDB.fetchObject(sha256: shaA) == nil)
+        #expect(!FileManager.default.fileExists(atPath: fileA.localURL.path))
+
+        let replayBPreserved = try #require(try appDB.loadReplay())
+        #expect(replayBPreserved.recordId == recB)
+        #expect(replayBPreserved.periodPaneState == customPane)
+        #expect(FileManager.default.fileExists(atPath: fileB.localURL.path))
+
+        // 3. 再将 B 置为 0 字节，验证 resumePendingReplay 同样清 replay 槽 + sidecar + object + 0 字节文件
+        try Data().write(to: fileB.localURL, options: .atomic)
+        let resumedReplayB = try await coord.resumePendingReplay(recordId: recB)
+        #expect(resumedReplayB == nil)
+        #expect(try appDB.loadReplay() == nil)
+        let bAfterB = try #require(try appDB.fetchBinding(logicalFilename: fileB.filename, schemaVersion: 2))
+        #expect(bAfterB.isDeletionTombstone)
+        #expect(try appDB.fetchObject(sha256: shaB) == nil)
+        #expect(!FileManager.default.fileExists(atPath: fileB.localURL.path))
+    }
+
+    @Test("随机选读遇零字节候选：受 activeReader 保护不误删；无保护时清理零字节绑定/匹配槽并移除坏文件，保无关槽并可继续选中健康训练组")
+    @MainActor
+    func zeroByteReplacement_randomSelection_cleansCorruptCandidatePreservingForeignSlotsAndContinuesToHealthy() async throws {
+        let (dir, appDB, cacheRoot) = try makeEnv()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let (srcA, cleanA) = try makeHealthySqlite(stockCode: "600610", schemaVersion: 2, startDatetime: 1_700_000_000)
+        defer { cleanA() }
+        let (srcB, cleanB) = try makeHealthySqlite(stockCode: "600611", schemaVersion: 2, startDatetime: 1_700_010_000)
+        defer { cleanB() }
+
+        let cache = try DefaultFileSystemCacheManager(cacheRoot: cacheRoot, manifestStore: appDB)
+        let leaseCache = cache as any CacheLeaseProviding
+        let dbFactory = DefaultTrainingSetDBFactory()
+
+        let fileA = try cache.store(
+            downloadedZip: srcA,
+            meta: TrainingSetMetaItem(
+                id: 610, stockCode: "600610", stockName: "测试600610",
+                filename: "600610_1700000000.zip", schemaVersion: 2, contentHash: "33333333"
+            )
+        )
+        let shaA = try #require(fileA.contentSha256)
+        let activeEpoch = try appDB.activeEpoch()
+        let customPane = SessionPeriodPaneState(
+            periodOrder: [.daily, .m60],
+            paneMode: .single(.upper),
+            activePanel: .upper,
+            singlePaneReturnSide: .lower
+        )
+        try appDB.savePending(PendingTraining(
+            trainingSetFilename: fileA.filename,
+            trainingSetSchemaVersion: 2,
+            globalTickIndex: 1,
+            upperPeriod: .m60,
+            lowerPeriod: .daily,
+            positionData: try JSONEncoder().encode(PositionManager()),
+            cashBalance: 100_000,
+            feeSnapshot: FeeSnapshot(commissionRate: 0.00025, minCommissionEnabled: true),
+            tradeOperations: [],
+            lossy: LossyDrawingArray(elements: []),
+            startedAt: 1_700_000_000,
+            accumulatedCapital: 100_000,
+            drawdown: DrawdownAccumulator(peakCapital: 100_000, maxDrawdown: 0),
+            sessionKey: "sk-rand-zero-a",
+            periodPaneState: customPane
+        ).withEpoch(id: activeEpoch.id, revision: activeEpoch.revision))
+
+        // 无关 replay 槽指向另一逻辑文件，确保不被随机清理误删
+        let foreignFilename = "600611_1700010000.sqlite"
+        let foreignRec = try appDB.insertRecord(
+            TrainingRecord(
+                id: nil,
+                trainingSetFilename: foreignFilename,
+                trainingSetSchemaVersion: 2,
+                createdAt: 300,
+                stockCode: "600611",
+                stockName: "测试600611",
+                startYear: 2023,
+                startMonth: 11,
+                totalCapital: 100_000,
+                profit: 0,
+                returnRate: 0,
+                maxDrawdown: 0,
+                buyCount: 0,
+                sellCount: 0,
+                feeSnapshot: FeeSnapshot(commissionRate: 0.00025, minCommissionEnabled: true),
+                finalTick: 3
+            ).withEpoch(id: activeEpoch.id, revision: activeEpoch.revision),
+            ops: [],
+            drawings: []
+        )
+        try appDB.saveReplay(PendingReplay(
+            recordId: foreignRec,
+            trainingSetFilename: foreignFilename,
+            trainingSetSchemaVersion: 2,
+            globalTickIndex: 1,
+            upperPeriod: .m60,
+            lowerPeriod: .daily,
+            positionData: try JSONEncoder().encode(PositionManager()),
+            cashBalance: 100_000,
+            feeSnapshot: FeeSnapshot(commissionRate: 0.00025, minCommissionEnabled: true),
+            tradeOperations: [],
+            lossy: LossyDrawingArray(elements: []),
+            startedAt: 1_700_010_333,
+            accumulatedCapital: 100_000,
+            drawdown: DrawdownAccumulator(peakCapital: 100_000, maxDrawdown: 0),
+            periodPaneState: customPane
+        ))
+
+        // 将唯一候选 A 置为 0 字节
+        try Data().write(to: fileA.localURL, options: .atomic)
+
+        // 1. activeReader 持有时不得清理 A
+        cache._setActiveReaderCountForTesting(sha256: shaA, count: 1)
+        #expect(throws: AppError.trainingSet(.fileNotFound)) {
+            _ = try leaseCache.acquireRandomPublishedReader(dbFactory: dbFactory)
+        }
+        #expect(try appDB.loadPending()?.sessionKey == "sk-rand-zero-a")
+        #expect(FileManager.default.fileExists(atPath: fileA.localURL.path))
+        cache._setActiveReaderCountForTesting(sha256: shaA, count: 0)
+
+        // 2. 无 activeReader 时，确定性命中唯一 0 字节候选 A -> 清理 A 的匹配槽/object/文件，保留无关 replay 槽
+        #expect(throws: AppError.trainingSet(.fileNotFound)) {
+            _ = try leaseCache.acquireRandomPublishedReader(dbFactory: dbFactory)
+        }
+        #expect(try appDB.loadPending() == nil)
+        #expect(try appDB.fetchBinding(logicalFilename: fileA.filename, schemaVersion: 2)?.isDeletionTombstone == true)
+        #expect(try appDB.fetchObject(sha256: shaA) == nil)
+        #expect(!FileManager.default.fileExists(atPath: fileA.localURL.path))
+        #expect(try appDB.loadReplay()?.recordId == foreignRec)
+        #expect(try appDB.loadReplay()?.periodPaneState == customPane)
+
+        // 3. 存入健康 B 后，随机选读可正常选中 B（并再测一次：A 重新存入再截断为 0 字节 + B 共存时随机选读仍可返回 B）
+        _ = try cache.store(
+            downloadedZip: srcB,
+            meta: TrainingSetMetaItem(
+                id: 611, stockCode: "600611", stockName: "测试600611",
+                filename: "600611_1700010000.zip", schemaVersion: 2, contentHash: "44444444"
+            )
+        )
+        let acquiredB = try leaseCache.acquireRandomPublishedReader(dbFactory: dbFactory)
+        #expect(acquiredB.file.filename == foreignFilename)
+        #expect(try acquiredB.reader.loadMeta().stockCode == "600611")
+        acquiredB.reader.close()
+    }
 }

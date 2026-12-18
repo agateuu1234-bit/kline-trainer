@@ -247,7 +247,14 @@ extension DefaultFileSystemCacheManager: CacheLeaseProviding {
         guard FileManager.default.fileExists(atPath: fileURL.path) else {
             throw AppError.trainingSet(.fileNotFound)
         }
-        let (diskSha, _) = try CacheSHA256.sha256AndSize(of: fileURL)
+        let diskSha: String
+        do {
+            (diskSha, _) = try CacheSHA256.sha256AndSize(of: fileURL)
+        } catch AppError.persistence(.dbCorrupted) {
+            // CacheSHA256.sha256AndSize 仅在文件实盘可读且 totalBytes == 0 时抛 .dbCorrupted；
+            // 权限/I-O/缺失错误经 CacheErrorMapping 另行翻译并继续 fail-closed 传播。
+            return .confirmedCorrupt
+        }
         do {
             let reader = try dbFactory.openAndVerify(
                 file: fileURL,
