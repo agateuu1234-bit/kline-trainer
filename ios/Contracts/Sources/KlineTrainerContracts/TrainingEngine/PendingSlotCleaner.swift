@@ -11,6 +11,7 @@ struct LoadedTrainingSet {
 struct LoadedResumeTrainingSet {
     let reader: any TrainingSetReader
     let file: TrainingSetFile
+    let meta: TrainingSetMeta
     let allCandles: [Period: [KLineCandle]]
     let maxTick: Int
 }
@@ -272,10 +273,12 @@ extension TrainingSessionCoordinator {
             }
             do {
                 let allCandles = try acquired.reader.loadAllCandles()
+                let meta = try acquired.reader.loadMeta()
                 let mt = try maxTick(from: allCandles)
                 return LoadedResumeTrainingSet(
                     reader: acquired.reader,
                     file: acquired.file,
+                    meta: meta,
                     allCandles: allCandles,
                     maxTick: mt
                 )
@@ -315,8 +318,15 @@ extension TrainingSessionCoordinator {
         }
         do {
             let allCandles = try reader.loadAllCandles()
+            let meta = try reader.loadMeta()
             let mt = try maxTick(from: allCandles)
-            return LoadedResumeTrainingSet(reader: reader, file: file, allCandles: allCandles, maxTick: mt)
+            return LoadedResumeTrainingSet(
+                reader: reader,
+                file: file,
+                meta: meta,
+                allCandles: allCandles,
+                maxTick: mt
+            )
         } catch {
             reader.close()
             return try handleResumeLoadFailure(

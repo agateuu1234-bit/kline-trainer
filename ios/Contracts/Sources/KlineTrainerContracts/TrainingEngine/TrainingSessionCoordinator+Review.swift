@@ -78,13 +78,6 @@ struct ReviewSeedContext {
     let preloadedRecordBundle: (TrainingRecord, [TradeOperation], [DrawingObject])?
 }
 
-private struct ReviewBundleTarget {
-    let record: TrainingRecord
-    let ops: [TradeOperation]
-    let drawings: [DrawingObject]
-    let file: TrainingSetFile
-}
-
 struct ReviewSessionState {
     var recordId: Int64?
     var committed: ReviewCommittedBaseline = .empty
@@ -110,7 +103,7 @@ struct ReviewSessionState {
 }
 
 extension TrainingSessionCoordinator {
-    private static let invalidResumeTickError = AppError.internalError(module: "review", detail: "invalidResumeTick")
+    static let invalidResumeTickError = AppError.internalError(module: "review", detail: "invalidResumeTick")
 
     /// Review 模式（spec L1670）：committed 基线 = saved（独立解码，坏 → 恢复为空 + toast），
     /// fresh review：working == committed。
@@ -339,12 +332,6 @@ extension TrainingSessionCoordinator {
         )
     }
 
-    private struct VerifiedReviewSession {
-        let target: ReviewBundleTarget
-        let reader: any TrainingSetReader
-        let engine: TrainingEngine
-    }
-
     private func buildReviewEngine(recordId: Int64, context: ReviewSeedContext) async throws -> TrainingEngine {
         let normalizedReviewLossy = try context.reviewLossy.normalizedUniqueIds()
         let verified = try openAndVerifyReviewSession(recordId: recordId, context: context)
@@ -354,6 +341,11 @@ extension TrainingSessionCoordinator {
         activeStartedAt = nil
         setActiveSessionKey(nil)
         setActiveRecord(verified.target.record)
+        activeReplaySessionKey = nil
+        activeReplayEffectiveFee = nil
+        activeReplayLedgerMode = .v2Legacy
+        activeReplaySourceRecord = nil
+        resetAutosaveState()
         verified.engine.setReviewLossy(
             normalizedReviewLossy,
             hiddenIds: context.reviewHiddenIds,
@@ -362,100 +354,6 @@ extension TrainingSessionCoordinator {
         verified.engine.drawingSession.resetReviewRevealOverride()
         reviewState.beginSession(recordId: recordId, committed: context.committed)
         return verified.engine
-    }
-
-    private func openAndVerifyReviewSession(
-        recordId: Int64,
-        context: ReviewSeedContext
-    ) throws -> VerifiedReviewSession {
-        let (record, ops, drawings) = try context.preloadedRecordBundle ?? recordRepo.loadRecordBundle(id: recordId)
-        let (reader, file, payload) = try openAndReadForRecord(
-            filename: record.trainingSetFilename,
-            expectedSchemaVersion: record.trainingSetSchemaVersion,
-            purpose: .review,
-            read: readReviewPayload
-        )
-        let target = ReviewBundleTarget(record: record, ops: ops, drawings: drawings, file: file)
-        let engine = try makeAndVerifyReviewEngine(
-            reader: reader,
-            target: target,
-            payload: payload,
-            recordId: recordId,
-            startTickOverride: context.startTickOverride
-        )
-        return VerifiedReviewSession(target: target, reader: reader, engine: engine)
-    }
-
-    private func readReviewPayload(from reader: any TrainingSetReader) throws -> LoadedReviewTrainingSet {
-        LoadedReviewTrainingSet(allCandles: try reader.loadAllCandles(), meta: try reader.loadMeta())
-    }
-
-    private func makeAndVerifyReviewEngine(
-        reader: any TrainingSetReader,
-        target: ReviewBundleTarget,
-        payload: LoadedReviewTrainingSet,
-        recordId: Int64,
-        startTickOverride: Int?
-    ) throws -> TrainingEngine {
-        let engine: TrainingEngine
-        do {
-            let metaStartTick = TrainingEngine.startTick(
-                forStartDatetime: payload.meta.startDatetime, in: payload.allCandles
-            )
-            if let override = startTickOverride,
-               override < metaStartTick || override > target.record.finalTick || override < 0 {
-                try reviewArchiveRepo.clearWorking(recordId: recordId)
-                throw Self.invalidResumeTickError
-            }
-            let periodInit = resolvePeriodPaneInit(allCandles: payload.allCandles)
-            engine = try TrainingEngine.make(
-                .review(record: target.record, startTick: metaStartTick),
-                allCandles: payload.allCandles,
-                initialTick: startTickOverride ?? metaStartTick,
-                initialCapital: target.record.totalCapital,
-                initialCashBalance: target.record.totalCapital + target.record.profit,
-                initialMarkers: markers(from: target.ops),
-                initialDrawings: target.drawings,
-                initialTradeOperations: target.ops,
-                initialUpperPeriod: periodInit.upper,
-                initialLowerPeriod: periodInit.lower,
-                initialSessionPeriodOrder: periodInit.state.periodOrder,
-                initialPaneMode: periodInit.state.paneMode,
-                initialActivePanel: periodInit.state.activePanel,
-                initialSinglePaneReturnSide: periodInit.state.singlePaneReturnSide,
-                initialMultiGridConfig: periodInit.state.multiGridConfig,
-                initialMultiGridWindowStartIndex: periodInit.state.multiGridWindowStartIndex,
-                initialGlobalPeriodOrderBaseline: periodInit.state.globalPeriodOrderBaseline,
-                initialGlobalMultiGridConfigBaseline: periodInit.state.globalMultiGridConfigBaseline
-            )
-        } catch {
-            reader.close()
-            throw (error as? AppError) ?? .internalError(module: "E6a", detail: String(describing: error))
-        }
-        try verifyReviewLedgerEndpoint(reader: reader, engine: engine, record: target.record)
-        return engine
-    }
-
-    private func verifyReviewLedgerEndpoint(
-        reader: any TrainingSetReader,
-        engine: TrainingEngine,
-        record: TrainingRecord
-    ) throws {
-        do {
-            let finalState = try ReviewLedger.state(
-                atTick: engine.tick.maxTick,
-                ops: engine.tradeOperations,
-                initialCapital: engine.initialCapital,
-                markPriceAtTick: { engine.markPrice(atTick: $0) }
-            )
-            guard abs((finalState.totalCapital - engine.initialCapital) - record.profit) <= 1e-4,
-                  abs(finalState.returnRate - record.returnRate) <= 1e-7 else {
-                throw AppError.persistence(.dbCorrupted)
-            }
-        } catch {
-            reader.close()
-            throw (error as? AppError) ?? .internalError(module: "E6a", detail: String(describing: error))
-        }
     }
 
     private func runQueuedReviewAutosave(engine: TrainingEngine, token: UUID) async {

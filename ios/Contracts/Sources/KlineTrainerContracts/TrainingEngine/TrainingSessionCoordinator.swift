@@ -15,7 +15,7 @@ public let AUTOSAVE_MAX_INTERVAL = 5
 public final class TrainingSessionCoordinator {
     let dbFactory: TrainingSetDBFactory
     let recordRepo: RecordRepository
-    private let pendingRepo: PendingTrainingRepository
+    let pendingRepo: PendingTrainingRepository
     let pendingReplayRepo: PendingReplayRepository
     let reviewArchiveRepo: ReviewArchiveRepository
     let finalization: SessionFinalizationPort
@@ -38,15 +38,26 @@ public final class TrainingSessionCoordinator {
     @ObservationIgnored var makeSessionKey: () -> String = { UUID().uuidString }
     @ObservationIgnored private var replayBaseline: ReplayBaseline?
     @ObservationIgnored var replayHasPersisted = false
+    @ObservationIgnored var activeReplaySessionKey: String?
+    @ObservationIgnored var activeReplayEffectiveFee: FeeSnapshot?
+    @ObservationIgnored var activeReplayLedgerMode: LedgerSemanticMode = .v2Legacy
+    @ObservationIgnored var activeReplaySourceRecord: TrainingRecord?
+    @ObservationIgnored var activeNormalLedgerMode: LedgerSemanticMode = .v2Legacy
     @ObservationIgnored var reviewState = ReviewSessionState()
     @ObservationIgnored var deviceFamily: AppDeviceFamily = AppOrientationController.currentDeviceFamily
 
     public private(set) var pendingReviewCorruptToast = false
     public func clearPendingReviewCorruptToast() { pendingReviewCorruptToast = false }
+    public internal(set) var finalizeReconciliationOutcome: FinalizeReconciliationOutcome = .idle
+    public internal(set) var lastPendingTrainingDiagnostic: PendingTrainingDiagnostic?
+    public internal(set) var lastPendingReplayDiagnostic: PendingReplayDiagnostic?
 
     @ObservationIgnored private var autosaveTask: Task<Void, Never>?
     @ObservationIgnored private var autosaveDirty = false
-    @ObservationIgnored private var terminating = false
+    @ObservationIgnored var terminating = false
+    @ObservationIgnored var autosaveGeneration: UInt64 = 0
+    @ObservationIgnored var isFinalizedOrDiscarded = false
+    @ObservationIgnored var frozenSettlementRequest: FrozenSettlementRequest?
     @ObservationIgnored private var ticksSinceAutosave = 0
     @ObservationIgnored var autosaveTickInterval = AUTOSAVE_TICK_INTERVAL {
         didSet { autosaveTickInterval = min(max(autosaveTickInterval, 1), AUTOSAVE_MAX_INTERVAL) }
@@ -115,7 +126,8 @@ public final class TrainingSessionCoordinator {
 
     /// 请求 autosave（脏动作后调）。immediate=交易/画线/background flush（绕 N 节流）。
     public func requestAutosave(engine: TrainingEngine, immediate: Bool) {
-        guard !terminating, engine.flow.shouldPersistProgress() else { return }
+        guard canMutateActiveSession, engine.flow.shouldPersistProgress() else { return }
+        invalidateFrozenSettlementIfMutated(for: engine)
         if !immediate {
             ticksSinceAutosave += 1
             guard ticksSinceAutosave >= autosaveTickInterval else { return }
@@ -123,27 +135,59 @@ public final class TrainingSessionCoordinator {
         ticksSinceAutosave = 0
         autosaveDirty = true
         guard autosaveTask == nil else { return }
+        let expectedGeneration = autosaveGeneration
+        let expectedOwner = currentAutosaveOwnerToken(for: engine)
         autosaveTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            while self.autosaveDirty && !self.terminating {
+            while self.autosaveDirty
+                    && !self.terminating
+                    && !self.isFinalizeBlockedPendingReconciliation
+                    && !self.isFinalizedOrDiscarded
+                    && !Task.isCancelled
+                    && self.autosaveGeneration == expectedGeneration
+                    && self.currentAutosaveOwnerToken(for: engine) == expectedOwner {
                 self.autosaveDirty = false
-                await self.performAutosaveIteration(engine: engine)
+                await self.performAutosaveIteration(
+                    engine: engine,
+                    expectedGeneration: expectedGeneration,
+                    expectedOwner: expectedOwner
+                )
             }
             self.autosaveTask = nil
         }
     }
 
-    private func performAutosaveIteration(engine: TrainingEngine) async {
+    private func performAutosaveIteration(
+        engine: TrainingEngine,
+        expectedGeneration: UInt64,
+        expectedOwner: AutosaveOwnerToken?
+    ) async {
+        guard autosaveGeneration == expectedGeneration,
+              currentAutosaveOwnerToken(for: engine) == expectedOwner,
+              !isFinalizeBlockedPendingReconciliation,
+              !isFinalizedOrDiscarded else {
+            return
+        }
         do {
-            try await saveProgress(engine: engine)
+            // Note: external boundary drains autosaves; internal autosave iteration NEVER awaits autosaveTask.
+            try await saveProgressCore(engine: engine, allowBoundarySave: true)
+            guard autosaveGeneration == expectedGeneration,
+                  currentAutosaveOwnerToken(for: engine) == expectedOwner else {
+                return
+            }
             lastAutosaveError = nil
             autosaveBannerError = nil
         } catch {
+            guard autosaveGeneration == expectedGeneration,
+                  currentAutosaveOwnerToken(for: engine) == expectedOwner,
+                  !isFinalizedOrDiscarded else {
+                return
+            }
             recordAutosaveError(error)
         }
     }
 
-    /// background/inactive 立即 flush（绕 N）+ 等写完成。
+    /// background/inactive 立即 flush（绕 N）+ 等写完成，绝不置 terminating。
     public func flushAutosave(engine: TrainingEngine) async {
         requestAutosave(engine: engine, immediate: true)
         await autosaveTask?.value
@@ -151,6 +195,7 @@ public final class TrainingSessionCoordinator {
 
     func fenceAndDrainAutosaves() async {
         terminating = true
+        autosaveDirty = false
         await autosaveTask?.value
     }
 
@@ -162,8 +207,30 @@ public final class TrainingSessionCoordinator {
 
     /// 继续中断训练（spec L1667）：loadPending → 按 filename 打开 reader → 从 pending 重建引擎。
     public func resumePending() async throws -> TrainingEngine? {
-        let pending = try pendingRepo.loadPending()
-        guard let pending else { return nil }
+        lastPendingTrainingDiagnostic = nil
+        let diagPort = pendingTrainingDiagnosticsPort
+        let preDiag = try? diagPort?.inspectPendingTrainingDiagnostic()
+        let loadedPending: PendingTraining?
+        do {
+            loadedPending = try pendingRepo.loadPending()
+        } catch {
+            if let preDiag, preDiag.trainingSetSchemaVersion == 3 {
+                lastPendingTrainingDiagnostic = preDiag
+            }
+            throw error
+        }
+        guard let pending = loadedPending else {
+            if let preDiag {
+                lastPendingTrainingDiagnostic = preDiag
+                if preDiag.trainingSetSchemaVersion == 3 {
+                    throw AppError.persistence(.dbCorrupted)
+                }
+            }
+            return nil
+        }
+        if pending.trainingSetSchemaVersion == 3 {
+            return try resumeSchema3NormalSession(pending: pending, preDiagnostic: preDiag)
+        }
         let resumedEpoch = try validatePendingForResume(pending)
         guard let loaded = try loadTrainingSetForResume(
             filename: pending.trainingSetFilename,
@@ -173,15 +240,13 @@ public final class TrainingSessionCoordinator {
         ) else { return nil }
         do {
             let engine = try makeResumedNormalEngine(pending: pending, loaded: loaded)
-            seedDrawingGlobalDefaults(on: engine)
-            seedChartIndicatorConfig(on: engine)
-            setActiveSessionCore(reader: loaded.reader, engine: engine, file: loaded.file)
-            activeStartedAt = pending.startedAt
-            activeSessionKey = pending.sessionKey
-            activeEpochId = resumedEpoch?.id ?? pending.epochId
-            activeEpochRevision = resumedEpoch?.revision ?? pending.epochRevision
-            activeRecord = nil
-            resetAutosaveState()
+            activateResumedNormalSession(
+                engine: engine,
+                pending: pending,
+                loaded: loaded,
+                resumedEpoch: resumedEpoch,
+                ledgerMode: .v2Legacy
+            )
             return engine
         } catch {
             loaded.reader.close()
@@ -189,66 +254,33 @@ public final class TrainingSessionCoordinator {
         }
     }
 
-    /// 保存进度（spec L1659/L1677）：Normal/Replay 模式持久化（review 只读 → no-op）。
+    /// 保存进度（spec L1659/L1677）：3-phase preflight → persist → authoritative readback。
     public func saveProgress(engine: TrainingEngine) async throws {
-        guard engine.flow.shouldPersistProgress() else { return }
-        if engine.flow.mode == .replay {
-            try saveReplayProgress(engine: engine)
-            return
-        }
-        guard activeEngine === engine, let file = activeFile, let started = activeStartedAt,
-              let key = activeSessionKey else {
-            throw AppError.internalError(module: "E6b", detail: "saveProgress without active session context")
-        }
-        let pending = PendingTraining(
-            trainingSetFilename: file.filename,
-            trainingSetSchemaVersion: file.schemaVersion,
-            globalTickIndex: engine.tick.globalTickIndex,
-            upperPeriod: engine.upperPanel.period,
-            lowerPeriod: engine.lowerPanel.period,
-            positionData: try encodePosition(engine.position),
-            cashBalance: max(0, engine.cashBalance),
-            feeSnapshot: engine.fees,
-            tradeOperations: engine.tradeOperations,
-            lossy: try engine.loadedDrawingsLossy.reconciled(currentKnown: engine.drawings),
-            startedAt: started,
-            accumulatedCapital: engine.initialCapital,
-            drawdown: engine.drawdown,
-            sessionKey: key,
-            drawingDefaultStyle: engine.drawingSession.defaultStyle,
-            periodPaneState: engine.sessionPeriodPaneState
-        ).withEpoch(id: activeEpochId, revision: activeEpochRevision)
-        try pendingRepo.savePending(pending)
+        try await saveProgressCore(engine: engine, allowBoundarySave: false)
     }
 
-    /// 正式结束（spec L1663/L1679）：构造 TrainingRecord + ops + drawings 入账，清 pending，返回 recordId。
+    func saveProgressFromBoundary(engine: TrainingEngine) async throws {
+        try await saveProgressCore(engine: engine, allowBoundarySave: true)
+    }
+
+    /// 正式结束（spec L1663/L1679）：preflight → frozen candidate → reconcileFinalizationReceipt。
     public func finalize(engine: TrainingEngine) async throws -> Int64? {
-        guard engine.flow.shouldSaveRecord() else { return nil }
-        try validateFinalizeDrawingsLossy(for: engine)
-        await fenceAndDrainAutosaves()
-        guard activeEngine === engine, let file = activeFile, let reader = activeReader,
-              let key = activeSessionKey else {
-            throw AppError.internalError(module: "E6b", detail: "finalize without active session context")
-        }
-        let meta = try reader.loadMeta()
-        let record = try stampSettlementEpoch(buildSettlementRecord(engine: engine, file: file, meta: meta))
-        let result = try finalization.finalizeSession(
-            record: record, ops: engine.tradeOperations, drawings: engine.drawings, sessionKey: key
-        )
-        try? (cache as? any CacheLeaseProviding)?.convergeInstalledCapacityIfNeeded()
-        settings.refreshTotalCapital(result.totalCapital)
-        return result.id
+        try await finalizeCore(engine: engine)
     }
 
-    /// session 结束清理（spec L1666/L1684，不 throws）：关闭 reader 并清空全部活跃上下文。
+    /// session 结束清理（spec L1666/L1684，不 throws）：递增代数栅栏、排空在飞写并清空全部活跃上下文。
     public func endSession() async {
+        autosaveGeneration &+= 1
         terminating = true
-        autosaveTask = nil
+        let inFlight = autosaveTask
         autosaveDirty = false
-        lastAutosaveError = nil
-        autosaveBannerError = nil
-        autosaveErrorGeneration = 0
+        await inFlight?.value
+        autosaveTask = nil
+        resetAutosaveErrors()
         ticksSinceAutosave = 0
+        isFinalizedOrDiscarded = false
+        frozenSettlementRequest = nil
+        finalizeReconciliationOutcome = .idle
         reviewState.teardown()
         activeReader?.close()
         activeReader = nil
@@ -259,66 +291,23 @@ public final class TrainingSessionCoordinator {
         activeEpochId = nil
         activeEpochRevision = nil
         activeRecord = nil
+        activeReplaySessionKey = nil
+        activeReplayEffectiveFee = nil
+        activeReplayLedgerMode = .v2Legacy
+        activeReplaySourceRecord = nil
+        activeNormalLedgerMode = .v2Legacy
         replayBaseline = nil
         replayHasPersisted = false
         try? (cache as? any CacheLeaseProviding)?.convergeInstalledCapacityIfNeeded()
     }
 
     public func pendingCheckpointStatus(for engine: TrainingEngine) -> CheckpointStatus {
-        guard engine.flow.mode == .normal, let key = activeSessionKey else { return .none }
-        let loaded: PendingTraining?
-        do { loaded = try pendingRepo.loadPending() } catch { return .unreadable }
-        guard let pending = loaded, pending.sessionKey == key else { return .none }
-        if let leaseCache = cache as? any CacheLeaseProviding {
-            let leased: (file: TrainingSetFile, reader: any TrainingSetReader)
-            do {
-                leased = try leaseCache.acquirePublishedReader(
-                    filename: pending.trainingSetFilename,
-                    expectedSchemaVersion: pending.trainingSetSchemaVersion,
-                    purpose: .checkpointValidation(sessionKey: key),
-                    dbFactory: dbFactory
-                )
-            } catch let appError as AppError where appError == .trainingSet(.fileNotFound) {
-                return .trainingSetMissing
-            } catch {
-                return .unreadable
-            }
-            defer { leased.reader.close() }
-            do {
-                let allCandles = try leased.reader.loadAllCandles()
-                let mt = try maxTick(from: allCandles)
-                guard pending.globalTickIndex >= 0, pending.globalTickIndex <= mt else {
-                    return .unreadable
-                }
-                return .usable
-            } catch {
-                return .unreadable
-            }
-        }
-        let file: TrainingSetFile
-        do { file = try cachedFile(filename: pending.trainingSetFilename, expectedSchemaVersion: pending.trainingSetSchemaVersion) }
-        catch { return .trainingSetMissing }
-        do { try validateResumableTrainingSet(file: file, pending: pending) } catch { return .unreadable }
-        return .usable
+        evaluatePendingCheckpointStatus(for: engine)
     }
 
-    /// §4.7e discard 持久终态：fence autosaves → 清持久化槽 → endSession。
+    /// §4.7e discard 持久终态：fence autosaves → 清持久化槽（Replay 仅按 key）→ endSession。
     public func discardSession() async throws {
-        await fenceAndDrainAutosaves()
-        do {
-            if activeEngine?.flow.mode == .replay {
-                guard let activeId = activeRecord?.id else {
-                    throw AppError.internalError(module: "E6b", detail: "replay discard without active record")
-                }
-                try pendingReplayRepo.clearReplay(ifRecordId: activeId)
-            } else {
-                try pendingRepo.clearPending()
-            }
-        } catch {
-            throw (error as? AppError) ?? .internalError(module: "E6b", detail: "discard clear: \(error)")
-        }
-        try? (cache as? any CacheLeaseProviding)?.convergeInstalledCapacityIfNeeded()
-        await endSession()
+        try await discardSessionCore()
     }
 
     /// D8：按 M0.1 schema 版本集合或指定代际打开训练组（每次新 reader 实例，spec L1830）。
@@ -329,13 +318,16 @@ public final class TrainingSessionCoordinator {
         return try dbFactory.openAndVerify(file: file.localURL, supportedSchemaVersions: SUPPORTED_TRAINING_SET_SCHEMA_VERSIONS)
     }
 
-    func resetAutosaveState() {
-        terminating = false
-        autosaveDirty = false
-        ticksSinceAutosave = 0
+    func resetAutosaveErrors() {
         lastAutosaveError = nil
         autosaveBannerError = nil
         autosaveErrorGeneration = 0
+    }
+
+    func resetAutosaveState() {
+        bumpAutosaveGenerationAndClearTransientState()
+        autosaveDirty = false
+        ticksSinceAutosave = 0
     }
 }
 
@@ -348,7 +340,7 @@ extension TrainingSessionCoordinator {
         case unreadable
     }
 
-    private func validateFinalizeDrawingsLossy(for engine: TrainingEngine) throws {
+    func validateFinalizeDrawingsLossy(for engine: TrainingEngine) throws {
         let liveIds = Set(engine.drawings.map { $0.id })
         let effectiveLossy: LossyDrawingArray
         do {
