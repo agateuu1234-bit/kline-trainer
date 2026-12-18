@@ -717,13 +717,15 @@ expect 1 total-baseline-above-delta.log  "高于上限" \
 #   新增 39 条 Contracts 测试（+39 total / 0 UIKit），覆盖模型、计算、脱敏、填充态与编辑器恢复，实得 3153 / uikit 291（XCTest 128）。fixture 日志与结果包由证据保管另行生成。
 #   【WP-A10 · ImmutableCache + Visual R1】total 3153→3158（+5），uikit 291→292（+1）：
 #   新增 4 条 host Contracts 测试（`AppRouterTests` +2、`CacheManagementContentTests` +1、`TradeActionBarContentTests` +1，另有 3 条 M0.1 1.24→1.25 版本号替换净增 0）与 1 条 UIKit-gated 测试（`DrawingBottomBarHeightTests`：375pt TradeActionBar 等高，291→292），实得 3158 / uikit 292（XCTest 128）。pass-main-current.log 与 all-passed.tests.json 已用本轮真 Mac Catalyst 脱敏真实构建同步重裁并保留真实测试节点。
+#   【WP-A10-VersionedLedger】total 3158→3189（+31），uikit 292→294（+2）：
+#   新增 29 条非 UIKit Contracts 测试与 2 条 UIKit-gated 测试（`SettlementRequestFingerprintTests` +1、`TrainingRecordClosingCashTests` +2、`LedgerKernelTests` +6、`LedgerKernelVerificationTests` +5、`TrainingEngineVersionedLedgerTests` +4、`ReviewLedgerV3Tests` +2、`HomeCorruptPendingRecoveryTests` +5 含 +1 UIKit、`SettlementAndUITruthfulnessTests` +6 含 +1 UIKit；另有 `ContractVersionTests`、`CycleFibTimeRulerIntegrationTests`、`SettlementContentTests` 共 3 条替换净增 0），实得 3189 / uikit 294（XCTest 128）。pass-main-current.log 与 all-passed.tests.json 已用本轮真 Mac Catalyst 脱敏冷构建同步重裁并保留真实测试节点。
 out=$(env -u UIKIT_EXPECTED_TESTS_SCRIPT -u CATALYST_TOTAL_BASELINE_FILE bash "$GATE" "$FIX/pass-main-current.log" 2>&1)
 got=$?
-if [ "$got" -eq 0 ] && grep -qF "GATE PASS" <<<"$out" && grep -qF "Test run with 3158 tests" <<<"$out"; then
-    echo "  ok   — 活基线覆盖：代表当前分支的真日志经活基线（uikit 292 / total 3158）→ GATE PASS 且回显 3158 (exit=$got)"
+if [ "$got" -eq 0 ] && grep -qF "GATE PASS" <<<"$out" && grep -qF "Test run with 3189 tests" <<<"$out"; then
+    echo "  ok   — 活基线覆盖：代表当前分支的真日志经活基线（uikit 294 / total 3189）→ GATE PASS 且回显 3189 (exit=$got)"
     PASSED=$((PASSED + 1))
 else
-    echo "  FAIL — 活基线覆盖本该 GATE PASS 且回显 3158，实得 exit=$got, out=$out"
+    echo "  FAIL — 活基线覆盖本该 GATE PASS 且回显 3189，实得 exit=$got, out=$out"
     FAILED=$((FAILED + 1))
 fi
 

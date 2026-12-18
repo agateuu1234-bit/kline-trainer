@@ -255,6 +255,7 @@ resolve(trait:) .light forced 忽略 dark trait
 resolve(trait:) .dark forced 忽略 light trait
 resolve(trait:) .system + .unspecified → .light（D-7：UIKit 未传播状态默认）
 UIColor(rgba:) 桥接保持通道值 + 13 const 全 = token 桥接（D-11）
+UIKit 集成：HomeView 承载健康恢复与双损坏 CAS 卡无崩溃且回调触发准确
 9-pane redraw isolation: panning 1 cell increments only its renderBuildCountForTesting
 9-pane CrosshairSyncBridge synchronizes all 9 cells and clears cleanly
 Custom PadSubChartCapacityConfig overrides 3x3 landscape 0-subchart auto-degrade and restores on .auto
@@ -287,6 +288,7 @@ D1.6.2 PeriodSwipeLabSection renders in editMode Form and reflects live UserDefa
 D1.6.2 d162BackdropMatchesSystemBackgroundLightDarkNoFlash: dark and light backdrops equal UIColor.systemBackground
 D1.6.2 d162WenhuaReplicaMidStrokeArbiterFiresOnceBeforeEnded: ChartGestureArbiter emits on changed
 D1.6.2 d162HorizontalBoundaryHapticsObeysSingleMasterToggle: fires with baseline preset and respects cooldown
+UIKit 集成：TrainingView 承载阻塞回执只读状态与强平异常视图无崩溃
 UIKit 环境可构造弹窗且 KLineView 切换文案档位仅重绘而不丢失十字光标状态
 sharedBottomBarHeightMatchesBottomBarMetricsHeight()
 D1.6.1-1B compactLandscapeBottomBarHeightMatchesBottomBarMetrics
