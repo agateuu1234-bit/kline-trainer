@@ -120,34 +120,29 @@ public final class DefaultFileSystemCacheManager: CacheManager, @unchecked Senda
     public func delete(_ file: TrainingSetFile) throws {
         try queue.sync {
             try CacheSHA256.validateFilenameSafety(file.filename)
-            let result = try manifestStore.deleteBinding(
+            let outcome = try deleteCachedBindingLocked(
                 logicalFilename: file.filename,
                 schemaVersion: file.schemaVersion,
                 expectedSha256: file.contentSha256,
-                activeReaderSha256s: activeReaderShaSetLocked(),
                 protectionFallback: .unknown
             )
-            switch result.status {
+            switch outcome {
             case .deleted:
-                if let unrefRelPath = result.unreferencedRelPath {
-                    let targetURL = try CacheSHA256.resolveSafeCacheChild(
-                        cacheRoot: cacheRoot,
-                        relPath: unrefRelPath
-                    )
-                    try invokeCrashHookLocked(.afterManifestDeleteBeforeUnlink)
-                    do {
-                        _ = try CacheSHA256.unlinkIfExists(at: targetURL)
-                    } catch {
-                        log.error("cache unlink failed for \(unrefRelPath, privacy: .public): \(String(describing: error), privacy: .public)")
-                    }
-                }
+                return
             case .notFound:
                 throw AppError.trainingSet(.fileNotFound)
-            case .blockedByPending, .blockedByProtectionUnknown, .shaMismatch:
+            case .blockedByPending:
                 throw AppError.internalError(
                     module: "P5-cache",
-                    detail: "delete blocked: \(result.status)"
+                    detail: "delete blocked: blockedByPending"
                 )
+            case .blockedByProtectionUnknown:
+                throw AppError.internalError(
+                    module: "P5-cache",
+                    detail: "delete blocked: blockedByProtectionUnknown"
+                )
+            case .failed(let error):
+                throw CacheErrorMapping.translate(error)
             }
         }
     }

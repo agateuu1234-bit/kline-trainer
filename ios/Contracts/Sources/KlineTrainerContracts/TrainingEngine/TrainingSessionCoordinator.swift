@@ -393,12 +393,28 @@ extension TrainingSessionCoordinator {
     public func inspectCachedItems(
         timeZone: TimeZone = .current
     ) async -> (items: [CachedSetDisplayItem], protection: CacheProtectionState) {
-        let targetProtection = inspectCacheTargetProtection()
-        let protection = targetProtection.filenameState
+        let fallbackProtection = inspectCacheTargetProtection()
         let cacheManager = cache
         let factory = dbFactory
-        let items = await Task.detached(priority: .userInitiated) { [cacheManager, factory, targetProtection, timeZone] in
-            cacheManager.listAvailable().map { file in
+        let (items, protection): ([CachedSetDisplayItem], CacheProtectionState) = await Task.detached(
+            priority: .userInitiated
+        ) { [cacheManager, factory, fallbackProtection, timeZone] in
+            let files: [TrainingSetFile]
+            let targetProtection: CacheTargetProtectionState
+            if let deletionPort = cacheManager as? any CacheDeletionPort {
+                do {
+                    (files, targetProtection) = try deletionPort.inspectInventoryWithProtection(
+                        protectionFallback: fallbackProtection
+                    )
+                } catch {
+                    files = cacheManager.listAvailable()
+                    targetProtection = .unknown
+                }
+            } else {
+                files = cacheManager.listAvailable()
+                targetProtection = fallbackProtection
+            }
+            let displayItems = files.map { file in
                 let sizeBytes = CacheFileSizeReader.byteSize(at: file.localURL)
                 let metadata = CacheSetMetadataReader.read(
                     file: file,
@@ -416,6 +432,7 @@ extension TrainingSessionCoordinator {
                     )
                 )
             }
+            return (displayItems, targetProtection.filenameState)
         }.value
         return (items, protection)
     }

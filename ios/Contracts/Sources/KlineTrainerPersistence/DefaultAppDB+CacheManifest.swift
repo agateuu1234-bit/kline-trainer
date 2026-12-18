@@ -204,4 +204,15 @@ extension DefaultAppDB: CacheManifestAdoptionStore {
             )
         }
     }
+
+    func listInstalledBindingsWithProtection(
+        activeReaderSha256s: Set<String>
+    ) throws -> (entries: [(binding: CacheBindingRecord, object: CacheObjectRecord)], protection: CacheTargetProtectionState) {
+        try performRead {
+            try CacheManifestDAOImpl.listInstalledBindingsWithProtection(
+                $0,
+                activeReaderSha256s: activeReaderSha256s
+            )
+        }
+    }
 }

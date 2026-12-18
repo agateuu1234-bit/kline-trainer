@@ -443,6 +443,16 @@ extension DefaultFileSystemCacheManager {
         ) else {
             return
         }
+        var protectedPendingShas: Set<String> = []
+        if let adoptionStore = manifestStore as? any CacheManifestAdoptionStore {
+            let snapshot = try adoptionStore.fetchAdoptionSnapshot()
+            if snapshot.protection.isUnknown { return }
+            for (target, binding) in snapshot.bindingsByKey where snapshot.protection.pendingTargets.contains(target) {
+                if let sha = binding.boundSha256 {
+                    protectedPendingShas.insert(sha)
+                }
+            }
+        }
         var inFlightPaths: Set<String> = []
         var inFlightShas: Set<String> = []
         if let journalDAO = manifestStore as? any AcceptanceJournalDAO {
@@ -460,7 +470,9 @@ extension DefaultFileSystemCacheManager {
             let relPath = "objects/\(filename)"
             if inFlightPaths.contains(relPath) { continue }
             if CacheSHA256.isValidSha256Hex(stem) {
-                if activeShas.contains(stem) || inFlightShas.contains(stem) { continue }
+                if activeShas.contains(stem) || inFlightShas.contains(stem) || protectedPendingShas.contains(stem) {
+                    continue
+                }
                 if (try? manifestStore.fetchObject(sha256: stem)) != nil { continue }
             } else if let (sha, _) = try? CacheSHA256.sha256AndSize(of: entry),
                       let obj = try? manifestStore.fetchObject(sha256: sha),

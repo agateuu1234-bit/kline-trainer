@@ -782,7 +782,7 @@ internal protocol TrainingSetReaderWrapping {
     var wrappedReader: any TrainingSetReader { get }
 }
 
-public final class InMemoryCacheManager: CacheManager, CacheLeaseProviding, @unchecked Sendable {
+public final class InMemoryCacheManager: CacheManager, CacheLeaseProviding, CacheDeletionPort, @unchecked Sendable {
 
     public static let maxCachedSets = 20
 
@@ -1141,6 +1141,131 @@ public final class InMemoryCacheManager: CacheManager, CacheLeaseProviding, @unc
     public func convergeInstalledCapacityIfNeeded() throws {
         lock.lock(); defer { lock.unlock() }
         try? evictIfNeededLocked(excludingKey: nil)
+    }
+
+    // MARK: - CacheDeletionPort
+
+    public func inspectInventoryWithProtection(
+        protectionFallback: CacheTargetProtectionState
+    ) throws -> (items: [TrainingSetFile], protection: CacheTargetProtectionState) {
+        lock.lock(); defer { lock.unlock() }
+        let items = sortedLocked()
+        guard case .known(let fallbackTargets) = protectionFallback else {
+            return (items, .unknown)
+        }
+        var protectedTargets = fallbackTargets.union(_protectedTargets)
+        if let repoVerifier = _pendingOwnerVerifier as? RepositoryBackedPendingSlotVerifier {
+            protectedTargets.formUnion(repoVerifier.currentProtectedTargets())
+        }
+        for item in items where isProtectedLocked(item) {
+            protectedTargets.insert(CacheProtectedTarget(
+                filename: item.filename,
+                schemaVersion: item.schemaVersion
+            ))
+        }
+        return (items, .known(protectedTargets))
+    }
+
+    public func deleteCachedBinding(
+        logicalFilename: String,
+        schemaVersion: Int,
+        expectedSha256: String?,
+        protectionFallback: CacheTargetProtectionState
+    ) throws -> CacheDeleteOutcome {
+        lock.lock(); defer { lock.unlock() }
+        return deleteCachedBindingLocked(
+            logicalFilename: logicalFilename,
+            schemaVersion: schemaVersion,
+            expectedSha256: expectedSha256,
+            protectionFallback: protectionFallback
+        )
+    }
+
+    public func clearDeletableCachedBindings(
+        protectionFallback: CacheTargetProtectionState
+    ) throws -> CacheClearOutcome {
+        lock.lock(); defer { lock.unlock() }
+        let items = sortedLocked()
+        guard case .known = protectionFallback else {
+            return CacheClearOutcome(
+                deletedCount: 0,
+                skippedProtectedCount: items.count,
+                failedCount: 0,
+                freedBytes: 0
+            )
+        }
+        var deletedCount = 0
+        var skippedProtectedCount = 0
+        var failedCount = 0
+        var freedBytes: Int64 = 0
+        for item in items {
+            let outcome = deleteCachedBindingLocked(
+                logicalFilename: item.filename,
+                schemaVersion: item.schemaVersion,
+                expectedSha256: item.contentSha256,
+                protectionFallback: protectionFallback
+            )
+            switch outcome {
+            case .deleted(let bytes):
+                deletedCount += 1
+                freedBytes += bytes
+            case .blockedByPending, .blockedByProtectionUnknown:
+                skippedProtectedCount += 1
+            case .blockedByActiveTraining, .failed:
+                failedCount += 1
+            }
+        }
+        return CacheClearOutcome(
+            deletedCount: deletedCount,
+            skippedProtectedCount: skippedProtectedCount,
+            failedCount: failedCount,
+            freedBytes: freedBytes
+        )
+    }
+
+    private func deleteCachedBindingLocked(
+        logicalFilename: String,
+        schemaVersion: Int,
+        expectedSha256: String?,
+        protectionFallback: CacheTargetProtectionState
+    ) -> CacheDeleteOutcome {
+        guard case .known(let fallbackTargets) = protectionFallback else {
+            return .blockedByProtectionUnknown
+        }
+        let logicalKey = LogicalKey(filename: logicalFilename, schemaVersion: schemaVersion)
+        guard !tombstonedLogicalKeys.contains(logicalKey),
+              let existing = findInstalledEntryLocked(filename: logicalFilename, schemaVersion: schemaVersion) else {
+            return .failed(.trainingSet(.fileNotFound))
+        }
+        let sha = existing.contentSha256 ?? boundShaByLogicalKey[logicalKey] ?? Self.deriveSha256(for: existing.localURL)
+        if let expectedSha256, sha != expectedSha256 {
+            return .failed(.internalError(
+                module: "PR5b-InMemoryCacheManager",
+                detail: "expectedSha256 mismatch for \(logicalFilename) v\(schemaVersion)"
+            ))
+        }
+        let target = CacheProtectedTarget(filename: existing.filename, schemaVersion: existing.schemaVersion)
+        if fallbackTargets.contains(target) || isProtectedLocked(existing) {
+            return .blockedByPending
+        }
+        let key = StoreKey(id: existing.id, generationBucket: Self.generationBucket(for: existing.schemaVersion))
+        store.removeValue(forKey: key)
+        tombstonedLogicalKeys.insert(logicalKey)
+        boundShaByLogicalKey[logicalKey] = sha
+        _deletedFilenames.append(existing.filename)
+
+        let hasOtherInstalled = store.values.contains { entry in
+            let entryKey = LogicalKey(filename: entry.filename, schemaVersion: entry.schemaVersion)
+            let entrySha = entry.contentSha256 ?? boundShaByLogicalKey[entryKey] ?? Self.deriveSha256(for: entry.localURL)
+            return entrySha == sha
+        }
+        let hasRejected = rejectedOnlyByLogicalKey.contains { entryKey, entry in
+            let entrySha = entry.contentSha256 ?? boundShaByLogicalKey[entryKey] ?? Self.deriveSha256(for: entry.localURL)
+            return entrySha == sha
+        }
+        let isStillReferenced = hasOtherInstalled || hasRejected || _protectedSha256s.contains(sha) || activeReaderCounts[sha, default: 0] > 0
+        let freedBytes = isStillReferenced ? 0 : CacheFileSizeReader.byteSize(at: existing.localURL)
+        return .deleted(freedBytes: freedBytes)
     }
 
     internal func confirmCorruptBeforeSplitSlotClear(

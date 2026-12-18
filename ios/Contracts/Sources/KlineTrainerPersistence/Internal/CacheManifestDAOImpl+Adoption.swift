@@ -61,6 +61,9 @@ protocol CacheManifestAdoptionStore: Sendable {
         candidates: [CacheGCUnlinkCandidate],
         activeReaderSha256s: Set<String>
     ) throws -> [String]
+    func listInstalledBindingsWithProtection(
+        activeReaderSha256s: Set<String>
+    ) throws -> (entries: [(binding: CacheBindingRecord, object: CacheObjectRecord)], protection: CacheTargetProtectionState)
 }
 
 extension CacheManifestDAOImpl {
@@ -246,5 +249,28 @@ extension CacheManifestDAOImpl {
             safePaths.append(c.relPath)
         }
         return safePaths
+    }
+
+    static func listInstalledBindingsWithProtection(
+        _ db: Database,
+        activeReaderSha256s: Set<String>
+    ) throws -> (entries: [(binding: CacheBindingRecord, object: CacheObjectRecord)], protection: CacheTargetProtectionState) {
+        let entries = try listInstalledBindings(db)
+        let protectionCtx = try loadProtectionContext(db)
+        if protectionCtx.isUnknown {
+            return (entries, .unknown)
+        }
+        var protectedTargets = protectionCtx.pendingTargets.union(protectionCtx.inFlightJournalTargets)
+        for (binding, object) in entries {
+            if activeReaderSha256s.contains(object.contentSha256)
+                || protectionCtx.inFlightJournalShas.contains(object.contentSha256)
+                || protectionCtx.inFlightJournalPaths.contains(object.storageRelPath) {
+                protectedTargets.insert(CacheProtectedTarget(
+                    filename: binding.logicalFilename,
+                    schemaVersion: binding.schemaVersion
+                ))
+            }
+        }
+        return (entries, .known(protectedTargets))
     }
 }
