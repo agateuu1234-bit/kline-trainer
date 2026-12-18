@@ -53,8 +53,8 @@ The five high-risk edge cases implied by the spec that could silently break prod
 | Task | Scope & Handoff Boundary | Primary Files Created / Modified |
 |---|---|---|
 | **Task 1** | M0.1 `1.26` / M0.3 `1.7` models, `0014` migration, `SettlementRequestFingerprint`, existing version guard sync | `Models.swift`, `AppState.swift`, `TrainingEpoch.swift`, `PendingReplayRepository.swift`, `PendingTrainingRepository.swift`, `SettlementRequestFingerprint.swift`(new), `AppDBMigrations.swift`, `AppDBMigrations+0014.swift`(new), `m01-schema-versioning-contract.md`, `kline_trainer_modules_v1.4.md`, 18 Swift version tests + 3 new tests |
-| **Task 2** | Shared pure-value `LedgerKernel` (C1–C7, `startTick` lower bound, atomic-tick schedule), `TradeCalculator` / `PositionManager` / `TrainingEngine` / `ReviewLedger` convergence | `LedgerKernel.swift`(new), `TradeCalculator.swift`, `PositionManager.swift`, `TrainingEngine.swift`, `ReviewLedger.swift`, `PendingSlotCleaner.swift`, 3 new test suites |
-| **Task 3** | `DefaultAppDB` `0014` read/write, commit-order `id` folding, `SettlementRequestFingerprint` before `draw_uuid` remint, 4-outcome `finalizeSession`, 5-class `Raw CAS`, `replaySessionKey` repo/sidecar, `InMemoryFakes` / `DebugSeed` | `PendingSlotCASToken.swift`(new), `RawSQLiteRowEncoder.swift`(new), `RecordRepositoryImpl.swift`, `EpochRepositoryImpl.swift`, `PendingTrainingRepositoryImpl.swift`, `PendingReplayRepositoryImpl.swift`, `PendingPeriodStateSidecar.swift`, `DefaultAppDB*.swift`, `AppContainer+DebugSeed.swift`, `InMemoryAppLedger.swift`, `InMemoryFakes.swift`, 4 new test suites |
+| **Task 2** | Shared pure-value `LedgerKernel` (C1–C7, `startTick` lower bound, atomic-tick schedule, K-line-free settlement replay verifier), `TradeCalculator` / `PositionManager` / `TrainingEngine` / `ReviewLedger` convergence | `LedgerKernel.swift`(new), `TradeCalculator.swift`, `PositionManager.swift`, `TrainingEngine.swift`, `ReviewLedger.swift`, `PendingSlotCleaner.swift`, 3 new test suites |
+| **Task 3** | `DefaultAppDB` `0014` read/write, commit-order `id` folding, `SettlementRequestFingerprint` before `draw_uuid` remint, Contracts `SessionReceiptReconciliationPort` + `LedgerKernel` lock-safe gate, 5-class `Raw CAS` + `upgradePre0014V3ReplayAtomically`, `replaySessionKey` repo/sidecar, `InMemoryFakes` / `DebugSeed` | `SessionFinalizationPort.swift`, `PendingSlotCASToken.swift`(new), `RawSQLiteRowEncoder.swift`(new), `RecordRepositoryImpl.swift`, `EpochRepositoryImpl.swift`, `PendingTrainingRepositoryImpl.swift`, `PendingReplayRepositoryImpl.swift`, `PendingPeriodStateSidecar.swift`, `DefaultAppDB*.swift`, `AppContainer+DebugSeed.swift`, `InMemoryAppLedger.swift`, `InMemoryFakes.swift`, 4 new test suites |
 | **Task 4** | `#303` corrupt `.m1` dual-slot preservation, narrow same-SHA repair, `activeReaderCounts` guard, `replaySessionKey` lease verification | `CacheManifestDAO.swift`, `CacheManifestDAOImpl.swift`, `CacheManifestDAOImpl+Lifecycle.swift`, `DefaultAppDB+CacheManifest.swift`, `DefaultFileSystemCacheManager+Lease.swift`, `DefaultFileSystemCacheManager+Publish.swift`, `PendingSlotCleaner.swift`, `InMemoryFakes.swift`, 1 new concurrency/repair suite |
 | **Task 5** | `TrainingSessionCoordinator` lifecycle (`autosaveGeneration`, external `fenceAndDrainAutosaves()`, `frozenSettlementRequest` 4-outcome check, 3-phase save verify, §4.2 3-way pre-0014 v3 convergence), synthetic `#if DEBUG` simulator scenarios, UI truthfulness & blind privacy | `TrainingSessionCoordinator*.swift`, `AppRouter.swift`, `AppRouter+Epochs.swift`, `AppRootView.swift`, `HomeView.swift`, `HomeContent.swift`, `HomeSparkline.swift`, `AnalyticsCareerEngine.swift`, `AnalyticsFormatting.swift`, `EpochArchiveContent.swift`, `SettlementContent.swift`, `TrainingTopBarContent.swift`, `HistoryActionContent.swift`, `HistoryActionSheet.swift`, `TrainingView.swift`, `TrainingView+Teardown.swift`, `DebugFixtureData.swift` + `AppContainer+DebugSeed.swift` (`#if DEBUG` synthetic scenario hook), 4 new test suites + UI formatter test alignment |
 | **Task 6** | Backend B3/B4 selective `None` serialization, strict validation, `verify_record_and_fold` v1 parity, OpenAPI `1.10`, frozen contract & ops doc sync | `backend/qmt_pilot_db.py`, `backend/app/main.py`, `backend/app/sync_settled_models.py`, `backend/app/sync_settled_repo.py`, `backend/app/sync_state_models.py`, `backend/app/sync_state_retypers.py`, `backend/openapi.yaml`, `backend/DEPLOY_CLOUD.md`, `docs/runbooks/2026-08-24-qmt-nas-deployment.md`, `backend/tests/*` |
@@ -84,14 +84,14 @@ The five high-risk edge cases implied by the spec that could silently break prod
 | C7 & `startTick` lower bound (Review validates all ops before step, no pre-filter, frozen `FeeSnapshot` + `TradeCalculator` constants, `0 <= startTick <= cutoffTick <= maxTick` incl. `ops == []`, `(globalTick, arrayIndex)` sort, no `sanitizedForLegacyCorruption()` in `.v3Versioned`) | Task 2, Task 3, Task 5 | `LedgerKernelTests`, `ReviewLedgerV3Tests`, `CoordinatorVersionedLifecycleTests` |
 | Migration `0014_v1.26_versioned_ledger` (`user_version = 12`), zero backfill, triggers on `training_records` / `pending_training` / `pending_replay`, `app_schema_v1.sql` frozen | Task 1 | `Migration0014Tests`, `UserVersionAssertionGuardTests`, `scripts/check_app_schema_drift.sh` |
 | `SettlementRequestFingerprint` (raw LE binary + `normalizedZero.bitPattern` before `draw_uuid` remint), `epoch_revision` persisted | Task 1, Task 3 | `SettlementRequestFingerprintTests`, `SessionFinalizationVersionedTests` |
-| 4-outcome shared receipt/idempotency check & `frozenSettlementRequest` mutation invalidation | Task 3, Task 5 | `SessionFinalizationVersionedTests`, `CoordinatorVersionedLifecycleTests` |
+| 4-outcome shared `SessionReceiptReconciliationPort` check (matched/absent/mismatched/readFailure without write on absent or digest leak) & `frozenSettlementRequest` mutation invalidation | Task 3, Task 5 | `SessionFinalizationVersionedTests`, `CoordinatorVersionedLifecycleTests` |
 | Commit-order `id` causal folding (`EpochRepositoryImpl.statistics`, `RecordRepositoryImpl.statistics`, `HomeSparkline`, `AnalyticsCareerEngine`, `EpochArchiveContent`) vs UI `(createdAt DESC, id DESC)` | Task 3, Task 5 | `ClockRollbackLedgerOrderTests`, `SettlementAndUITruthfulnessTests` |
-| Pre-0014 v3 `pending_training` / `pending_replay` 3-way convergence (A: atomic upgrade incl. skipped `2e20` mark; B: offline B3-mirror + zero cash-loss gate; C: fail-closed `unresumable` + `Raw CAS`) | Task 3, Task 5 | `CoordinatorPre0014UpgradeTests`, `HomeCorruptPendingRecoveryTests` |
+| Pre-0014 v3 `pending_training` & `pending_replay` 3-way convergence (A: CAS-guarded atomic upgrade incl. skipped `2e20` mark / `newReplaySessionKey`; B: offline B3-mirror + zero cash-loss gate; C: fail-closed `unresumable` + `Raw CAS`) | Task 3, Task 5 | `CoordinatorPre0014UpgradeTests`, `HomeCorruptPendingRecoveryTests` |
 | Raw 5 SQLite storage classes + sidecar `Raw CAS` (`BLOB` in `TEXT` column) | Task 3 | `RawPendingCASTests` |
 | `#303` corrupt `.m1` dual-slot preservation, `.healthyWrongDigest` refusal, `activeReaderCounts` block, same-SHA repair, `.v2` unchanged | Task 4 | `CacheCorruptM1PreservationAndRepairTests` (+ TSan) |
-| Replay `replaySessionKey` same-second isolation, source `feeSnapshot` & `totalCapital` binding | Task 1, Task 3, Task 4, Task 5 | `PendingReplayKeyIsolationTests`, `CacheCorruptM1PreservationAndRepairTests`, `CoordinatorVersionedLifecycleTests` |
+| Fresh `.m1`/Replay `.v3Versioned` wiring (`TrainingEngine.make` & `saveProgress`/`saveReplayProgress`), `replaySessionKey` same-second isolation, source `feeSnapshot` & `totalCapital` binding | Task 1, Task 3, Task 4, Task 5 | `PendingReplayKeyIsolationTests`, `CacheCorruptM1PreservationAndRepairTests`, `CoordinatorVersionedLifecycleTests` |
 | Autosave `fenceAndDrainAutosaves()` boundary-only, `autosaveGeneration`, 3-phase save verify (no false saved), UI truthful recovery & blind privacy | Task 5 | `CoordinatorVersionedLifecycleTests`, `HomeCorruptPendingRecoveryTests`, `SettlementAndUITruthfulnessTests`, Simulator + Visual Gate |
-| Backend B3/B4 selective `None` omission, `StrictInt`/`StrictStr`, zero fixture digest drift, OpenAPI `1.10`, `M0.1` `1.26`, `PG 0011` unchanged | Task 6 | `backend pytest` (local & strict Ubuntu CI: 0 skipped / 0 failed), `test_frozen_contract_texts.py`, `test_openapi.py`, `test_prod_ops_hardening.py` |
+| Backend B3/B4 selective `None` omission (`null` preserved otherwise), `StrictInt`/`StrictStr`, zero fixture digest drift, OpenAPI `1.10`, `M0.1` `1.26`, `PG 0011` unchanged | Task 6 | `backend pytest` (`test_sync_settled.py`, `test_sync_state_models.py`, `test_sync_state_routes.py`, `test_openapi.py`, `test_frozen_contract_texts.py`, `test_prod_ops_hardening.py` + Ubuntu strict CI) |
 | Host/XcodeHost, TSan, Catalyst strict gate, Generic iOS App build, Quality/Lint | Task 7 | All Gate Commands in Task 7 |
 
 ---
@@ -244,11 +244,13 @@ git commit -m "feat(ledger): add versioned ledger models, 0014 migration, and re
   - `public enum EquityValuation: Equatable, Sendable { case finite(Double), unavailable }`
   - `public enum LedgerFailureReason: Equatable, Sendable { case dbCorrupted, invalidPlayableBounds, invalidFeeSnapshot, negativeCashOnForceClose, insufficientCash, insufficientHolding, arithmeticOverflow, nonFiniteTerminalMetrics }`
   - `public struct LedgerReplayResult: Equatable, Sendable` (`cash: Double`, `position: PositionManager`, `drawdown: DrawdownAccumulator`, `buyCount: Int`, `sellCount: Int`, `finalEquity: EquityValuation`)
+  - `public struct VerifiedSettlementMetrics: Equatable, Sendable` (`openingCapital: Double`, `closingCash: Double`, `profit: Double`, `returnRate: Double`, `buyCount: Int`, `sellCount: Int`)
   - `public enum LedgerKernel`:
     - `static func mode(forSchemaVersion schemaVersion: Int, writerVersion: Int?) -> LedgerSemanticMode`
     - `static func validateOperation(_ op: TradeOperation, cash: Double, position: PositionManager, feeSnapshot: FeeSnapshot, startTick: Int, cutoffTick: Int, mode: LedgerSemanticMode) -> Result<(nextCash: Double, nextPosition: PositionManager), LedgerFailureReason>`
     - `static func evaluateAtomicTickSchedule(openingCapital: Double, feeSnapshot: FeeSnapshot, ops: [TradeOperation], allCandles: [Period: [KLineCandle]], startTick: Int, cutoffTick: Int, maxTick: Int, mode: LedgerSemanticMode) -> Result<LedgerReplayResult, LedgerFailureReason>`
-    - `static func evaluateSettlement(openingCapital: Double, closingCash: Double, ops: [TradeOperation], allCandles: [Period: [KLineCandle]], startTick: Int, terminalTick: Int, maxTick: Int, drawdown: DrawdownAccumulator, mode: LedgerSemanticMode) -> Result<(profit: Double, returnRate: Double, maxDrawdownRatio: Double), LedgerFailureReason>`
+    - `static func evaluateSettlement(openingCapital: Double, closingCash: Double, feeSnapshot: FeeSnapshot, ops: [TradeOperation], allCandles: [Period: [KLineCandle]], startTick: Int, terminalTick: Int, maxTick: Int, drawdown: DrawdownAccumulator, mode: LedgerSemanticMode) -> Result<(profit: Double, returnRate: Double, maxDrawdownRatio: Double), LedgerFailureReason>`
+    - `static func verifyExactSettlementWithoutCandles(record: TrainingRecord, ops: [TradeOperation], expectedOpeningCapital: Double) -> Result<VerifiedSettlementMetrics, LedgerFailureReason>`
     - `static func valuation(cash: Double, shares: Int, markPrice: Double) -> EquityValuation`
   - `TrainingEngine`: `ledgerMode: LedgerSemanticMode`, `currentEquityValuation: EquityValuation`, `lastForceCloseFailure: LedgerFailureReason?`
 
@@ -276,6 +278,9 @@ func c6_atomicTickScheduleOverflowAndDrawdownDomain()
 
 @Test("C7 & startTick: rejects ops before startTick (even when cutoffTick > startTick), rejects future ops > cutoffTick without pre-filtering, rejects negative/NaN feeSnapshot without sanitizing")
 func c7_playableLowerBoundAndNoPreFiltering()
+
+@Test("verifyExactSettlementWithoutCandles: 验证全部 ops/FeeSnapshot、normalizedZero、shares==0、closing==replayedCash、零op需原样开局余额且禁0元伪造")
+func verifyExactSettlementWithoutCandles_rejectsForgedOpsFeesOpenSharesAndClosingDrift()
 ```
 ```swift
 // TrainingEngineVersionedLedgerTests.swift
@@ -300,7 +305,8 @@ Expected: FAIL (`LedgerKernel` and `.v3Versioned` behavior not defined).
    - Validate ALL ops upfront (no pre-filter): `startTick <= op.globalTick <= cutoffTick`, stable sort by `(op.globalTick, arrayIndex)`.
    - Exact left-associative arithmetic matching Swift `TradeCalculator` & Python `sync_settled_models.py`: `(notional - expectedCommission) - expectedStamp`, allowing negative `expectedProceeds` on sell iff `cash + expectedProceeds >= 0.0 && isFinite`.
    - Implement exact atomic-tick MTM & post-op MTM schedule: initialize at `startTick`, run any `startTick` ops + post-op MTM; for each `tau` in `(prevTick + 1)...cutoffTick`, run arrival MTM (`close(tau)`) then each op at `tau` followed by post-op MTM (`close(tau)`). Skip `DrawdownAccumulator.update` when `valuation(...) == .unavailable`, leaving `peakCapital >= openingCapital > 0` intact.
-   - Validate `DrawdownAccumulator` domain (`peakCapital.isFinite && peakCapital >= openingCapital > 0`, `0 <= maxDrawdown <= peakCapital`) and finite `profit = normalizedZero(closingCash - openingCapital)`, `returnRate = normalizedZero(profit / openingCapital)`, `maxDrawdownRatio in [-1.0, 0.0]`.
+   - In `evaluateSettlement(..., feeSnapshot: ...)`: require valid `feeSnapshot`, replay full ops with left-associative arithmetic checking terminal `position.shares == 0`, `normalizedZero(replayedCash) == normalizedZero(closingCash)`, `DrawdownAccumulator` domain (`peakCapital.isFinite && peakCapital >= openingCapital > 0`, `0 <= maxDrawdown <= peakCapital`), and finite `profit = normalizedZero(closingCash - openingCapital)`, `returnRate = normalizedZero(profit / openingCapital)`, `maxDrawdownRatio in [-1.0, 0.0]`.
+   - Implement `verifyExactSettlementWithoutCandles(record:ops:expectedOpeningCapital:)` (pure value, zero DB/K-line/file I/O, callable safely inside DB write transactions): validate `record.writerVersion == 1`, `record.trainingSetSchemaVersion == 3`, `(record.epochRevision ?? 0) >= 1`, exact opening `exactOpeningCapitalMatches`, valid `record.feeSnapshot`, ALL `ops` (`0 <= op.globalTick <= record.finalTick`, exact fee/totalCost equations, non-negative intermediate cash/shares), terminal `position.shares == 0`, `normalizedZero(replayedCash) == normalizedZero(closingCash)`, zero-op rule (`ops.isEmpty => normalizedZero(closingCash) == normalizedZero(expectedOpeningCapital) && maxDrawdown == 0.0`), and exact `profit`/`returnRate`/`maxDrawdown` bounds.
 2. Update `TradeCalculator.tierForFraction(_ fraction: Double)`: guard `fraction.isFinite` and clamp `max(0.0, min(1.0, fraction))` before `Int(...)` so `Double.greatestFiniteMagnitude` / `NaN` / `Inf` cannot trap.
 3. Update `PositionManager.buy`: check `(newAverage * Double(combinedShares)).isFinite` and `PositionManager.invariantsHold(...)` before mutating `shares`/`averageCost`/`totalInvested`.
 4. Update `TrainingEngine.swift`:
@@ -334,6 +340,7 @@ git commit -m "feat(ledger): add shared LedgerKernel and converge TrainingEngine
 
 **Files:**
 - Create: `ios/Contracts/Sources/KlineTrainerContracts/Persistence/PendingSlotCASToken.swift`
+- Modify: `ios/Contracts/Sources/KlineTrainerContracts/Persistence/SessionFinalizationPort.swift:11-16`
 - Modify: `ios/Contracts/Sources/KlineTrainerContracts/Persistence/PendingTrainingRepository.swift`
 - Modify: `ios/Contracts/Sources/KlineTrainerContracts/Persistence/PendingReplayRepository.swift`
 - Create: `ios/Contracts/Sources/KlineTrainerPersistence/Internal/RawSQLiteRowEncoder.swift`
@@ -355,6 +362,9 @@ git commit -m "feat(ledger): add shared LedgerKernel and converge TrainingEngine
 **Interfaces:**
 - Consumes: `SettlementRequestFingerprint`, `TrainingRecord.resolvedClosingCash()`, `LedgerNumericBounds.exactOpeningCapitalMatches`, `LedgerKernel`
 - Produces:
+  - `public enum FinalizationReceiptStatus: Equatable, Sendable` (`case matched(recordId: Int64, closingCash: Double?, authoritativeTotalCapital: Double)`, `case absent`, `case mismatched` — pure read-only result; query/corruption throws `AppError` as the 4th outcome `readFailure`; never exposes persisted digest)
+  - `public protocol SessionReceiptReconciliationPort: Sendable`:
+    - `func reconcileFinalizationReceipt(record: TrainingRecord, ops: [TradeOperation], drawings: [DrawingObject], sessionKey: String) throws -> FinalizationReceiptStatus` (must perform ZERO writes/inserts on `.absent`)
   - `public enum PendingSlotKind: String, Equatable, Sendable { case normal, replay }`
   - `public struct PendingSlotCASToken: Equatable, Hashable, Sendable { public let kind: PendingSlotKind; public let sha256: String }`
   - `public struct PendingTrainingDiagnostic: Equatable, Sendable` (raw metadata + `writerVersion` + `casToken` + optional decoded `PendingTraining` + raw pre-0014 v3 fields when `JSONDecoder` fails or fee negative)
@@ -363,9 +373,10 @@ git commit -m "feat(ledger): add shared LedgerKernel and converge TrainingEngine
     - `func inspectPendingTrainingDiagnostic() throws -> PendingTrainingDiagnostic?`
     - `func inspectPendingReplayDiagnostic() throws -> PendingReplayDiagnostic?`
     - `func upgradePre0014V3PendingAtomically(expectedCasToken: PendingSlotCASToken, upgradedDrawdown: DrawdownAccumulator) throws -> PendingTraining`
+    - `func upgradePre0014V3ReplayAtomically(expectedCasToken: PendingSlotCASToken, upgradedDrawdown: DrawdownAccumulator, newReplaySessionKey: String) throws -> PendingReplay`
   - `PendingTrainingRepository`: `clearPending(ifCASToken token: PendingSlotCASToken) throws -> Bool`
   - `PendingReplayRepository`: `clearReplay(ifReplaySessionKey key: String) throws -> Bool`, `clearReplay(ifCASToken token: PendingSlotCASToken) throws -> Bool`
-  - `EpochRepositoryImpl.verifyIdempotentRecordMatch(db:existingRow:candidate:ops:drawings:sessionKey:)` (shared by `finalizeSession` & coordinator receipt verification)
+  - `EpochRepositoryImpl.verifyIdempotentRecordMatch(db:existingRow:candidate:ops:drawings:sessionKey:)` (internal GRDB verifier shared by `finalizeSession` & `DefaultAppDB.reconcileFinalizationReceipt`)
 
 **Staged Checkpoint & Failure Exit:** After Task 3, all `DefaultAppDB` persistence, raw 5-storage-class CAS, `draw_uuid` remint + post-settlement/epoch-switch idempotent retry, commit-order `id` folding, `replaySessionKey` isolation, and `InMemory` parity tests pass in Host/XcodeHost. Fix ordinary regressions within Task 3 scope and re-run; escalate only on unresolvable spec/contract conflicts.
 
@@ -377,11 +388,17 @@ Write tests covering:
 @Test("延迟提交后幂等重试：draw_uuid 碰撞重铸后 + 后续多局结算 + 切换/重置 Epoch + 无 pending 行时原请求重试精确通过且不回滚 settings.total_capital")
 func finalize_idempotentRetryAfterDrawUuidRemintSubsequentSettlementAndEpochSwitch() throws
 
-@Test("同 key 身份失配：篡改 closingCash/writerVersion/finalTick/feeSnapshot/ops/drawings/epochRevision 一律拒绝")
-func finalize_sameKeyMismatchRejected() throws
+@Test("同 key 身份失配与伪造流水拒绝：篡改 closingCash/writerVersion/finalTick/feeSnapshot/ops/drawings/epochRevision、未平仓 shares>0、replayedCash != closingCash 一律在写前拒绝")
+func finalize_sameKeyMismatchAndForgedLedgerRejectedBeforeWrites() throws
 
-@Test("零交易直结：ops == [] 且无任何 pending_training 行，v1 精确落库并更新 settings.total_capital（含 0.0 余额）")
-func finalize_zeroOpsWithoutPriorPending_succeedsAndWritesExactZeroBalance() throws
+@Test("零交易直结：ops == [] 且无 pending 行，要求 closingCash == openingCapital 且 maxDrawdown == 0.0；伪造 ops == [] 且 closingCash = 0.0 被拒")
+func finalize_zeroOpsWithoutPriorPending_requiresUnchangedOpeningAndRejectsZeroForging() throws
+
+@Test("合法有效亏损全亏清仓：真实卖出与费用 ops 精确归零至 closingCash == 0.0(shares==0) 并写入 settings.total_capital = 0.0")
+func finalize_validSellOpsToExactZeroClosingCash_updatesActiveBalanceToZero() throws
+
+@Test("Contracts 收据核对端口 SessionReceiptReconciliationPort：absent 零写入零删槽、matched 含当前 active 0.0 余额与不泄哈希、mismatched、读库异常四态精确收敛")
+func reconcileFinalizationReceipt_fourOutcomesZeroWriteOnAbsentAndNoDigestLeak() throws
 ```
 ```swift
 // RawPendingCASTests.swift
@@ -395,8 +412,8 @@ func clockRollback_causalIdOrderVsDisplayTimestampOrder() throws
 ```
 ```swift
 // PendingReplayKeyIsolationTests.swift
-@Test("同秒同 recordId 新 Replay 生成新 replaySessionKey：旧 sidecar/旧 key/nil clearReplay 均不能命中新槽，新 key 精确清理")
-func replaySessionKey_isolatesSameSecondReplacement() throws
+@Test("同秒同 recordId 新 Replay 生成新 replaySessionKey：旧 sidecar/旧 key/nil clearReplay 均不能命中新槽，新 key 精确清理；CAS 升级绑定原记录费率/本金且失配/损坏零改动")
+func replaySessionKey_isolatesSameSecondReplacement_andAtomicUpgradeValidatesSource() throws
 ```
 
 - [ ] **Step 2: Run tests to verify failure (Red)**
@@ -406,7 +423,9 @@ Expected: FAIL (`PendingSlotCASToken`, `replaySessionKey` persistence, raw CAS, 
 
 - [ ] **Step 3: Implement Task 3 persistence repositories, Raw CAS encoder, and `InMemory` parity**
 
-1. Create `PendingSlotCASToken.swift` (`PendingSlotKind`, `PendingSlotCASToken`, `PendingTrainingDiagnostic`, `PendingReplayDiagnostic`, `PendingSlotDiagnosticsPort`) and add `clearPending(ifCASToken:)` / `clearReplay(ifReplaySessionKey:)` / `clearReplay(ifCASToken:)` to repository protocols.
+1. Update `SessionFinalizationPort.swift` & create `PendingSlotCASToken.swift`:
+   - In `SessionFinalizationPort.swift`: add `FinalizationReceiptStatus` (`.matched(recordId: Int64, closingCash: Double?, authoritativeTotalCapital: Double)`, `.absent`, `.mismatched`) and `SessionReceiptReconciliationPort.reconcileFinalizationReceipt(record:ops:drawings:sessionKey:)` (pure read-only lookup, NEVER writing/inserting on `.absent` and NEVER exposing persisted `settlement_request_digest` outward; DB read/corruption errors throw as the 4th outcome `readFailure`).
+   - In `PendingSlotCASToken.swift`: define `PendingSlotKind`, `PendingSlotCASToken`, `PendingTrainingDiagnostic`, `PendingReplayDiagnostic`, and `PendingSlotDiagnosticsPort` (including both `upgradePre0014V3PendingAtomically(...) -> PendingTraining` and `upgradePre0014V3ReplayAtomically(expectedCasToken:upgradedDrawdown:newReplaySessionKey:) -> PendingReplay`), plus add `clearPending(ifCASToken:)` / `clearReplay(ifReplaySessionKey:)` / `clearReplay(ifCASToken:)` to repository protocols.
 2. Create `RawSQLiteRowEncoder.swift`:
    - Read raw `sqlite3_value` / GRDB `DatabaseValue.storage` across all column names of `pending_training` (19 columns) and `pending_replay` (18 columns), encoding explicit type tags `0x00` (`null`), `0x01` + `Int64` LE (`int64`), `0x02` + `Double.bitPattern` LE (`double`), `0x03` + `UInt32 LE len + UTF-8` (`string`), `0x04` + `UInt32 LE len + bytes` (`blob`), plus sidecar key name and raw `settings` presence tag + raw value bytes. Hash with `CryptoKit.SHA256` to produce `PendingSlotCASToken`.
 3. Update `RecordRepositoryImpl.swift`:
@@ -414,13 +433,15 @@ Expected: FAIL (`PendingSlotCASToken`, `replaySessionKey` persistence, raw CAS, 
    - `INSERT INTO training_records` includes `closing_cash`, `writer_version`, `epoch_revision`, `settlement_request_digest` (all `NULL` when `writerVersion == nil`).
    - `recordFromRow`: read `writer_version`, `closing_cash`, `epoch_revision`; skip `sanitizedForLegacyCorruption()` when `writerVersion == 1` (fail-closed `.dbCorrupted` on invalid fee); validate `resolvedClosingCash()` when `writerVersion == 1`.
    - `statistics`: query `ORDER BY id DESC LIMIT 1` and compute `resolvedClosingCash()` (rejecting corrupted rows fail-closed).
-4. Update `EpochRepositoryImpl.swift`:
-   - Implement shared `verifyIdempotentRecordMatch` checking `existing.writerVersion == record.writerVersion`, `v1` digest + all immutable columns vs legacy同-key rules; on match, conditionally clear `pending_training` iff `pendingKey == sessionKey`, never roll back `settings.total_capital`, and return `(existingId, try authoritativeActiveCapital(db, activeEpoch: active))` (reading active balance via `authoritativeActiveCapital` so `0.0` and `allows_missing_total_capital == 1` work identically).
-   - On new insert: verify `record.epochRevision == active.revision`; for `v1`: enforce `trainingSetSchemaVersion == 3`, `exactOpeningCapitalMatches(record.totalCapital, expected: canonicalOpening)`, `closingCash >= 0 && isFinite`, `profit == normalizedZero(closingCash - canonicalOpening)`, `returnRate == normalizedZero(profit / canonicalOpening)`, `maxDrawdown in [-1.0, 0.0]`; reject `writerVersion == nil` on `.m1` (`schemaVersion == 3`) unless matching a pre-0014 `pending_training` row (`pendingRow.session_key == sessionKey && pendingRow.writer_version == nil && pendingRow.training_set_schema_version == 3`) that satisfies legacy B3 tolerance + zero-cash-loss continuity; write `settings.total_capital = nextBalance` (`0.0` allowed verbatim).
+4. Update `EpochRepositoryImpl.swift` & `DefaultAppDB.swift`:
+   - Implement shared `verifyIdempotentRecordMatch` checking `existing.writerVersion == record.writerVersion`, `v1` digest + all immutable columns vs legacy same-key comparator; implement `DefaultAppDB.reconcileFinalizationReceipt(...)` in `dbQueue.read` calling `verifyIdempotentRecordMatch` + `authoritativeActiveCapital` (returning `.matched`/`.absent`/`.mismatched`, throwing on DB error, performing zero writes). On match in `finalizeSession`, conditionally clear `pending_training` iff `pendingKey == sessionKey`, never roll back `settings.total_capital`, and return `(existingId, try authoritativeActiveCapital(db, activeEpoch: active))` (supporting `0.0` active capital and `allows_missing_total_capital == 1`).
+   - On new insert inside `dbQueue.write` (`finalizeSession`): verify `record.epochRevision == active.revision` and obtain `canonicalOpening`; for `v1`: invoke `LedgerKernel.verifyExactSettlementWithoutCandles(record: record, ops: ops, expectedOpeningCapital: canonicalOpening)` BEFORE any SQLite insert or `settings.total_capital` update (replaying ALL `ops` with `record.feeSnapshot`, enforcing terminal `shares == 0`, `closingCash == replayedCash`, zero-op `closingCash == canonicalOpening`, finite `profit`/`returnRate`/bounded `maxDrawdown`, with ZERO K-line file I/O under DB lock); reject `writerVersion == nil` on `.m1` (`schemaVersion == 3`) unless matching a pre-0014 `pending_training` row (`pendingRow.session_key == sessionKey && pendingRow.writer_version == nil && pendingRow.training_set_schema_version == 3`) that satisfies legacy B3 tolerance + zero-cash-loss continuity; write `settings.total_capital = nextBalance` (`0.0` allowed verbatim).
    - `statistics(epochId:)`: keep `ORDER BY id DESC LIMIT 1` and read `resolvedClosingCash()`.
 5. Update `PendingTrainingRepositoryImpl`, `PendingReplayRepositoryImpl`, `PendingPeriodStateSidecar`, and `DefaultAppDB`:
-   - Persist/read `writer_version` and `replay_session_key`; skip `sanitizedForLegacyCorruption()` whenever `schemaVersion == 3` (`FeeSnapshotSanitizeTests` uses `schemaVersion == 2` so v2 `.m3` sanitization stays intact); `ReplayEnvelope` includes `replaySessionKey: String?` enforcing strict `nil` vs non-empty equality; implement `clearPending(ifCASToken:)`, `clearReplay(ifReplaySessionKey:)`, `clearReplay(ifCASToken:)`, and `PendingSlotDiagnosticsPort` (including atomic `upgradePre0014V3PendingAtomically` checking `Raw CAS` token inside `dbQueue.write`).
-6. Update `AppContainer+DebugSeed.swift`, `InMemoryAppLedger.swift`, and `InMemoryFakes.swift` to mirror `SettlementRequestFingerprint`, `closingCash`, `writerVersion`, `epochRevision`, `replaySessionKey`, commit-order `id` statistics, and `PendingSlotCASToken` (keeping v2 debug seed fixtures `writerVersion == nil`).
+   - Persist/read `writer_version` and `replay_session_key`; skip `sanitizedForLegacyCorruption()` whenever `schemaVersion == 3` (`FeeSnapshotSanitizeTests` uses `schemaVersion == 2` so v2 `.m3` sanitization stays intact); `ReplayEnvelope` includes `replaySessionKey: String?` enforcing strict `nil` vs non-empty equality; implement `clearPending(ifCASToken:)`, `clearReplay(ifReplaySessionKey:)`, `clearReplay(ifCASToken:)`, and `PendingSlotDiagnosticsPort`:
+     - `upgradePre0014V3PendingAtomically`: single `dbQueue.write` verifying `Raw CAS` token over `pending_training` + sidecar, updating `writer_version = 1` + `drawdown_json`;
+     - `upgradePre0014V3ReplayAtomically(expectedCasToken:upgradedDrawdown:newReplaySessionKey:)`: single `dbQueue.write` verifying `Raw CAS` token over `pending_replay` (18 columns) + `replay` sidecar, enforcing `schemaVersion == 3`, existing `writer_version IS NULL`, non-empty `newReplaySessionKey`, finite bounded `upgradedDrawdown`, AND validating against immutable `training_records(id = row.recordId)` (`trainingSetFilename`, `trainingSetSchemaVersion`, `exactOpeningCapitalMatches(row.accumulatedCapital, expected: target.totalCapital)`, `row.feeSnapshot == target.feeSnapshot`), then atomically updating `pending_replay` (`writer_version = 1`, `replay_session_key`, `drawdown_json`) + owner-bound `ReplayEnvelope` sidecar (`newReplaySessionKey`, `recordId`, `startedAt`) — zero mutation on CAS mismatch, source mismatch, or corrupt record.
+6. Update `AppContainer+DebugSeed.swift`, `InMemoryAppLedger.swift`, and `InMemoryFakes.swift` (`InMemorySessionFinalizationPort`, etc.) to mirror `SettlementRequestFingerprint`, `SessionReceiptReconciliationPort` (reusing shared `v1` comparator + legacy comparator), `LedgerKernel.verifyExactSettlementWithoutCandles` inside `finalizeLocked`, `closingCash`, `writerVersion`, `epochRevision`, `replaySessionKey`, commit-order `id` statistics, `PendingSlotCASToken`, and both `upgradePre0014V3PendingAtomically` / `upgradePre0014V3ReplayAtomically` (keeping v2 debug seed fixtures `writerVersion == nil`).
 
 - [ ] **Step 4: Run tests to verify pass (Green)**
 
@@ -578,7 +599,7 @@ git commit -m "feat(cache): preserve corrupt m1 dual slots, add same-SHA repair,
     - `ios/Contracts/Tests/KlineTrainerContractsTests/UI/HomeContentTests.swift:342-355`
 
 **Interfaces:**
-- Consumes: `LedgerKernel`, `SettlementRequestFingerprint`, `PendingSlotCASToken`, `PendingSlotDiagnosticsPort`, `CacheLeaseProviding`
+- Consumes: `LedgerKernel`, `SettlementRequestFingerprint`, `SessionReceiptReconciliationPort`, `FinalizationReceiptStatus`, `PendingSlotCASToken`, `PendingSlotDiagnosticsPort`, `CacheLeaseProviding`
 - Produces:
   - `TrainingSessionCoordinator`: `frozenSettlementRequest`, `autosaveGeneration: UInt64`, `activeReplaySessionKey: String?`, `resolvePendingFinalizeOutcome(for:)` (4-outcome receipt check), `canForceCloseWithNonNegativeCash` / `unableToForceCloseMessage`, `discardCorruptPendingSlot(casToken:)`, `discardCorruptReplaySlot(casToken:)`
   - `HomeContent`: `PendingSlotDisplayState` (`.none`, `.resumable`, `.corrupt(reason: String, casToken: PendingSlotCASToken)`), `anonymousResumeSubtitle` preserved for `.resumable`
@@ -591,10 +612,13 @@ git commit -m "feat(cache): preserve corrupt m1 dual slots, add same-SHA repair,
 Write tests covering:
 ```swift
 // CoordinatorVersionedLifecycleTests.swift
+@Test("全新 .m1 Normal 与 Replay 端到端行为链路：fresh 启动选中 .v3Versioned -> saveProgress/saveReplayProgress 写入 writerVersion=1 与 row+sidecar replaySessionKey -> resume -> 精确入账/结算；.m3 保持 .v2Legacy")
+func freshNormalAndReplayM1_wireV3ModeAndPersistWriterAndReplayKey() async throws
+
 @Test("autosave 生命周期：requestAutosave->saveProgress 不自等待；后台 flushAutosave 不置 terminating；back/exitPreservingProgress 3段预检+写后回读核验")
 func autosave_noSelfWaitAndThreePhaseSaveReadbackVerification() async throws
 
-@Test("冻结请求与 4 态收据核验：(1) 未提交失败->改画线/推进非终局空仓->重试生成新 createdAt/digest；未变更重试复用；(2) 已提交匹配->返回当前余额不重开；(3) 同 key 失配->保持 finalizeFailed/terminating/frozen，绝不走 handleSessionEnded；(4) 读库失败->阻塞")
+@Test("冻结请求与 4 态收据核验：(1) 真预提交失败(.absent, 零写入)->改画线/推进非终局空仓->重试生成新 createdAt/digest，未变更重试复用；(2) 已提交模糊(.matched)->刷新当前余额(含 0.0)不重插不重开；(3) 同 key 失配(.mismatched)->保持 finalizeFailed/terminating/frozen，绝不走 handleSessionEnded；(4) 查询异常(.readFailure)->阻塞")
 func finalize_frozenRequestInvalidationAndFourOutcomeReceipt() async throws
 
 @Test("Replay 强绑源 record.feeSnapshot 与 totalCapital；replaySessionKey 同秒隔离；Review 端上无容差严格校验")
@@ -602,8 +626,8 @@ func replayAndReview_strictSourceBindingAndKeyIsolation() async throws
 ```
 ```swift
 // CoordinatorPre0014UpgradeTests.swift
-@Test("迁移前 writerVersion==nil v3：Path A 跳过 2e20 mark 且 old maxDrawdown==0.0 原子升级 writerVersion=1 并精确结算 99.95；Path B 容差漂移离线镜像通过、1e20 消去阻断；Path C 损坏保槽进 unresumable")
-func pre0014V3_threeWayConvergence() async throws
+@Test("迁移前 writerVersion==nil v3 Normal 与 Replay 三路径收敛：Path A CAS 原子升级 Normal(跳过 2e20 mark/old dd==0 -> v3) 与 Replay(新 replaySessionKey + owner sidecar + 源 fee/totalCapital 校验)；源失配/损坏 Replay 拒绝升级且零改写；Path B 容差漂移离线镜像；Path C 损坏保槽进 unresumable")
+func pre0014V3_normalAndReplay_threeWayConvergence() async throws
 ```
 ```swift
 // HomeCorruptPendingRecoveryTests.swift & SettlementAndUITruthfulnessTests.swift
@@ -626,13 +650,18 @@ Expected: FAIL.
 
 1. `TrainingSessionCoordinator.swift` & `+Epochs.swift` & `+Replay.swift` & `+Review.swift`:
    - Add `autosaveGeneration: UInt64` (incremented on session start, resume, and `endSession()`), `activeReplaySessionKey: String?`, and `frozenSettlementRequest: FrozenSettlementRequest?` (holding canonical terminal snapshot excluding `createdAt`, plus frozen `createdAt`, `record`, `ops`, `originalDrawings`, `sessionKey`).
+   - **Pin explicit `ledgerMode` across ALL 5 `TrainingEngine.make` call sites & propagate writer/key fields on BOTH save paths**:
+     - `makeAndActivateNormalEngine` (`+Epochs.swift:104-142`): pass `ledgerMode: LedgerKernel.mode(forSchemaVersion: loaded.file.schemaVersion, writerVersion: loaded.file.schemaVersion == 3 ? LedgerWriterVersion.v1ExactCash : nil)` so fresh `.m1` always runs `.v3Versioned` and `.m3` runs `.v2Legacy`.
+     - `resumePending()` -> `makeResumedNormalEngine` (`Coordinator.swift:164-190`, `+Epochs.swift:186-222`): run §4.2 pre-0014 `pending_training` convergence FIRST; pass `.v3Versioned` iff `schemaVersion == 3 && writerVersion == 1` (existing or Path A `upgradePre0014V3PendingAtomically`), `.m1HistoricalRead` iff Path B offline mirror passes, `.v2Legacy` for `.m3`; fail-closed on Path C without constructing an engine.
+     - `replay(recordId:)` -> `makeAndActivateFreshReplay` (`+Replay.swift:46-55,179-221`): validate source `record.feeSnapshot` (raw valid for `.m1` / `v1`, sanitized only for legacy) & `record.totalCapital`; pass `ledgerMode: LedgerKernel.mode(forSchemaVersion: record.trainingSetSchemaVersion, writerVersion: record.writerVersion)` (`.v3Versioned` for `v1` `.m1`, `.m1HistoricalRead` for `nil` `.m1`, `.v2Legacy` for `.m3`); mint `activeReplaySessionKey = makeSessionKey()` when `record.trainingSetSchemaVersion == 3` (`nil` for `.m3`).
+     - `resumePendingReplay(recordId:)` -> `makeAndActivateResumedReplay` / `makeResumedReplayEngine` (`+Replay.swift:60-79,223-284`): validate source `record` (`trainingSetFilename`, `trainingSetSchemaVersion`, `feeSnapshot`, `totalCapital`) + §4.2 pre-0014 `pending_replay` convergence FIRST (`Path A` calls `upgradePre0014V3ReplayAtomically` with new `replaySessionKey` + atomic-tick drawdown -> `.v3Versioned`; `Path B` offline mirror -> `.m1HistoricalRead`; `.m3` -> `.v2Legacy`; `Path C` preserves slot fail-closed); bind `activeReplaySessionKey = pending.replaySessionKey` and verify `ReplayEnvelope` sidecar key matches before resuming.
+     - `review(recordId:)` / `resumePendingReview(recordId:)` -> `makeAndVerifyReviewEngine` / `verifyReviewLedgerEndpoint` (`+Review.swift:117-154,393-484`): pass `ledgerMode: LedgerKernel.mode(forSchemaVersion: target.record.trainingSetSchemaVersion, writerVersion: target.record.writerVersion)` and verify via `LedgerKernel` (`Record.resolvedClosingCash()`), preserving `.v2Legacy` tolerance.
+     - `saveProgress(engine:)` (`Coordinator.swift:193-222`): populate `PendingTraining.writerVersion = (engine.ledgerMode == .v3Versioned ? LedgerWriterVersion.v1ExactCash : nil)`.
+     - `saveReplayProgress(engine:)` (`+Replay.swift:81-109`): populate `PendingReplay.writerVersion = (engine.ledgerMode == .v3Versioned ? LedgerWriterVersion.v1ExactCash : nil)`, `PendingReplay.replaySessionKey = activeReplaySessionKey`, and `ReplayEnvelope` sidecar (`replaySessionKey: activeReplaySessionKey`, preserving source `engine.fees` & `engine.initialCapital`).
    - Enforce `fenceAndDrainAutosaves()` ONLY at external lifecycle boundaries (`finalize`, `replaySettlementPayload`, `discardSession`, `back()`, `exitPreservingProgress()`, `endSession()`). Ensure `saveProgress`, `saveReplayProgress`, `performAutosaveIteration`, and `flushAutosave` NEVER call `fenceAndDrainAutosaves()`, NEVER await `autosaveTask?.value` from inside `autosaveTask`, and NEVER set `terminating = true`.
-   - On `finalize` failure/cancellation when `endSession()` hasn't run: invoke shared 4-outcome receipt reconciliation (`existing == nil` -> restore `terminating = false`, keep pending, invalidate `frozenSettlementRequest` on any subsequent mutation; `existing != nil` & matched -> return `(existing.id, authoritativeBalance)` without reopening edits; `existing != nil` & mismatched -> stay `finalizeFailed`, keep `terminating = true` & `frozenSettlementRequest`, forbid edits/autosave/auto-resubmit; DB query error -> keep `terminating = true` & `frozenSettlementRequest`).
-   - On non-DB lifecycle failure (`replaySettlementPayload`, `back()`, `exitPreservingProgress()`, `discardSession()`) when `autosaveGeneration` unchanged: restore `terminating = false`.
-   - Implement 3-phase `saveProgress` / `saveReplayProgress` / `pendingCheckpointStatus`: precheck pure values -> persist -> read back committed DB state + verify `#303` cache + `startTick <= globalTickIndex <= maxTick` + `LedgerKernel` deterministic replay before returning `.usable` or reporting saved.
-   - Implement §4.2 3-way pre-0014 v3 `pending_training` / `pending_replay` convergence (`Path A` exact opening + atomic-tick `DrawdownAccumulator` recompute + `upgradePre0014V3PendingAtomically`; `Path B` offline B3-mirror + zero-cash-loss check; `Path C` fail-closed preserving raw slot + `Raw CAS`).
-   - In `makeAndActivateFreshReplay`: require source `record.feeSnapshot` (raw valid for `.v3Versioned`, sanitized only for legacy `.v2Legacy`/`.m1HistoricalRead`) and `record.totalCapital`; mint `activeReplaySessionKey` for `.m1` (and keyed replays), persist `ReplayEnvelope` with `replaySessionKey`, use `clearReplay(ifReplaySessionKey:)` when non-nil.
-   - In `makeAndVerifyReviewEngine` / `verifyReviewLedgerEndpoint`: use `LedgerKernel` for `.v3Versioned` (`Record.resolvedClosingCash()`), preserving `.v2Legacy` tolerance.
+   - In `finalize(engine:)`: run K-line bounds & `LedgerKernel.evaluateSettlement(..., feeSnapshot: engine.fees)` pre-flight OUTSIDE DB lock before calling `finalization.finalizeSession(...)`. On `finalize` failure/cancellation when `endSession()` hasn't run: invoke `(finalization as? any SessionReceiptReconciliationPort)?.reconcileFinalizationReceipt(record:ops:drawings:sessionKey:)` (never calling `finalizeSession` again during reconciliation!): `.absent` -> restore `terminating = false`, keep pending, invalidate `frozenSettlementRequest` on any subsequent mutation; `.matched(id, closingCash, authoritativeBalance)` -> update `settings.refreshTotalCapital(authoritativeBalance)` without reopening edits; `.mismatched` -> stay `finalizeFailed`, keep `terminating = true` & `frozenSettlementRequest`, forbid edits/autosave/auto-resubmit; thrown error (`readFailure`) -> keep `terminating = true` & `frozenSettlementRequest`.
+   - On non-DB lifecycle failure (`replaySettlementPayload`, `back()`, `exitPreservingProgress()`, `discardSession()`) when `autosaveGeneration` unchanged: restore `terminating = false`; use `clearReplay(ifReplaySessionKey:)` when `activeReplaySessionKey != nil`.
+   - Implement 3-phase `saveProgress` / `saveReplayProgress` / `pendingCheckpointStatus`: precheck pure values -> persist (incl. `writerVersion` & `replaySessionKey`) -> read back committed DB state + verify `#303` cache + `startTick <= globalTickIndex <= maxTick` + `LedgerKernel` deterministic replay before returning `.usable` or reporting saved.
    - Keep `supportedSchemaVersions: SUPPORTED_TRAINING_SET_SCHEMA_VERSIONS` reference in `TrainingSessionCoordinator.swift`.
 2. UI & Presentation Models:
    - `HomeSparkline.build`, `AnalyticsCareerEngine` (`validCapitalRecords`, `computeDiscontinuitySequences`, `resolveCapitalTotals`, `buildCapitalCurve`), `EpochArchiveContent.computeEpochMetrics`, `SettlementContent.resolvedCapitalValue`, `EpochArchiveContent.makeSessionRow`, `HomeContent.makeRow`: use `record.resolvedClosingCash()`; fold causal sequences by `id ASC` while keeping UI lists `(createdAt DESC, id DESC)`.
@@ -688,8 +717,9 @@ git commit -m "feat(coordinator,ui): add frozen settlement reconciliation, pre-0
   - `backend/tests/fixtures/sync_settled_v1.json:2`
   - `backend/tests/fixtures/sync_state_v1.json:2`
 - Test:
-  - Modify/Expand: `backend/tests/test_sync_settled.py`
+  - Modify/Expand: `backend/tests/test_sync_settled.py` (includes B3 models, `verify_record_and_fold`, Review endpoint, and HTTP POST/GET routes)
   - Modify/Expand: `backend/tests/test_sync_state_models.py`
+  - Modify/Expand: `backend/tests/test_sync_state_routes.py` (B4 PUT/GET routes preserving explicit `null` fields while omitting `None` `writerVersion` / `replaySessionKey`)
   - Modify/Expand: `backend/tests/test_openapi.py`
 
 **Interfaces:**
@@ -705,16 +735,16 @@ git commit -m "feat(coordinator,ui): add frozen settlement reconciliation, pre-0
 
 - [ ] **Step 1: Write failing backend tests (Red)**
 
-Add tests to `backend/tests/test_sync_settled.py`, `backend/tests/test_sync_state_models.py`, and `backend/tests/test_openapi.py`:
-- B3 `RecordPayload` rejects `writerVersion` as `True`/`"1"`/`1.0`/`2`, rejects half-paired `(closingCash=None, writerVersion=1)` or `(closingCash=100.0, writerVersion=None)`, rejects `writerVersion=1` with `trainingSetSchemaVersion != 3` (`422`).
+Add tests to `backend/tests/test_sync_settled.py`, `backend/tests/test_sync_state_models.py`, `backend/tests/test_sync_state_routes.py`, and `backend/tests/test_openapi.py`:
+- B3 `RecordPayload` & POST/GET routes (`test_sync_settled.py`): reject `writerVersion` as `True`/`"1"`/`1.0`/`2`, reject half-paired `(closingCash=None, writerVersion=1)` or `(closingCash=100.0, writerVersion=None)`, reject `writerVersion=1` with `trainingSetSchemaVersion != 3` (`422`).
 - B3 selective omission: `writerVersion=None` omits `"closingCash"` and `"writerVersion"` from `record_payload_to_canonical_dict`, `retype_record_payload_from_jsonb`, and HTTP JSONResponse (`res.model_dump()`) while preserving all existing explicit `null` fields and keeping `sync_settled_v1.json` SHA-256 digests byte-identical.
 - B3 `verify_record_and_fold` + `_verify_swift_review_endpoint` with `writerVersion=1`: passes `1e20 -> 99.95` (and `19990.0`), `0` ops (`maxDrawdown == 0.0`), negative-proceeds valid sell (`cash + proceeds >= 0.0`), rejects `100000.nextDown` opening drift (`409`), rejects `op.globalTick > record.finalTick` (`422`), maintains K-line-free bounds.
-- B4 `_PendingBasePayload` & `PendingReplayPayload`: rejects `writerVersion` non-`StrictInt` (`True`/`"1"`/`1.0`) and `writerVersion=1` with `schemaVersion != 3`, rejects `replaySessionKey` non-`StrictStr` (`123`) or whitespace/missing when `writerVersion=1`, omits `None` new fields from `canonical_pending_payload_to_dict` & `retype_pending_payload_from_jsonb` preserving `sync_state_v1.json` digests & existing `null` keys.
+- B4 `_PendingBasePayload` & `PendingReplayPayload` (`test_sync_state_models.py` + PUT/GET routes in `test_sync_state_routes.py`): reject `writerVersion` non-`StrictInt` (`True`/`"1"`/`1.0`) and `writerVersion=1` with `schemaVersion != 3`, reject `replaySessionKey` non-`StrictStr` (`123`) or whitespace/missing when `writerVersion=1`; prove B4 PUT/GET HTTP serialization omits ONLY `None` `writerVersion` / `replaySessionKey` on old payloads while preserving existing explicit `null` fields, preserving `sync_state_v1.json` digests.
 - OpenAPI `1.10` schema validation via `OAS30Validator`.
 
 - [ ] **Step 2: Run backend tests to verify failure (Red)**
 
-Run: `(cd backend && python3 -m pytest tests/test_sync_settled.py tests/test_sync_state_models.py tests/test_openapi.py tests/test_frozen_contract_texts.py tests/test_prod_ops_hardening.py -q)`
+Run: `(cd backend && python3 -m pytest tests/test_sync_settled.py tests/test_sync_state_models.py tests/test_sync_state_routes.py tests/test_openapi.py tests/test_frozen_contract_texts.py tests/test_prod_ops_hardening.py -q)`
 Expected: FAIL.
 
 - [ ] **Step 3: Implement backend B3/B4 extensions, OpenAPI `1.10`, and M0.1 `1.26` sync**
@@ -734,7 +764,7 @@ Expected: FAIL.
 
 Run:
 ```bash
-(cd backend && python3 -m pytest tests/test_frozen_contract_texts.py tests/test_openapi.py tests/test_prod_ops_hardening.py tests/test_sync_settled.py tests/test_sync_state_models.py tests/test_sync_settled_routes.py tests/test_sync_state_routes.py tests/test_qmt_pilot_db.py tests/test_publish_bundle.py tests/test_health.py tests/test_api_routes_hardening.py -q)
+(cd backend && python3 -m pytest tests/test_frozen_contract_texts.py tests/test_openapi.py tests/test_prod_ops_hardening.py tests/test_sync_settled.py tests/test_sync_state_models.py tests/test_sync_state_routes.py tests/test_qmt_pilot_db.py tests/test_publish_bundle.py tests/test_health.py tests/test_api_routes_hardening.py -q)
 ```
 Expected: PASS (0 failed, 0 skipped on the targeted suites above).
 
