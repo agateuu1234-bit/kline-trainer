@@ -11,6 +11,30 @@ extension CacheManifestDAOImpl {
         excludingTarget: CacheProtectedTarget?,
         activeReaderSha256s: Set<String>
     ) throws -> (evicted: [CacheBindingRecord], unreferencedRelPaths: [String]) {
+        let result = try evictCapacityExcessBindings(
+            db,
+            maxCachedSets: maxCachedSets,
+            excludingTarget: excludingTarget,
+            activeReaderSha256s: activeReaderSha256s
+        )
+        guard !result.candidateShas.isEmpty else { return (result.evicted, []) }
+        let protection = try loadProtectionContext(db)
+        if protection.isUnknown { throw AppError.persistence(.dbCorrupted) }
+        let unreferenced = try reclaimUnreferencedShas(
+            db,
+            shas: result.candidateShas,
+            protection: protection,
+            activeReaderSha256s: activeReaderSha256s
+        )
+        return (result.evicted, unreferenced)
+    }
+
+    static func evictCapacityExcessBindings(
+        _ db: Database,
+        maxCachedSets: Int,
+        excludingTarget: CacheProtectedTarget?,
+        activeReaderSha256s: Set<String>
+    ) throws -> (evicted: [CacheBindingRecord], candidateShas: Set<String>) {
         let rows = try Row.fetchAll(db, sql: """
             SELECT b.*, o.storage_rel_path, o.last_accessed_at_ns
             FROM cache_bindings b
@@ -53,13 +77,7 @@ extension CacheManifestDAOImpl {
                 detail: "cache capacity \(maxCachedSets) exceeded and all remaining installed bindings are protected"
             )
         }
-        let unreferenced = try reclaimUnreferencedShas(
-            db,
-            shas: candidateShas,
-            protection: protection,
-            activeReaderSha256s: activeReaderSha256s
-        )
-        return (evicted, unreferenced)
+        return (evicted, candidateShas)
     }
 
     static func deleteBinding(
@@ -115,6 +133,22 @@ extension CacheManifestDAOImpl {
         expectedSha256: String?,
         activeReaderSha256s: Set<String>
     ) throws -> [String] {
+        guard let binding = try fetchBinding(db, logicalFilename: logicalFilename, schemaVersion: schemaVersion),
+              binding.bindingState == .bound,
+              let boundSha = binding.boundSha256 else {
+            return []
+        }
+        if let expectedSha256, boundSha != expectedSha256 {
+            return []
+        }
+        guard !activeReaderSha256s.contains(boundSha) else {
+            return []
+        }
+        let preEvictProtection = try loadProtectionContext(db)
+        guard !preEvictProtection.isUnknown else {
+            return []
+        }
+
         try db.execute(
             sql: "DELETE FROM pending_training WHERE id = 1 AND training_set_filename = ? AND training_set_schema_version = ?",
             arguments: [logicalFilename, schemaVersion]
@@ -130,19 +164,12 @@ extension CacheManifestDAOImpl {
             try PendingPeriodStateSidecar.clearReplayState(db)
         }
 
-        guard let binding = try fetchBinding(db, logicalFilename: logicalFilename, schemaVersion: schemaVersion) else {
-            return []
-        }
-        if let expectedSha256, let boundSha = binding.boundSha256, boundSha != expectedSha256 {
-            return []
-        }
         try markBindingEvicted(db, binding: binding)
-        guard let sha = binding.boundSha256 else { return [] }
-        let protection = try loadProtectionContext(db)
+        let postEvictProtection = try loadProtectionContext(db)
         if let unref = try deleteObjectIfUnreferenced(
             db,
-            sha256: sha,
-            protection: protection,
+            sha256: boundSha,
+            protection: postEvictProtection,
             activeReaderSha256s: activeReaderSha256s
         ) {
             return [unref]
@@ -202,7 +229,7 @@ extension CacheManifestDAOImpl {
         }
     }
 
-    static func runStartupGC(
+    static func reclaimUnreferencedObjects(
         _ db: Database,
         activeReaderSha256s: Set<String>
     ) throws -> [String] {
@@ -222,6 +249,17 @@ extension CacheManifestDAOImpl {
                 unreferencedPaths.append(unref)
             }
         }
+        return unreferencedPaths
+    }
+
+    static func runStartupGC(
+        _ db: Database,
+        activeReaderSha256s: Set<String>
+    ) throws -> [String] {
+        let protection = try loadProtectionContext(db)
+        guard !protection.isUnknown else { return [] }
+
+        let unreferencedPaths = try reclaimUnreferencedObjects(db, activeReaderSha256s: activeReaderSha256s)
 
         let unboundRows = try Row.fetchAll(db, sql: """
             SELECT * FROM cache_bindings
@@ -296,7 +334,7 @@ extension CacheManifestDAOImpl {
         )
     }
 
-    private static func reclaimUnreferencedShas(
+    static func reclaimUnreferencedShas(
         _ db: Database,
         shas: Set<String>,
         protection: ProtectionContext,

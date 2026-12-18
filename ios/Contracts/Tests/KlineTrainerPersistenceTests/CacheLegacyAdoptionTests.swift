@@ -697,6 +697,104 @@ struct CacheLegacyAdoptionTests {
         #expect(after.contains("601001_1756656000.sqlite"))
         #expect(!after.contains("601002_1756656000.sqlite"))
     }
+
+    @Test("已绑定/tombstone 已知 SHA 遇同逻辑键冲突 legacy 文件：2 次重启均不 unpin/不复活/不删任何物理文件，原绑定与 pending 持续可读；未绑定真冲突仍置 conflicted")
+    func adoption_existingBoundAndTombstone_neverUnpinnedOrRevivedByConflictingLegacyFiles_acrossRestarts() throws {
+        let (dir, appDB, cacheRoot) = try makeTestEnv()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        // 1. 重启前先完成合法收编：installed pinned legacy 文件 + pending_training，以及一个 deletion tombstone
+        let (srcOrig, cleanupOrig) = try makeHealthySqlite(stockCode: "600801", startDatetime: 1_756_656_000, schemaVersion: 2, tickCount: 10)
+        defer { cleanupOrig() }
+        let shaOrig = try sha256Hex(of: srcOrig)
+        let origFilename = "600801_1756656000.sqlite"
+        let origLegacyURL = cacheRoot.appendingPathComponent("10__\(origFilename)")
+        try FileManager.default.copyItem(at: srcOrig, to: origLegacyURL)
+        try appDB.savePending(try makePendingTraining(filename: origFilename, schemaVersion: 2, globalTick: 2, sessionKey: "sk-pinned-orig"))
+
+        let (srcTomb, cleanupTomb) = try makeHealthySqlite(stockCode: "600802", startDatetime: 1_756_656_000, schemaVersion: 2, tickCount: 10)
+        defer { cleanupTomb() }
+        let shaTomb = try sha256Hex(of: srcTomb)
+        let tombFilename = "600802_1756656000.sqlite"
+        let tombSeedURL = cacheRoot.appendingPathComponent("15__\(tombFilename)")
+        try FileManager.default.copyItem(at: srcTomb, to: tombSeedURL)
+
+        let cache1 = try DefaultFileSystemCacheManager(cacheRoot: cacheRoot, manifestStore: appDB)
+        let bOrig1 = try #require(try appDB.fetchBinding(logicalFilename: origFilename, schemaVersion: 2))
+        #expect(bOrig1.bindingState == .bound && bOrig1.boundSha256 == shaOrig && bOrig1.isInstalled)
+        let tombFile = try #require(cache1.listAvailable().first { $0.filename == tombFilename })
+        try cache1.delete(tombFile)
+        #expect(try #require(try appDB.fetchBinding(logicalFilename: tombFilename, schemaVersion: 2)).isDeletionTombstone)
+
+        // 2. 外部引入同逻辑键、不同 SHA / 不同 trainingSetId 的冲突 legacy 文件（分别撞 pinned bound 与 tombstone）
+        let (srcAlien1, cleanupAlien1) = try makeHealthySqlite(stockCode: "600891", startDatetime: 1_756_656_000, schemaVersion: 2, tickCount: 10)
+        defer { cleanupAlien1() }
+        let alienOrigURL1 = cacheRoot.appendingPathComponent("20__\(origFilename)")
+        try FileManager.default.copyItem(at: srcAlien1, to: alienOrigURL1)
+
+        let (srcAlien2, cleanupAlien2) = try makeHealthySqlite(stockCode: "600892", startDatetime: 1_756_656_000, schemaVersion: 2, tickCount: 10)
+        defer { cleanupAlien2() }
+        let alienOrigURL2 = cacheRoot.appendingPathComponent("21__\(origFilename)")
+        try FileManager.default.copyItem(at: srcAlien2, to: alienOrigURL2)
+
+        let (srcAlienTomb, cleanupAlienTomb) = try makeHealthySqlite(stockCode: "600893", startDatetime: 1_756_656_000, schemaVersion: 2, tickCount: 10)
+        defer { cleanupAlienTomb() }
+        let alienTombURL = cacheRoot.appendingPathComponent("25__\(tombFilename)")
+        try FileManager.default.copyItem(at: srcAlienTomb, to: alienTombURL)
+
+        // 同时引入一组真正未绑定的多候选冲突，确认其仍按 spec 置 .conflicted 且留盘
+        let (srcUnbound1, cleanupU1) = try makeHealthySqlite(stockCode: "600894", schemaVersion: 2)
+        defer { cleanupU1() }
+        let (srcUnbound2, cleanupU2) = try makeHealthySqlite(stockCode: "600895", schemaVersion: 2)
+        defer { cleanupU2() }
+        let unboundClash1 = cacheRoot.appendingPathComponent("31__unbound_clash.sqlite")
+        let unboundClash2 = cacheRoot.appendingPathComponent("32__unbound_clash.sqlite")
+        try FileManager.default.copyItem(at: srcUnbound1, to: unboundClash1)
+        try FileManager.default.copyItem(at: srcUnbound2, to: unboundClash2)
+
+        // 3. 第 1 次重启后 + 第 2 次重启后（验证中间 startup GC 不会清除原 cache_objects）
+        for _ in 0..<2 {
+            let restarted = try DefaultFileSystemCacheManager(cacheRoot: cacheRoot, manifestStore: appDB)
+            let bOrig = try #require(try appDB.fetchBinding(logicalFilename: origFilename, schemaVersion: 2))
+            #expect(bOrig.bindingState == .bound)
+            #expect(bOrig.boundSha256 == shaOrig)
+            #expect(bOrig.isInstalled)
+            #expect(bOrig.hasLocalOwner)
+            #expect(bOrig.trainingSetId == 10)
+            #expect(try appDB.fetchObject(sha256: shaOrig)?.storageRelPath == "10__\(origFilename)")
+
+            let bTomb = try #require(try appDB.fetchBinding(logicalFilename: tombFilename, schemaVersion: 2))
+            #expect(bTomb.isDeletionTombstone)
+            #expect(bTomb.boundSha256 == shaTomb)
+            #expect(!bTomb.isInstalled)
+
+            // 全部原物理文件与外来冲突文件均留盘不被误删
+            #expect(FileManager.default.fileExists(atPath: origLegacyURL.path))
+            #expect(FileManager.default.fileExists(atPath: alienOrigURL1.path))
+            #expect(FileManager.default.fileExists(atPath: alienOrigURL2.path))
+            #expect(FileManager.default.fileExists(atPath: alienTombURL.path))
+            #expect(FileManager.default.fileExists(atPath: unboundClash1.path))
+            #expect(FileManager.default.fileExists(atPath: unboundClash2.path))
+
+            // 原合法 pinned 缓存仍可正常开读并保留 pending_training
+            let lease = try (restarted as any CacheLeaseProviding).acquirePublishedReader(
+                filename: origFilename,
+                expectedSchemaVersion: 2,
+                purpose: .pendingResume(.normal(sessionKey: "sk-pinned-orig")),
+                dbFactory: DefaultTrainingSetDBFactory()
+            )
+            #expect(try lease.reader.loadMeta().stockCode == "600801")
+            lease.reader.close()
+            #expect(try appDB.loadPending()?.sessionKey == "sk-pinned-orig")
+            #expect(restarted.listAvailable().map(\.filename) == [origFilename])
+
+            // 真未绑定多候选冲突保持 .conflicted
+            let bUnbound = try #require(try appDB.fetchBinding(logicalFilename: "unbound_clash.sqlite", schemaVersion: 2))
+            #expect(bUnbound.bindingState == .conflicted)
+            #expect(bUnbound.boundSha256 == nil)
+            #expect(!bUnbound.isInstalled)
+        }
+    }
 }
 
 private extension TrainingSetFile {

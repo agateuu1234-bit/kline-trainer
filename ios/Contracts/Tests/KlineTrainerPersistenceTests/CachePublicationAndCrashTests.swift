@@ -626,4 +626,116 @@ struct CachePublicationAndCrashTests {
             #expect(cache2.listAvailable().isEmpty)
         }
     }
+
+    @Test("20 满容时发布同 digest 新逻辑别名 A 驱逐唯一旧宿主 B：B 置 tombstone，A 复用原物理存储且字节完好可读、重启不误删，全受保护时整事务回滚")
+    func publish_atFullCapacity_sameDigestNewAliasEvictingOldestSoleOwner_preservesPhysicalBytesAndTombstonesOldest() throws {
+        let (dir, appDB, cacheRoot) = try makeTestEnv()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let cache = try DefaultFileSystemCacheManager(cacheRoot: cacheRoot, manifestStore: appDB)
+        let leaseCache = cache as any CacheLeaseProviding
+        let dbFactory = DefaultTrainingSetDBFactory()
+
+        // 1. 先存入最旧条目 B（唯一持有 digest S）
+        let (srcB, cleanupB) = try makeHealthySqlite(stockCode: "600900", schemaVersion: 2)
+        defer { cleanupB() }
+        let shaS = try sha256Hex(of: srcB)
+        let metaB = TrainingSetMetaItem(
+            id: 1, stockCode: "600900", stockName: "测试600900",
+            filename: "oldest_b.sqlite", schemaVersion: 2, contentHash: "bbbb0001"
+        )
+        let fileB = try cache.store(downloadedZip: srcB, meta: metaB)
+        #expect(fileB.contentSha256 == shaS)
+        // 确保后续 19 条的 last_accessed_at_ns 严格晚于 B，使 B 成为确定性最旧项
+        Thread.sleep(forTimeInterval: 0.005)
+
+        var otherShas: [String] = []
+        for i in 2...20 {
+            let (srcI, cleanupI) = try makeHealthySqlite(stockCode: String(format: "600%03d", i), schemaVersion: 2)
+            defer { cleanupI() }
+            let storedI = try cache.store(
+                downloadedZip: srcI,
+                meta: TrainingSetMetaItem(
+                    id: i, stockCode: String(format: "600%03d", i), stockName: "S\(i)",
+                    filename: "cap_\(i).sqlite", schemaVersion: 2, contentHash: "deadbeef"
+                )
+            )
+            otherShas.append(try #require(storedI.contentSha256))
+        }
+        #expect(cache.listAvailable().count == 20)
+
+        // 2. 满容下以全新逻辑名 A 发布与 B 完全相同字节 (digest S)
+        let metaA = TrainingSetMetaItem(
+            id: 21, stockCode: "600900", stockName: "测试600900",
+            filename: "alias_a.sqlite", schemaVersion: 2, contentHash: "aaaa0021"
+        )
+        let fileA = try cache.store(downloadedZip: srcB, meta: metaA)
+        #expect(fileA.contentSha256 == shaS)
+        #expect(fileA.localURL.standardizedFileURL.resolvingSymlinksInPath().path
+                == fileB.localURL.standardizedFileURL.resolvingSymlinksInPath().path)
+        #expect(FileManager.default.fileExists(atPath: fileA.localURL.path))
+        #expect(try sha256Hex(of: fileA.localURL) == shaS)
+
+        // B 成为 deletion tombstone，A 成为唯一 installed owner，逻辑总数保持 20
+        let bindingB = try #require(try appDB.fetchBinding(logicalFilename: "oldest_b.sqlite", schemaVersion: 2))
+        #expect(bindingB.isDeletionTombstone)
+        #expect(bindingB.boundSha256 == shaS)
+        let bindingA = try #require(try appDB.fetchBinding(logicalFilename: "alias_a.sqlite", schemaVersion: 2))
+        #expect(bindingA.bindingState == .bound)
+        #expect(bindingA.isInstalled)
+        #expect(bindingA.boundSha256 == shaS)
+        #expect(try appDB.fetchObject(sha256: shaS)?.storageRelPath == "objects/\(shaS).sqlite")
+        let available = cache.listAvailable()
+        #expect(available.count == 20)
+        #expect(available.contains(where: { $0.filename == "alias_a.sqlite" }))
+        #expect(!available.contains(where: { $0.filename == "oldest_b.sqlite" }))
+
+        // 真实 reader 可打开 A 且字节/stockCode 正确
+        let acquiredA = try leaseCache.acquirePublishedReader(
+            filename: "alias_a.sqlite",
+            expectedSchemaVersion: 2,
+            purpose: .freshNormal,
+            dbFactory: dbFactory
+        )
+        #expect(try acquiredA.reader.loadMeta().stockCode == "600900")
+        acquiredA.reader.close()
+
+        // 3. 重启后 startup GC 不得误删 S，A 仍可读且 B 仍 tombstone
+        let cacheRestart = try DefaultFileSystemCacheManager(cacheRoot: cacheRoot, manifestStore: appDB)
+        #expect(FileManager.default.fileExists(atPath: fileA.localURL.path))
+        #expect(cacheRestart.listAvailable().count == 20)
+        #expect(try #require(try appDB.fetchBinding(logicalFilename: "oldest_b.sqlite", schemaVersion: 2)).isDeletionTombstone)
+        let acquiredRestart = try (cacheRestart as any CacheLeaseProviding).acquirePublishedReader(
+            filename: "alias_a.sqlite",
+            expectedSchemaVersion: 2,
+            purpose: .freshNormal,
+            dbFactory: dbFactory
+        )
+        #expect(try acquiredRestart.reader.loadMeta().stockCode == "600900")
+        acquiredRestart.reader.close()
+
+        // 4. 全 20 项受保护时发布同 digest 新别名 C 必须整事务回滚，不驱逐也不改变现有 20 项
+        cacheRestart._setActiveReaderCountForTesting(sha256: shaS, count: 1)
+        for sha in otherShas {
+            cacheRestart._setActiveReaderCountForTesting(sha256: sha, count: 1)
+        }
+        defer {
+            cacheRestart._setActiveReaderCountForTesting(sha256: shaS, count: 0)
+            for sha in otherShas {
+                cacheRestart._setActiveReaderCountForTesting(sha256: sha, count: 0)
+            }
+        }
+        #expect(throws: (any Error).self) {
+            _ = try cacheRestart.store(
+                downloadedZip: srcB,
+                meta: TrainingSetMetaItem(
+                    id: 22, stockCode: "600900", stockName: "测试600900",
+                    filename: "alias_c.sqlite", schemaVersion: 2, contentHash: "cccc0022"
+                )
+            )
+        }
+        #expect(try appDB.fetchBinding(logicalFilename: "alias_c.sqlite", schemaVersion: 2) == nil)
+        #expect(cacheRestart.listAvailable().count == 20)
+        #expect(try #require(try appDB.fetchBinding(logicalFilename: "alias_a.sqlite", schemaVersion: 2)).isInstalled)
+        #expect(FileManager.default.fileExists(atPath: fileA.localURL.path))
+    }
 }

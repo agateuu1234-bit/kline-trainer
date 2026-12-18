@@ -21,7 +21,7 @@ extension CacheManifestDAOImpl {
             filename: candidate.logicalFilename,
             schemaVersion: candidate.schemaVersion
         )
-        let eviction = try evictCapacityExcess(
+        let eviction = try evictCapacityExcessBindings(
             db,
             maxCachedSets: candidate.maxCachedSets,
             excludingTarget: target,
@@ -41,11 +41,24 @@ extension CacheManifestDAOImpl {
             trainingSetId: ownership.trainingSetId,
             hasLocalOwner: ownership.hasLocalOwner
         )
+        let unreferencedRelPaths: [String]
+        if eviction.candidateShas.isEmpty {
+            unreferencedRelPaths = []
+        } else {
+            let finalProtection = try loadProtectionContext(db)
+            if finalProtection.isUnknown { throw AppError.persistence(.dbCorrupted) }
+            unreferencedRelPaths = try reclaimUnreferencedShas(
+                db,
+                shas: eviction.candidateShas,
+                protection: finalProtection,
+                activeReaderSha256s: activeReaderSha256s
+            )
+        }
         return CachePublishCommitResult(
             object: resolvedObject,
             binding: finalBinding,
             evictedBindings: eviction.evicted,
-            unreferencedRelPaths: eviction.unreferencedRelPaths
+            unreferencedRelPaths: unreferencedRelPaths
         )
     }
 

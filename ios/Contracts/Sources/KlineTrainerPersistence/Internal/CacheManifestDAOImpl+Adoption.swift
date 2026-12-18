@@ -64,6 +64,7 @@ protocol CacheManifestAdoptionStore: Sendable {
     func listInstalledBindingsWithProtection(
         activeReaderSha256s: Set<String>
     ) throws -> (entries: [(binding: CacheBindingRecord, object: CacheObjectRecord)], protection: CacheTargetProtectionState)
+    func reclaimUnreferencedObjects(activeReaderSha256s: Set<String>) throws -> [String]
 }
 
 extension CacheManifestDAOImpl {
@@ -127,6 +128,7 @@ extension CacheManifestDAOImpl {
                         binding_state = 'conflicted',
                         is_installed = 0,
                         has_local_owner = 0
+                    WHERE cache_bindings.binding_state != 'bound'
                     """,
                 arguments: [conflict.logicalFilename, conflict.schemaVersion, conflict.trainingSetId]
             )
@@ -173,6 +175,8 @@ extension CacheManifestDAOImpl {
                                     THEN cache_bindings.has_local_owner
                                 ELSE MAX(cache_bindings.has_local_owner, excluded.has_local_owner)
                             END
+                        WHERE cache_bindings.binding_state = 'legacy_unbound'
+                           OR (cache_bindings.binding_state = 'bound' AND cache_bindings.bound_sha256 = excluded.bound_sha256)
                         """,
                     arguments: [
                         b.logicalFilename, b.schemaVersion, sha, b.trainingSetId,
@@ -202,6 +206,7 @@ extension CacheManifestDAOImpl {
                             binding_state = 'conflicted',
                             is_installed = 0,
                             has_local_owner = 0
+                        WHERE cache_bindings.binding_state != 'bound'
                         """,
                     arguments: [b.logicalFilename, b.schemaVersion, b.trainingSetId]
                 )

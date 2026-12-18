@@ -1067,12 +1067,23 @@ public final class InMemoryCacheManager: CacheManager, CacheLeaseProviding, Cach
                 )
                 return (candidate, leased)
             } catch let error where Self.isCorruptTrainingSetError(error) {
-                lock.lock()
-                let key = StoreKey(id: candidate.id, generationBucket: Self.generationBucket(for: candidate.schemaVersion))
-                if store.removeValue(forKey: key) != nil {
-                    _deletedFilenames.append(candidate.filename)
+                let confirmedCorrupt = (try? Self.checkDiskFileIsCorrupt(
+                    entry: candidate,
+                    expectedSchemaVersion: candidate.schemaVersion,
+                    dbFactory: dbFactory
+                )) == true
+                if confirmedCorrupt {
+                    lock.lock()
+                    let lk = LogicalKey(filename: candidate.filename, schemaVersion: candidate.schemaVersion)
+                    let sha = resolvedShaLocked(for: candidate, logicalKey: lk)
+                    if activeReaderCounts[sha, default: 0] == 0 {
+                        let key = StoreKey(id: candidate.id, generationBucket: Self.generationBucket(for: candidate.schemaVersion))
+                        if store.removeValue(forKey: key) != nil {
+                            _deletedFilenames.append(candidate.filename)
+                        }
+                    }
+                    lock.unlock()
                 }
-                lock.unlock()
                 remaining.removeAll { $0.id == candidate.id && $0.filename == candidate.filename && $0.schemaVersion == candidate.schemaVersion }
                 continue
             } catch let error as AppError where error == .trainingSet(.fileNotFound) {

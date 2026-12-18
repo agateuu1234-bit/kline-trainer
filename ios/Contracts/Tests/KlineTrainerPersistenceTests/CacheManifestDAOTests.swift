@@ -597,4 +597,190 @@ final class CacheManifestDAOTests: XCTestCase {
         XCTAssertNil(try db.fetchBinding(logicalFilename: "atomic.sqlite", schemaVersion: 3))
         XCTAssertTrue(try db.listByState(.stored).isEmpty)
     }
+
+    // MARK: - Defense-in-depth: Adoption conflict & Corrupt slot eviction guards
+
+    func test_applyAdoptionWriteBatch_defenseInDepth_neverOverwritesBoundWithConflictedOrOtherSha() throws {
+        let shaInstalled = makeSha(901)
+        let shaTombstone = makeSha(902)
+        let shaForeign = makeSha(903)
+
+        _ = try db.commitPublication(
+            makeCandidate(
+                filename: "pinned_installed.sqlite", schemaVersion: 2, sha: shaInstalled,
+                lastAccessedAtNs: 1_000, source: .localDirect(trainingSetId: 901)
+            ),
+            allowLegacyPromotion: false, activeReaderSha256s: []
+        )
+        _ = try db.commitPublication(
+            makeCandidate(
+                filename: "pinned_tombstone.sqlite", schemaVersion: 2, sha: shaTombstone,
+                lastAccessedAtNs: 2_000, source: .localDirect(trainingSetId: 902)
+            ),
+            allowLegacyPromotion: false, activeReaderSha256s: []
+        )
+        _ = try db.deleteBinding(
+            logicalFilename: "pinned_tombstone.sqlite", schemaVersion: 2,
+            expectedSha256: shaTombstone, activeReaderSha256s: [], protectionFallback: .known([])
+        )
+
+        // 预先插入一条 legacy_unbound 确认其仍允许转 .conflicted
+        try AppDBFixture.openRaw(at: dbURL).write { rawDb in
+            try rawDb.execute(sql: """
+                INSERT INTO cache_bindings
+                  (logical_filename, schema_version, bound_sha256, training_set_id,
+                   binding_state, is_installed, has_local_owner)
+                VALUES ('unbound_row.sqlite', 2, NULL, NULL, 'legacy_unbound', 0, 0)
+                """)
+        }
+
+        // 模拟陈旧/错误 caller 试图通过 adoption batch 把已 bound 行置为 conflicted 或改绑为另一 SHA
+        let batch = CacheAdoptionWriteBatch(
+            conflictedTargets: [
+                ("pinned_installed.sqlite", 2, 999),
+                ("pinned_tombstone.sqlite", 2, 999),
+                ("unbound_row.sqlite", 2, nil),
+            ],
+            objectsToEnsure: [],
+            bindingsToUpsert: [
+                CacheAdoptionBindingUpsert(
+                    logicalFilename: "pinned_installed.sqlite", schemaVersion: 2,
+                    boundSha256: shaForeign, trainingSetId: 999,
+                    bindingState: .bound, isInstalled: true, hasLocalOwner: true
+                ),
+                CacheAdoptionBindingUpsert(
+                    logicalFilename: "pinned_tombstone.sqlite", schemaVersion: 2,
+                    boundSha256: nil, trainingSetId: 999,
+                    bindingState: .conflicted, isInstalled: false, hasLocalOwner: false
+                ),
+            ],
+            journalBackfills: []
+        )
+        try db.applyAdoptionWriteBatch(batch)
+
+        let installedAfter = try XCTUnwrap(try db.fetchBinding(logicalFilename: "pinned_installed.sqlite", schemaVersion: 2))
+        XCTAssertEqual(installedAfter.bindingState, .bound)
+        XCTAssertEqual(installedAfter.boundSha256, shaInstalled)
+        XCTAssertTrue(installedAfter.isInstalled)
+        XCTAssertTrue(installedAfter.hasLocalOwner)
+        XCTAssertEqual(installedAfter.trainingSetId, 901)
+
+        let tombstoneAfter = try XCTUnwrap(try db.fetchBinding(logicalFilename: "pinned_tombstone.sqlite", schemaVersion: 2))
+        XCTAssertEqual(tombstoneAfter.bindingState, .bound)
+        XCTAssertEqual(tombstoneAfter.boundSha256, shaTombstone)
+        XCTAssertTrue(tombstoneAfter.isDeletionTombstone)
+        XCTAssertEqual(tombstoneAfter.trainingSetId, 902)
+
+        let unboundAfter = try XCTUnwrap(try db.fetchBinding(logicalFilename: "unbound_row.sqlite", schemaVersion: 2))
+        XCTAssertEqual(unboundAfter.bindingState, .conflicted)
+        XCTAssertNil(unboundAfter.boundSha256)
+    }
+
+    func test_evictCorruptBoundSlot_staleExpectedShaAndActiveReader_preservePendingAndSidecars() throws {
+        let shaBound = makeSha(911)
+        let shaStale = makeSha(912)
+        let relPath = "objects/\(shaBound).sqlite"
+        _ = try db.commitPublication(
+            makeCandidate(
+                filename: "guarded_slot.sqlite", schemaVersion: 3, sha: shaBound,
+                storageRelPath: relPath, lastAccessedAtNs: 1_000,
+                source: .localDirect(trainingSetId: 911)
+            ),
+            allowLegacyPromotion: false, activeReaderSha256s: []
+        )
+
+        let paneState = SessionPeriodPaneState(
+            periodOrder: [.daily, .m60],
+            paneMode: .single(.upper),
+            activePanel: .upper,
+            singlePaneReturnSide: .lower
+        )
+        let pending = try PendingTraining(
+            trainingSetFilename: "guarded_slot.sqlite",
+            trainingSetSchemaVersion: 3,
+            globalTickIndex: 5,
+            upperPeriod: .m60,
+            lowerPeriod: .daily,
+            positionData: Data([0x07]),
+            cashBalance: 90_000,
+            feeSnapshot: FeeSnapshot(commissionRate: 0.0001, minCommissionEnabled: false),
+            tradeOperations: [],
+            drawings: [],
+            startedAt: 1_700_000_100,
+            accumulatedCapital: AppSettings.defaultTotalCapital,
+            drawdown: DrawdownAccumulator(peakCapital: AppSettings.defaultTotalCapital, maxDrawdown: 0),
+            sessionKey: "sk-guard-slot",
+            periodPaneState: paneState
+        )
+        try db.savePending(pending)
+
+        let recId = try insertRecord(filename: "guarded_slot.sqlite", schemaVersion: 3)
+        let replay = try PendingReplay(
+            recordId: recId,
+            trainingSetFilename: "guarded_slot.sqlite",
+            trainingSetSchemaVersion: 3,
+            globalTickIndex: 8,
+            upperPeriod: .m60,
+            lowerPeriod: .daily,
+            positionData: Data([0x07]),
+            cashBalance: 95_000,
+            feeSnapshot: FeeSnapshot(commissionRate: 0.0001, minCommissionEnabled: false),
+            tradeOperations: [],
+            drawings: [],
+            startedAt: 1_700_000_200,
+            accumulatedCapital: AppSettings.defaultTotalCapital,
+            drawdown: DrawdownAccumulator(peakCapital: AppSettings.defaultTotalCapital, maxDrawdown: 0),
+            periodPaneState: paneState
+        )
+        try db.saveReplay(replay)
+
+        // 1. 陈旧/不匹配 expectedSha256 绝不得提前删除 pending_training / pending_replay 或 sidecar
+        let staleUnref = try db.evictCorruptBoundSlot(
+            logicalFilename: "guarded_slot.sqlite",
+            schemaVersion: 3,
+            expectedSha256: shaStale,
+            activeReaderSha256s: []
+        )
+        XCTAssertTrue(staleUnref.isEmpty)
+        XCTAssertEqual(try db.loadPending()?.sessionKey, "sk-guard-slot")
+        XCTAssertEqual(try db.loadPending()?.periodPaneState, paneState)
+        XCTAssertEqual(try db.loadReplay()?.recordId, recId)
+        XCTAssertEqual(try db.loadReplay()?.periodPaneState, paneState)
+        XCTAssertTrue(try XCTUnwrap(try db.fetchBinding(logicalFilename: "guarded_slot.sqlite", schemaVersion: 3)).isInstalled)
+        XCTAssertNotNil(try db.fetchObject(sha256: shaBound))
+
+        // 2. activeReader 持有租约时同样不得清槽或删除 pending/sidecar
+        let activeUnref = try db.evictCorruptBoundSlot(
+            logicalFilename: "guarded_slot.sqlite",
+            schemaVersion: 3,
+            expectedSha256: shaBound,
+            activeReaderSha256s: [shaBound]
+        )
+        XCTAssertTrue(activeUnref.isEmpty)
+        XCTAssertEqual(try db.loadPending()?.sessionKey, "sk-guard-slot")
+        XCTAssertEqual(try db.loadPending()?.periodPaneState, paneState)
+        XCTAssertEqual(try db.loadReplay()?.recordId, recId)
+        XCTAssertEqual(try db.loadReplay()?.periodPaneState, paneState)
+        XCTAssertTrue(try XCTUnwrap(try db.fetchBinding(logicalFilename: "guarded_slot.sqlite", schemaVersion: 3)).isInstalled)
+        XCTAssertNotNil(try db.fetchObject(sha256: shaBound))
+
+        // 3. legacy_unbound 绑定（非 bound）传具体 expectedSha256 时也不得清槽
+        try AppDBFixture.openRaw(at: dbURL).write { rawDb in
+            try rawDb.execute(sql: """
+                INSERT INTO cache_bindings
+                  (logical_filename, schema_version, bound_sha256, training_set_id,
+                   binding_state, is_installed, has_local_owner)
+                VALUES ('unbound_pending.sqlite', 3, NULL, NULL, 'legacy_unbound', 0, 0)
+                """)
+        }
+        try insertPendingTraining(filename: "unbound_pending.sqlite", schemaVersion: 3, sessionKey: "sk-unbound")
+        let unboundUnref = try db.evictCorruptBoundSlot(
+            logicalFilename: "unbound_pending.sqlite",
+            schemaVersion: 3,
+            expectedSha256: shaBound,
+            activeReaderSha256s: []
+        )
+        XCTAssertTrue(unboundUnref.isEmpty)
+        XCTAssertEqual(try db.loadPending()?.sessionKey, "sk-unbound")
+    }
 }

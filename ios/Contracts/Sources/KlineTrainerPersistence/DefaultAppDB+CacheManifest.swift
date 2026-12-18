@@ -215,4 +215,10 @@ extension DefaultAppDB: CacheManifestAdoptionStore {
             )
         }
     }
+
+    func reclaimUnreferencedObjects(activeReaderSha256s: Set<String>) throws -> [String] {
+        try performWrite {
+            try CacheManifestDAOImpl.reclaimUnreferencedObjects($0, activeReaderSha256s: activeReaderSha256s)
+        }
+    }
 }

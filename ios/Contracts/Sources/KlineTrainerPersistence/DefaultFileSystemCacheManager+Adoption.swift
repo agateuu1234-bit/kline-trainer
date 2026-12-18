@@ -81,41 +81,54 @@ extension DefaultFileSystemCacheManager {
 
         var acc = AdoptionPlanAccumulator()
         for (target, entries) in groupedByTarget {
+            if let existing = snapshot.bindingsByKey[target] {
+                switch existing.bindingState {
+                case .conflicted:
+                    continue
+                case .bound:
+                    reconcileBoundTargetEntries(
+                        existing: existing,
+                        entries: entries,
+                        snapshot: snapshot,
+                        acc: &acc
+                    )
+                    continue
+                case .legacyUnbound:
+                    break
+                }
+            }
+
             if Set(entries.map(\.sha256)).count > 1 || Set(entries.map(\.trainingSetId)).count > 1 {
                 acc.conflictedTargets.append((target.filename, target.schemaVersion, nil))
                 continue
             }
             guard let entry = entries.first else { continue }
-            if handleExistingBindingIfPresent(entry: entry, snapshot: snapshot, acc: &acc) {
-                continue
-            }
             try classifyUnboundLegacyEntry(entry: entry, snapshot: snapshot, acc: &acc)
         }
 
         try commitAdoptionAndExecuteGCLocked(adoptionStore: adoptionStore, snapshot: snapshot, acc: acc)
     }
 
-    private func handleExistingBindingIfPresent(
-        entry: ScannedLegacyEntry,
+    private func reconcileBoundTargetEntries(
+        existing: CacheBindingRecord,
+        entries: [ScannedLegacyEntry],
         snapshot: CacheAdoptionDBSnapshot,
         acc: inout AdoptionPlanAccumulator
-    ) -> Bool {
-        guard let existing = snapshot.bindingsByKey[entry.target] else { return false }
-        switch existing.bindingState {
-        case .conflicted:
-            return true
-        case .legacyUnbound:
-            return false
-        case .bound:
-            if existing.boundSha256 != entry.sha256 {
-                if existing.isInstalled {
-                    acc.conflictedTargets.append((entry.logicalFilename, entry.schemaVersion, entry.trainingSetId))
-                }
-                return true
+    ) {
+        guard let boundSha = existing.boundSha256 else { return }
+        let distinctTids = Set(entries.map(\.trainingSetId))
+        for entry in entries {
+            // 已知绑定 SHA 严禁因外部不同 digest/ID 的遗留文件而 unpin 或删除外来原始文件。
+            guard entry.sha256 == boundSha else { continue }
+            if let boundTid = existing.trainingSetId {
+                guard entry.trainingSetId == boundTid else { continue }
+            } else if distinctTids.count > 1 {
+                continue
             }
+
             if !existing.isInstalled {
                 acc.gcCandidates.append(entry.gcCandidate(allowProtectedObjectShare: false))
-                return true
+                continue
             }
             let matchingLive = matchingJournalRows(for: entry, in: snapshot.journalRows)
                 .filter { $0.trainingSetId == entry.trainingSetId }
@@ -125,7 +138,6 @@ extension DefaultFileSystemCacheManager {
             if let existingObj = snapshot.objectsBySha[entry.sha256], existingObj.storageRelPath != entry.relPath {
                 acc.gcCandidates.append(entry.gcCandidate(allowProtectedObjectShare: true))
             }
-            return true
         }
     }
 
@@ -444,17 +456,19 @@ extension DefaultFileSystemCacheManager {
             return
         }
         var protectedPendingShas: Set<String> = []
+        var inFlightPaths: Set<String> = []
+        var inFlightShas: Set<String> = []
         if let adoptionStore = manifestStore as? any CacheManifestAdoptionStore {
             let snapshot = try adoptionStore.fetchAdoptionSnapshot()
             if snapshot.protection.isUnknown { return }
+            inFlightPaths.formUnion(snapshot.protection.inFlightJournalPaths)
+            inFlightShas.formUnion(snapshot.protection.inFlightJournalShas)
             for (target, binding) in snapshot.bindingsByKey where snapshot.protection.pendingTargets.contains(target) {
                 if let sha = binding.boundSha256 {
                     protectedPendingShas.insert(sha)
                 }
             }
         }
-        var inFlightPaths: Set<String> = []
-        var inFlightShas: Set<String> = []
         if let journalDAO = manifestStore as? any AcceptanceJournalDAO {
             let rows = ((try? journalDAO.listByState(.stored)) ?? []) + ((try? journalDAO.listByState(.confirmPending)) ?? [])
             for row in rows {

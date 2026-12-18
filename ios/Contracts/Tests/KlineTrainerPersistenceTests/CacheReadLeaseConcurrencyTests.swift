@@ -908,4 +908,173 @@ struct CacheReadLeaseConcurrencyTests {
         #expect(try checkA.reader.loadMeta().stockCode == "600301")
         checkA.reader.close()
     }
+
+    // MARK: - 6. Healthy Wrong-Digest & Wrong-Generation Replacement vs Real Corruption
+
+    @Test("健康错 SHA 替换非损坏：经 resumePending、resumePendingReplay 与 acquireRandomPublishedReader 均保 pending/replay/sidecars/账本与盘上有效文件（严禁静默 fallback fresh）；随机选读可继续选另一组；真损坏仍清槽")
+    @MainActor
+    func wrongDigestHealthyReplacement_preservesPendingSlotsSidecarsAndBytes_acrossResumeAndRandomSelection() async throws {
+        let (dir, appDB, cacheRoot) = try makeEnv()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let (srcA, cleanA) = try makeHealthySqlite(stockCode: "600519", schemaVersion: 2, startDatetime: 1_700_000_000)
+        defer { cleanA() }
+        let (srcOther, cleanOther) = try makeHealthySqlite(stockCode: "600999", schemaVersion: 2, startDatetime: 1_700_005_000)
+        defer { cleanOther() }
+        let shaA = try sha256Hex(of: srcA)
+        let shaOther = try sha256Hex(of: srcOther)
+        #expect(shaA != shaOther)
+
+        let cache = try DefaultFileSystemCacheManager(cacheRoot: cacheRoot, manifestStore: appDB)
+        let leaseCache = cache as any CacheLeaseProviding
+        let dbFactory = DefaultTrainingSetDBFactory()
+
+        let metaA = TrainingSetMetaItem(
+            id: 501, stockCode: "600519", stockName: "测试600519",
+            filename: "600519_1700000000.zip", schemaVersion: 2, contentHash: "11111111"
+        )
+        let fileA = try cache.store(downloadedZip: srcA, meta: metaA)
+
+        let activeEpoch = try appDB.activeEpoch()
+        let initialBalance = try appDB.activeBalance()
+        let customPane = SessionPeriodPaneState(
+            periodOrder: [.daily, .m60, .m15],
+            paneMode: .single(.upper),
+            activePanel: .upper,
+            singlePaneReturnSide: .lower
+        )
+        let pendingNormal = PendingTraining(
+            trainingSetFilename: fileA.filename,
+            trainingSetSchemaVersion: 2,
+            globalTickIndex: 1,
+            upperPeriod: .m60,
+            lowerPeriod: .daily,
+            positionData: try JSONEncoder().encode(PositionManager()),
+            cashBalance: 100_000,
+            feeSnapshot: FeeSnapshot(commissionRate: 0.00025, minCommissionEnabled: true),
+            tradeOperations: [],
+            lossy: LossyDrawingArray(elements: []),
+            startedAt: 1_700_000_000,
+            accumulatedCapital: 100_000,
+            drawdown: DrawdownAccumulator(peakCapital: 100_000, maxDrawdown: 0),
+            sessionKey: "sk-wrong-sha-norm",
+            periodPaneState: customPane
+        ).withEpoch(id: activeEpoch.id, revision: activeEpoch.revision)
+        try appDB.savePending(pendingNormal)
+
+        let recId = try appDB.insertRecord(
+            TrainingRecord(
+                id: nil,
+                trainingSetFilename: fileA.filename,
+                trainingSetSchemaVersion: 2,
+                createdAt: 100,
+                stockCode: "600519",
+                stockName: "测试600519",
+                startYear: 2023,
+                startMonth: 11,
+                totalCapital: initialBalance,
+                profit: 0,
+                returnRate: 0,
+                maxDrawdown: 0,
+                buyCount: 0,
+                sellCount: 0,
+                feeSnapshot: FeeSnapshot(commissionRate: 0.00025, minCommissionEnabled: true),
+                finalTick: 3
+            ).withEpoch(id: activeEpoch.id, revision: activeEpoch.revision),
+            ops: [],
+            drawings: []
+        )
+        let pendingReplay = PendingReplay(
+            recordId: recId,
+            trainingSetFilename: fileA.filename,
+            trainingSetSchemaVersion: 2,
+            globalTickIndex: 1,
+            upperPeriod: .m60,
+            lowerPeriod: .daily,
+            positionData: try JSONEncoder().encode(PositionManager()),
+            cashBalance: 100_000,
+            feeSnapshot: FeeSnapshot(commissionRate: 0.00025, minCommissionEnabled: true),
+            tradeOperations: [],
+            lossy: LossyDrawingArray(elements: []),
+            startedAt: 1_700_000_222,
+            accumulatedCapital: 100_000,
+            drawdown: DrawdownAccumulator(peakCapital: 100_000, maxDrawdown: 0),
+            periodPaneState: customPane
+        )
+        try appDB.saveReplay(pendingReplay)
+
+        // 外部将 A 的物理文件替换为另一份合法、可读、非空但不同 digest 的 v2 SQLite
+        let srcOtherBytes = try Data(contentsOf: srcOther)
+        try srcOtherBytes.write(to: fileA.localURL, options: .atomic)
+        #expect(try sha256Hex(of: fileA.localURL) == shaOther)
+
+        let coord = makeCoordinator(appDB: appDB, cache: cache, dbFactory: dbFactory)
+
+        // 1. resumePending() 必须 fail-closed 抛错（不得静默回退 fresh 或清空 pending/replay/sidecar/文件）
+        await #expect(throws: AppError.self) {
+            _ = try await coord.resumePending()
+        }
+        // 2. resumePendingReplay() 必须 fail-closed 抛错（不得清空 pending_replay/pending_training/sidecar/文件）
+        await #expect(throws: AppError.self) {
+            _ = try await coord.resumePendingReplay(recordId: recId)
+        }
+        // 3. 仅有 A 时 acquireRandomPublishedReader 失败但不清槽不删有效替换文件
+        #expect(throws: AppError.trainingSet(.fileNotFound)) {
+            _ = try leaseCache.acquireRandomPublishedReader(dbFactory: dbFactory)
+        }
+
+        // 校验全部槽位、sidecar、manifest 绑定与磁盘替换字节均完好无损，且账本无变更
+        let loadedPending = try #require(try appDB.loadPending())
+        #expect(loadedPending.sessionKey == "sk-wrong-sha-norm")
+        #expect(loadedPending.periodPaneState == customPane)
+        let loadedReplay = try #require(try appDB.loadReplay())
+        #expect(loadedReplay.recordId == recId)
+        #expect(loadedReplay.periodPaneState == customPane)
+        let bindingAfterSingle = try #require(try appDB.fetchBinding(logicalFilename: fileA.filename, schemaVersion: 2))
+        #expect(bindingAfterSingle.bindingState == .bound)
+        #expect(bindingAfterSingle.boundSha256 == shaA)
+        #expect(bindingAfterSingle.isInstalled)
+        #expect(FileManager.default.fileExists(atPath: fileA.localURL.path))
+        #expect(try sha256Hex(of: fileA.localURL) == shaOther)
+        #expect(try appDB.activeEpoch().id == activeEpoch.id)
+        #expect(try appDB.activeBalance() == initialBalance)
+
+        // 4. 再加入健康候选 B，随机选读可跳过 A 继续选中 B，且多次抽样仍不删除 A 的槽与文件
+        let (srcB, cleanB) = try makeHealthySqlite(stockCode: "600036", schemaVersion: 2, startDatetime: 1_700_010_000)
+        defer { cleanB() }
+        let metaB = TrainingSetMetaItem(
+            id: 502, stockCode: "600036", stockName: "测试600036",
+            filename: "600036_1700010000.zip", schemaVersion: 2, contentHash: "22222222"
+        )
+        _ = try cache.store(downloadedZip: srcB, meta: metaB)
+        for _ in 0..<8 {
+            let acquired = try leaseCache.acquireRandomPublishedReader(dbFactory: dbFactory)
+            #expect(acquired.file.filename == "600036_1700010000.sqlite")
+            acquired.reader.close()
+        }
+        #expect(try appDB.loadPending()?.sessionKey == "sk-wrong-sha-norm")
+        #expect(try appDB.loadReplay()?.recordId == recId)
+        #expect(FileManager.default.fileExists(atPath: fileA.localURL.path))
+        #expect(try sha256Hex(of: fileA.localURL) == shaOther)
+
+        // 5. 错代际有效 SQLite（v3 放到 v2 路径）同样 fail-closed 保留槽与盘上文件
+        let (srcV3, cleanV3) = try makeHealthySqlite(stockCode: "600777", schemaVersion: 3, startDatetime: 1_700_020_000)
+        defer { cleanV3() }
+        try Data(contentsOf: srcV3).write(to: fileA.localURL, options: .atomic)
+        await #expect(throws: AppError.self) {
+            _ = try await coord.resumePending()
+        }
+        #expect(try appDB.loadPending()?.sessionKey == "sk-wrong-sha-norm")
+        #expect(try appDB.loadReplay()?.recordId == recId)
+        #expect(FileManager.default.fileExists(atPath: fileA.localURL.path))
+
+        // 6. 当磁盘字节真正损坏时（非合法 SQLite），随机读/resume 才按契约清槽并移除坏文件
+        try Data("NOT_A_VALID_SQLITE".utf8).write(to: fileA.localURL, options: .atomic)
+        let resumedCorrupt = try await coord.resumePending()
+        #expect(resumedCorrupt == nil)
+        #expect(try appDB.loadPending() == nil)
+        #expect(try appDB.loadReplay() == nil)
+        #expect(!FileManager.default.fileExists(atPath: fileA.localURL.path))
+        #expect(try appDB.fetchObject(sha256: shaA) == nil)
+    }
 }

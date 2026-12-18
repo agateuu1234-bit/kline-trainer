@@ -41,13 +41,12 @@ extension DefaultFileSystemCacheManager: CacheLeaseProviding {
                         dbFactory: dbFactory
                     )
                 } catch let error where isCorruptTrainingSetError(error) {
-                    if activeReaderCounts[entry.object.contentSha256, default: 0] == 0 {
-                        _ = try? evictCorruptBoundSlotWithoutRevalidationLocked(
-                            filename: entry.binding.logicalFilename,
-                            schemaVersion: entry.binding.schemaVersion,
-                            expectedSha256: entry.object.contentSha256
-                        )
-                    }
+                    _ = try? evictConfirmedCorruptBoundSlotLocked(
+                        filename: entry.binding.logicalFilename,
+                        schemaVersion: entry.binding.schemaVersion,
+                        expectedSha256: entry.object.contentSha256,
+                        dbFactory: dbFactory
+                    )
                     continue
                 } catch let error as AppError where error == .trainingSet(.fileNotFound) {
                     continue
@@ -76,40 +75,11 @@ extension DefaultFileSystemCacheManager: CacheLeaseProviding {
         dbFactory: any TrainingSetDBFactory
     ) throws -> Bool {
         try queue.sync {
-            guard let binding = try manifestStore.fetchBinding(
-                logicalFilename: filename,
-                schemaVersion: schemaVersion
-            ),
-            binding.bindingState == .bound,
-            let boundSha = binding.boundSha256 else {
-                throw AppError.persistence(.ioError("corrupt_revalidation_missing_binding_retry"))
-            }
-            if let expectedSha256, boundSha != expectedSha256 {
-                throw AppError.persistence(.ioError("corrupt_revalidation_rebound_retry"))
-            }
-            guard activeReaderCounts[boundSha, default: 0] == 0 else {
-                throw AppError.persistence(.ioError("corrupt_revalidation_active_reader_retry"))
-            }
-            guard let object = try manifestStore.fetchObject(sha256: boundSha) else {
-                throw AppError.trainingSet(.fileNotFound)
-            }
-            let fileURL = try CacheSHA256.resolveSafeCacheChild(
-                cacheRoot: cacheRoot,
-                relPath: object.storageRelPath
-            )
-            let confirmedCorrupt = try revalidateDiskFileIsCorruptLocked(
-                fileURL: fileURL,
-                expectedSchemaVersion: schemaVersion,
-                expectedSha256: boundSha,
-                dbFactory: dbFactory
-            )
-            guard confirmedCorrupt else {
-                throw AppError.persistence(.ioError("corrupt_revalidation_healthy_retry"))
-            }
-            return try evictCorruptBoundSlotWithoutRevalidationLocked(
+            try evictConfirmedCorruptBoundSlotLocked(
                 filename: filename,
                 schemaVersion: schemaVersion,
-                expectedSha256: boundSha
+                expectedSha256: expectedSha256,
+                dbFactory: dbFactory
             )
         }
     }
@@ -130,9 +100,17 @@ extension DefaultFileSystemCacheManager: CacheLeaseProviding {
                 return
             }
             do {
-                let gcPaths = try self.manifestStore.runStartupGC(
-                    activeReaderSha256s: self.activeReaderShaSetLocked()
-                )
+                let activeShas = self.activeReaderShaSetLocked()
+                let gcPaths: [String]
+                if let adoptionStore = self.manifestStore as? any CacheManifestAdoptionStore {
+                    gcPaths = try adoptionStore.reclaimUnreferencedObjects(
+                        activeReaderSha256s: activeShas
+                    )
+                } else {
+                    gcPaths = try self.manifestStore.runStartupGC(
+                        activeReaderSha256s: activeShas
+                    )
+                }
                 self.unlinkRelPathsLocked(gcPaths, logContext: "lease-release-gc")
                 try self.convergeInstalledCapacityLocked()
             } catch {
@@ -254,20 +232,23 @@ extension DefaultFileSystemCacheManager: CacheLeaseProviding {
         }
     }
 
-    private func revalidateDiskFileIsCorruptLocked(
+    private enum DiskFileRevalidationResult {
+        case healthyMatchingDigest
+        case healthyWrongDigest
+        case confirmedCorrupt
+    }
+
+    private func revalidateDiskFileLocked(
         fileURL: URL,
         expectedSchemaVersion: Int,
         expectedSha256: String,
         dbFactory: any TrainingSetDBFactory
-    ) throws -> Bool {
+    ) throws -> DiskFileRevalidationResult {
         guard FileManager.default.fileExists(atPath: fileURL.path) else {
             throw AppError.trainingSet(.fileNotFound)
         }
+        let (diskSha, _) = try CacheSHA256.sha256AndSize(of: fileURL)
         do {
-            let (diskSha, _) = try CacheSHA256.sha256AndSize(of: fileURL)
-            if diskSha != expectedSha256 {
-                return true
-            }
             let reader = try dbFactory.openAndVerify(
                 file: fileURL,
                 expectedSchemaVersion: expectedSchemaVersion
@@ -284,28 +265,75 @@ extension DefaultFileSystemCacheManager: CacheLeaseProviding {
             guard let (_, atomic) = TrainingSetPeriodSemantics.resolveAtomicCandles(in: allCandles),
                   let last = atomic.last,
                   last.endGlobalIndex >= 0 else {
-                return true
+                return .confirmedCorrupt
             }
-            return false
+            return diskSha == expectedSha256 ? .healthyMatchingDigest : .healthyWrongDigest
+        } catch let error as AppError where isVersionMismatchError(error) {
+            if diskSha != expectedSha256 {
+                throw error
+            }
+            return .confirmedCorrupt
         } catch let error where isCorruptTrainingSetError(error) {
+            return .confirmedCorrupt
+        }
+    }
+
+    private func evictConfirmedCorruptBoundSlotLocked(
+        filename: String,
+        schemaVersion: Int,
+        expectedSha256: String?,
+        dbFactory: any TrainingSetDBFactory
+    ) throws -> Bool {
+        guard let binding = try manifestStore.fetchBinding(
+            logicalFilename: filename,
+            schemaVersion: schemaVersion
+        ),
+        binding.bindingState == .bound,
+        let boundSha = binding.boundSha256 else {
+            throw AppError.persistence(.ioError("corrupt_revalidation_missing_binding_retry"))
+        }
+        if let expectedSha256, boundSha != expectedSha256 {
+            throw AppError.persistence(.ioError("corrupt_revalidation_rebound_retry"))
+        }
+        guard activeReaderCounts[boundSha, default: 0] == 0 else {
+            throw AppError.persistence(.ioError("corrupt_revalidation_active_reader_retry"))
+        }
+        guard let object = try manifestStore.fetchObject(sha256: boundSha) else {
+            throw AppError.trainingSet(.fileNotFound)
+        }
+        let fileURL = try CacheSHA256.resolveSafeCacheChild(
+            cacheRoot: cacheRoot,
+            relPath: object.storageRelPath
+        )
+        let revalidation = try revalidateDiskFileLocked(
+            fileURL: fileURL,
+            expectedSchemaVersion: schemaVersion,
+            expectedSha256: boundSha,
+            dbFactory: dbFactory
+        )
+        switch revalidation {
+        case .healthyMatchingDigest:
+            throw AppError.persistence(.ioError("corrupt_revalidation_healthy_retry"))
+        case .healthyWrongDigest:
+            throw AppError.persistence(.ioError("corrupt_revalidation_rebound_retry"))
+        case .confirmedCorrupt:
+            let unrefRelPaths = try manifestStore.evictCorruptBoundSlot(
+                logicalFilename: filename,
+                schemaVersion: schemaVersion,
+                expectedSha256: boundSha,
+                activeReaderSha256s: activeReaderShaSetLocked()
+            )
+            unlinkRelPathsLocked(unrefRelPaths, logContext: "corrupt-evict")
+            try convergeInstalledCapacityLocked()
             return true
         }
     }
 
-    private func evictCorruptBoundSlotWithoutRevalidationLocked(
-        filename: String,
-        schemaVersion: Int,
-        expectedSha256: String?
-    ) throws -> Bool {
-        let unrefRelPaths = try manifestStore.evictCorruptBoundSlot(
-            logicalFilename: filename,
-            schemaVersion: schemaVersion,
-            expectedSha256: expectedSha256,
-            activeReaderSha256s: activeReaderShaSetLocked()
-        )
-        unlinkRelPathsLocked(unrefRelPaths, logContext: "corrupt-evict")
-        try convergeInstalledCapacityLocked()
-        return true
+    private func isVersionMismatchError(_ error: AppError) -> Bool {
+        if case .trainingSet(.versionMismatch) = error {
+            return true
+        }
+        return false
     }
 
     private func isCorruptTrainingSetError(_ error: Error) -> Bool {
