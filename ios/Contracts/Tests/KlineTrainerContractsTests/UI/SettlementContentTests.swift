@@ -371,4 +371,45 @@ struct SettlementContentTests {
         #expect(c1 == c2)
         let _: any Sendable = c1
     }
+
+    @Test("v1 精确台账半美分舍入一致性：10000 开局 + 158.905... 收益与结余同向 .halfUp 对齐为 ¥ 158.91 / ¥ 10,158.91")
+    func v1HalfCentRoundingReconcilesWithOpeningCapital() throws {
+        let opening = 10_000.0
+        let buyNotional = 200.0 * 10.10
+        let cashAfterBuy = opening - (buyNotional + 5.0)
+        let sellNotional = 200.0 * 10.95
+        let sellProceeds = sellNotional - 5.0 - sellNotional * 0.0005
+        let closing = cashAfterBuy + sellProceeds
+        let profit = closing - opening
+        let rate = profit / opening
+
+        // 原始存储代数必须严格精确不变
+        #expect(closing - opening == profit)
+
+        let v1Record = TrainingRecord(
+            id: 1,
+            trainingSetFilename: "fixture.sqlite",
+            trainingSetSchemaVersion: 3,
+            createdAt: 1_700_000_000,
+            stockCode: "900001",
+            stockName: "合成测试标",
+            startYear: 2021,
+            startMonth: 8,
+            totalCapital: opening,
+            profit: profit,
+            returnRate: rate,
+            maxDrawdown: -0.0187,
+            buyCount: 1,
+            sellCount: 1,
+            feeSnapshot: FeeSnapshot(commissionRate: 0.0001, minCommissionEnabled: true),
+            finalTick: 120,
+            closingCash: closing,
+            writerVersion: LedgerWriterVersion.v1ExactCash
+        ).withEpoch(id: 1, revision: 1)
+        #expect(try v1Record.resolvedClosingCash() == closing)
+
+        let content = SettlementContent(record: v1Record)
+        #expect(content.profitAmount == "¥ 158.91")
+        #expect(content.totalCapital == "¥ 10,158.91")
+    }
 }

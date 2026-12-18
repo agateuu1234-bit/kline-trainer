@@ -737,6 +737,9 @@ public struct TrainingView: View {
             if engine.flow.mode == .review { lifecycle.autosaveReview(engine: engine) }   // Task 13：复盘步进即存
             maybeAutoEnd()
         }                                                       // D4/D5
+        .onChange(of: engine.hasFiniteTradeValuation) { _, isFinite in
+            if !isFinite { tradeStrip = nil }
+        }
     }
 
     private func attachSecondaryObservers<Content: View>(to content: Content) -> some View {
@@ -964,8 +967,8 @@ public struct TrainingView: View {
                     panelIntradayModes: engine.panelIntradayModes,
                     chartSkin: activeChartSkin,
                     copySanitizationMode: engine.copySanitizationMode,
-                    buyEnabled: engine.buyEnabled && lifecycle.canMutateActiveSession,
-                    sellEnabled: engine.sellEnabled && lifecycle.canMutateActiveSession,
+                    buyEnabled: engine.buyEnabled && lifecycle.canMutateActiveSession && engine.hasFiniteTradeValuation,
+                    sellEnabled: engine.sellEnabled && lifecycle.canMutateActiveSession && engine.hasFiniteTradeValuation,
                     holdLabel: sanitizer.primaryAdvanceTitle(hasPosition: engine.position.shares > 0),
                     isCompactLandscape: layoutConfig.isCompactLandscape,
                     isSpaciousWidth: layoutConfig.isSpaciousBottomBar,
@@ -976,11 +979,11 @@ public struct TrainingView: View {
                     horizontalSafeTrailing: horizontalSafeTrailing,
                     bottomSafeInset: landscapeBottomSafeInset,
                     onBuy: {
-                        guard lifecycle.canMutateActiveSession else { return }
+                        guard lifecycle.canMutateActiveSession, engine.hasFiniteTradeValuation else { return }
                         tradeStrip = TradeStripRequest(panel: activePanel, action: .buy, period: currentPeriod(of: activePanel), tick: engine.tick.globalTickIndex)
                     },
                     onSell: {
-                        guard lifecycle.canMutateActiveSession else { return }
+                        guard lifecycle.canMutateActiveSession, engine.hasFiniteTradeValuation else { return }
                         tradeStrip = TradeStripRequest(panel: activePanel, action: .sell, period: currentPeriod(of: activePanel), tick: engine.tick.globalTickIndex)
                     },
                     onHold: {
@@ -1094,7 +1097,7 @@ public struct TrainingView: View {
             averageCost: ledger?.averageCost ?? engine.position.averageCost,
             shares: ledger?.shares ?? engine.position.shares,
             returnRate: isReview ? (ledger?.availableReturnRate ?? .nan) : engine.returnRate,
-            positionTier: ledger?.positionTier ?? engine.currentPositionTier,
+            positionTier: isReview ? ledger?.availablePositionTier : engine.availablePositionTier,
             stockName: rec?.stockName, stockCode: rec?.stockCode,
             chartSkin: activeChartSkin,
             copySanitizationMode: engine.copySanitizationMode)
@@ -1532,6 +1535,7 @@ public struct TrainingView: View {
             // 防 Normal 置位的 tradeStrip 在模式翻转至 Review/会话结束后悬空，spec §5.3 L3）。
             .overlay(alignment: .bottom) {
                 if showsTradeButtons, !engine.drawingSession.drawingModeActive,
+                   lifecycle.canMutateActiveSession, engine.hasFiniteTradeValuation,
                    let strip = tradeStrip, strip.panel == id {
                     TradeBoxView(
                         action: strip.action, price: engine.currentPrice,
@@ -1621,8 +1625,8 @@ public struct TrainingView: View {
         TrainingKeyboardShortcutContext(
             canAdvance: engine.flow.canAdvance() && lifecycle.canMutateActiveSession,
             canBuySell: showsTradeButtons && lifecycle.canMutateActiveSession,
-            canBuy: engine.buyEnabled && lifecycle.canMutateActiveSession,
-            canSell: engine.sellEnabled && lifecycle.canMutateActiveSession,
+            canBuy: engine.buyEnabled && lifecycle.canMutateActiveSession && engine.hasFiniteTradeValuation,
+            canSell: engine.sellEnabled && lifecycle.canMutateActiveSession && engine.hasFiniteTradeValuation,
             paneMode: engine.paneMode,
             isTradeBoxOpen: tradeStrip != nil,
             hasCrosshair: crosshairOwner != nil,
@@ -1642,7 +1646,8 @@ public struct TrainingView: View {
         case .switchPeriod(let direction):
             handleKeyboardPeriodSwitch(direction)
         case .openTradeBox(let tradeAction):
-            guard lifecycle.canMutateActiveSession else { return }
+            let actionAllowed = (tradeAction == .buy ? engine.buyEnabled : engine.sellEnabled)
+            guard lifecycle.canMutateActiveSession, engine.hasFiniteTradeValuation, actionAllowed else { return }
             tradeStrip = TradeStripRequest(
                 panel: activePanel,
                 action: tradeAction,
@@ -1826,7 +1831,7 @@ public struct TrainingView: View {
 
     // 交易动作执行：调 engine.buy/sell → TradeFeedback（纯值决策）→ 触觉/Toast（壳执行）。
     private func performTrade(_ action: TradeAction, panel: PanelId, shares: Int) {
-        guard lifecycle.canMutateActiveSession else { return }
+        guard lifecycle.canMutateActiveSession, engine.hasFiniteTradeValuation else { return }
         let result: Result<TradeOperation, AppError>
         switch action {
         case .buy:  result = engine.buy(panel: panel, shares: shares)

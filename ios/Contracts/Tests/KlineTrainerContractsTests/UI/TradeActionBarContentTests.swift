@@ -113,4 +113,30 @@ struct TradeActionBarContentTests {
         #expect(normalLabels.allSatisfy { $0.count == 2 })
         #expect(stealthLabels.allSatisfy { $0.count == 2 })
     }
+
+    @Test("price label 极端有限大价/极小正价走紧凑科学记数，负值或非有限走 —，并保留 0.01 与中性脱敏")
+    func priceLabel_extremeTinyAndInvalidPrices() {
+        #expect(TradeActionBarContent(price: 1e306).priceLabel == "下单价 ¥ 1.00e+306")
+        #expect(TradeActionBarContent(price: .greatestFiniteMagnitude).priceLabel == "下单价 ¥ 1.80e+308")
+        #expect(TradeActionBarContent(price: 0.0001).priceLabel == "下单价 ¥ 1.00e-04")
+        #expect(TradeActionBarContent(price: 0.01).priceLabel == "下单价 ¥ 0.01")
+        #expect(TradeActionBarContent(price: -1.0).priceLabel == "下单价 —")
+        #expect(TradeActionBarContent(price: .nan).priceLabel == "下单价 —")
+        #expect(TradeActionBarContent(price: .infinity).priceLabel == "下单价 —")
+
+        #expect(
+            TradeActionBarContent(
+                price: 1e306,
+                chartSkin: .biReport,
+                copySanitizationMode: .neutralTerms
+            ).priceLabel == "参考价 1.00e+306"
+        )
+        #expect(
+            TradeActionBarContent(
+                price: .nan,
+                chartSkin: .biReport,
+                copySanitizationMode: .neutralTerms
+            ).priceLabel == "参考价 —"
+        )
+    }
 }

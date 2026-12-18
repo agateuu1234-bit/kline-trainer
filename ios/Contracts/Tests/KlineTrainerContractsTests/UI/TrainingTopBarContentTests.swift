@@ -227,4 +227,40 @@ struct TrainingTopBarPositionTierTests {
         let c = TrainingTopBarContent(totalCapital: 0, initialCapital: 0, averageCost: 0, shares: 0, returnRate: 0, positionTier: 5, stockName: nil, stockCode: nil)
         #expect(c.position == "仓位 5/5")
     }
+
+    @Test("估值不可用（positionTier nil 或 totalCapital 非有限）→ 仓位/权重渲染 — 且保留股数与成本")
+    func positionUnavailableRendersDashAndPreservesHoldings() {
+        let normalNilTier = TrainingTopBarContent(
+            totalCapital: 10_000,
+            initialCapital: 10_000,
+            averageCost: 10.12,
+            shares: 200,
+            returnRate: 0,
+            positionTier: nil,
+            stockName: nil,
+            stockCode: nil
+        )
+        #expect(normalNilTier.position == "仓位 —")
+        #expect(normalNilTier.positionShort == "—")
+        #expect(normalNilTier.sharesText == "200")
+        #expect(normalNilTier.holdingCostPerShare == "10.12")
+
+        let overflowNeutral = TrainingTopBarContent(
+            totalCapital: .infinity,
+            initialCapital: 10_000,
+            averageCost: 10.12,
+            shares: 200,
+            returnRate: .infinity,
+            positionTier: 0,
+            stockName: nil,
+            stockCode: nil,
+            chartSkin: .biReport,
+            copySanitizationMode: .neutralTerms
+        )
+        #expect(overflowNeutral.totalCapital == "—")
+        #expect(overflowNeutral.position == "权重 —")
+        #expect(overflowNeutral.positionShort == "—")
+        #expect(overflowNeutral.sharesText == "200")
+        #expect(overflowNeutral.holdingCostPerShare == "10.12")
+    }
 }

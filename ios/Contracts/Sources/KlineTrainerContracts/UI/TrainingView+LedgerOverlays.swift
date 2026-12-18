@@ -103,25 +103,44 @@ extension TrainingView {
     }
 
     var readOnlyUnableToForceCloseBar: some View {
-        let sharesCount = engine.position.shares
-        let cashText = String(format: "%.2f", engine.cashBalance)
+        ReadOnlyUnableToForceCloseBarView(
+            sharesCount: engine.position.shares,
+            cashBalance: engine.cashBalance,
+            onBackPreserve: { performBackExit { cannotPreserveOnExit = true } },
+            onDiscard: { performDiscardSession() }
+        )
+    }
+}
+
+struct ReadOnlyUnableToForceCloseBarView: View {
+    let sharesCount: Int
+    let cashBalance: Double
+    let onBackPreserve: () -> Void
+    let onDiscard: () -> Void
+    @Environment(\.colorScheme) private var colorScheme
+
+    static var backPreserveButtonTitle: String { "返回并保留本局" }
+
+    var body: some View {
+        let cashText = String(format: "%.2f", cashBalance)
         let bannerText = "只读查看 · 无法强平（持仓 \(sharesCount) 股 / 现金 ¥\(cashText)）"
-        return HStack(spacing: 10) {
+        return HStack(spacing: 8) {
             Text(bannerText)
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(HomeSurfaceTheme.primaryText(for: colorScheme))
                 .lineLimit(2)
-            Spacer(minLength: 8)
-            Button("返回保源") {
-                performBackExit { cannotPreserveOnExit = true }
-            }
-            .font(.caption.weight(.semibold))
-            .buttonStyle(.bordered)
-            Button("放弃本局", role: .destructive) {
-                performDiscardSession()
-            }
-            .font(.caption.weight(.semibold))
-            .buttonStyle(.borderedProminent)
+                .minimumScaleFactor(0.85)
+            Spacer(minLength: 4)
+            Button(Self.backPreserveButtonTitle, action: onBackPreserve)
+                .font(.caption.weight(.semibold))
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+                .buttonStyle(.bordered)
+            Button("放弃本局", role: .destructive, action: onDiscard)
+                .font(.caption.weight(.semibold))
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+                .buttonStyle(.borderedProminent)
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)

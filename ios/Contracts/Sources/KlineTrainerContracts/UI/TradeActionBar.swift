@@ -28,14 +28,7 @@ public struct TradeActionBarContent: Equatable, Sendable {
     public init(price: Double,
                 chartSkin: AppChartSkin = .default,
                 copySanitizationMode: CopySanitizationMode = .default) {
-        let f = NumberFormatter()
-        f.locale = Locale(identifier: "en_US_POSIX")
-        f.numberStyle = .decimal
-        f.usesGroupingSeparator = true
-        f.groupingSeparator = ","
-        f.minimumFractionDigits = 2
-        f.maximumFractionDigits = 2
-        let body = f.string(from: NSNumber(value: price)) ?? String(format: "%.2f", price)
+        let body = DisplayTextSanitizer.formatQuotedPriceBody(price)
         let sanitizer = DisplayTextSanitizer(skin: chartSkin, mode: copySanitizationMode)
         self.priceLabel = sanitizer.orderPriceLabel(body)
     }

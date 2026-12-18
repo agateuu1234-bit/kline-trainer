@@ -88,6 +88,7 @@ public struct HistoryActionContent: Equatable, Sendable {
         formatter.usesGroupingSeparator = true
         formatter.groupingSeparator = ","
         formatter.decimalSeparator = "."
+        formatter.roundingMode = .halfUp
         formatter.minimumFractionDigits = 2
         formatter.maximumFractionDigits = 2
         let raw = formatter.string(from: NSNumber(value: magnitude)) ?? String(format: "%.2f", magnitude)

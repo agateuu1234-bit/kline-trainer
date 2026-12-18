@@ -568,6 +568,21 @@ public final class TrainingEngine {
         LedgerKernel.computePositionTier(holdingValue: Double(position.shares) * currentPrice, total: currentTotalCapital)
     }
 
+    /// 严格估值可用时的 UI 仓位档位；估值不可用时返回 `nil`（呈现 `"—"` 而非误导性 `0/5`）。
+    public var availablePositionTier: Int? {
+        guard case .finite(let total) = currentEquityValuation, total >= 0 else { return nil }
+        return LedgerKernel.computePositionTier(holdingValue: Double(position.shares) * currentPrice, total: total)
+    }
+
+    /// 当前实时估值与下单价均有限且正（UI 交易按钮/快捷键/买卖框 fail-closed 门）。
+    public var hasFiniteTradeValuation: Bool {
+        guard currentPrice.isFinite, currentPrice > 0 else { return false }
+        if case .finite = currentEquityValuation {
+            return true
+        }
+        return false
+    }
+
     // MARK: - 动作可用性门（E5b / D1）
 
     /// 买入按钮可用：当前模式允许交易 **且** fee-aware 至少能买 1 手（RFC-A D3）。

@@ -394,6 +394,7 @@ public struct HomeContent: Equatable, Sendable {
         fmt.usesGroupingSeparator = true
         fmt.groupingSeparator = ","
         fmt.decimalSeparator = "."
+        fmt.roundingMode = .halfUp
         fmt.minimumFractionDigits = 2
         fmt.maximumFractionDigits = 2
         return fmt.string(from: NSNumber(value: value)) ?? String(format: "%.2f", value)

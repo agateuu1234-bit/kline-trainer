@@ -26,7 +26,7 @@ public struct TrainingTopBarContent: Equatable, Sendable {
 
     public init(totalCapital: Double, initialCapital: Double,
                 averageCost: Double, shares: Int,
-                returnRate: Double, positionTier: Int,
+                returnRate: Double, positionTier: Int?,
                 stockName: String?, stockCode: String?,
                 chartSkin: AppChartSkin = .default,
                 copySanitizationMode: CopySanitizationMode = .default) {
@@ -34,8 +34,9 @@ public struct TrainingTopBarContent: Equatable, Sendable {
         self.totalCapital = Self.currencyInt(totalCapital, sanitizer: sanitizer)
         self.holdingCostPerShare = Self.decimal2(averageCost)
         self.sharesText = Self.grouped(shares)
-        self.position = sanitizer.topBarPositionText(tier: positionTier)
-        self.positionShort = "\(positionTier)/5"
+        let resolvedTier: Int? = totalCapital.isFinite ? positionTier : nil
+        self.position = sanitizer.topBarPositionText(tier: resolvedTier)
+        self.positionShort = resolvedTier.map { "\($0)/5" } ?? "—"
         self.returnRate = Self.percent(returnRate)
         // 本局盈亏 = 实时总资金 − 开局本金（含已实现+未实现）；% 用引擎 returnRate。
         let profit = totalCapital - initialCapital
@@ -93,7 +94,8 @@ public struct TrainingTopBarContent: Equatable, Sendable {
         let f = NumberFormatter()
         f.locale = Locale(identifier: "en_US_POSIX"); f.numberStyle = .decimal
         f.usesGroupingSeparator = true; f.groupingSeparator = ","
-        f.decimalSeparator = "."; f.minimumFractionDigits = 2; f.maximumFractionDigits = 2
+        f.decimalSeparator = "."; f.roundingMode = .halfUp
+        f.minimumFractionDigits = 2; f.maximumFractionDigits = 2
         return f.string(from: NSNumber(value: value)) ?? String(format: "%.2f", value)
     }
 

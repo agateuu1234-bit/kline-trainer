@@ -439,4 +439,83 @@ extension HomeContentTests {
         #expect(HomeContent.PrivacyMask.rowProfitAndRate == "••••••")
         #expect(HomeContent.PrivacyMask.rowCapital == "¥ ••••••")
     }
+
+    @Test("v1 精确台账半美分与常见小数分展示对齐：资产卡与历史行均走 .halfUp 与底层精确值解耦")
+    func v1HalfCentAndFractionalCentReconciliation() {
+        let opening = 10_000.0
+        let buyNotional = 200.0 * 10.10
+        let cashAfterBuy = opening - (buyNotional + 5.0)
+        let sellNotional = 200.0 * 10.95
+        let sellProceeds = sellNotional - 5.0 - sellNotional * 0.0005
+        let closing = cashAfterBuy + sellProceeds
+        let profit = closing - opening
+        let rate = profit / opening
+
+        let rec = TrainingRecord(
+            id: 1,
+            trainingSetFilename: "fixture.sqlite",
+            trainingSetSchemaVersion: 3,
+            createdAt: 1_710_532_800,
+            stockCode: "900001",
+            stockName: "合成测试标",
+            startYear: 2021,
+            startMonth: 8,
+            totalCapital: opening,
+            profit: profit,
+            returnRate: rate,
+            maxDrawdown: -0.0187,
+            buyCount: 1,
+            sellCount: 1,
+            feeSnapshot: FeeSnapshot(commissionRate: 0.0001, minCommissionEnabled: true),
+            finalTick: 120,
+            closingCash: closing,
+            writerVersion: LedgerWriterVersion.v1ExactCash
+        ).withEpoch(id: 1, revision: 1)
+
+        let home = makeUpgradeContent(
+            configuredCapital: closing,
+            records: [rec],
+            options: HomeContentOptions(initialCapital: opening)
+        )
+        #expect(home.totalCapital == "¥ 10,158.91")
+        #expect(home.capitalDeltaText == "¥ 158.91")
+        #expect(home.rows[0].totalCapital == "¥ 10,000.00")
+        #expect(home.rows[0].settledCapital == "¥ 10,158.91")
+        #expect(home.rows[0].profitAndRate == "¥ 158.91（1.59%）")
+
+        // 常见两位小数 + 0.005 半美分边界
+        let fractionalOpening = 10_000.25
+        let fractionalClosing = 10_125.75
+        let fractionalProfit = fractionalClosing - fractionalOpening
+        let fractionalRec = TrainingRecord(
+            id: 2,
+            trainingSetFilename: "fixture.sqlite",
+            trainingSetSchemaVersion: 3,
+            createdAt: 1_710_532_900,
+            stockCode: "900002",
+            stockName: "分数测试标",
+            startYear: 2021,
+            startMonth: 9,
+            totalCapital: fractionalOpening,
+            profit: fractionalProfit,
+            returnRate: fractionalProfit / fractionalOpening,
+            maxDrawdown: 0,
+            buyCount: 1,
+            sellCount: 1,
+            feeSnapshot: FeeSnapshot(commissionRate: 0.0001, minCommissionEnabled: true),
+            finalTick: 120,
+            closingCash: fractionalClosing,
+            writerVersion: LedgerWriterVersion.v1ExactCash
+        ).withEpoch(id: 1, revision: 1)
+        let fractionalHome = makeUpgradeContent(
+            configuredCapital: fractionalClosing,
+            records: [fractionalRec],
+            options: HomeContentOptions(initialCapital: fractionalOpening)
+        )
+        #expect(fractionalHome.totalCapital == "¥ 10,125.75")
+        #expect(fractionalHome.capitalDeltaText == "¥ 125.50")
+        #expect(fractionalHome.rows[0].totalCapital == "¥ 10,000.25")
+        #expect(fractionalHome.rows[0].settledCapital == "¥ 10,125.75")
+        #expect(fractionalHome.rows[0].profitAndRate == "¥ 125.50（1.25%）")
+    }
 }

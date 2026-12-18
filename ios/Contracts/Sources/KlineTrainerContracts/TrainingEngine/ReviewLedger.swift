@@ -40,6 +40,13 @@ public struct ReviewLedgerState: Equatable, Sendable {
         }
         return returnRate
     }
+
+    public var availablePositionTier: Int? {
+        guard case .finite = equityValuation else {
+            return nil
+        }
+        return positionTier
+    }
 }
 
 public struct ReviewLedgerContext: Sendable {

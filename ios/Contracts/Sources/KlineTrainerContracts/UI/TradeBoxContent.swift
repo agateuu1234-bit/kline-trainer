@@ -50,6 +50,20 @@ public struct TradeBoxContent: Equatable, Sendable {
         DisplayTextSanitizer(skin: chartSkin, mode: copySanitizationMode)
     }
 
+    /// 当前下单价有限且持仓估值未溢出（fail-closed：防止极端或非有限报价触发误填入/确认）。
+    public var hasFiniteTradeValuation: Bool {
+        guard price.isFinite, price > 0, cash.isFinite, holding >= 0 else { return false }
+        if case .finite = LedgerKernel.valuation(cash: cash, shares: holding, markPrice: price) {
+            return true
+        }
+        return false
+    }
+
+    /// 有界格式化当前下单价（极端正有限价走紧凑科学记数；负值/非有限返 nil）。
+    public var formattedPrice: String? {
+        DisplayTextSanitizer.formatQuotedPriceBody(price)
+    }
+
     /// 可买（买=fee-aware 上限）/ 可卖（卖=全部持仓）。
     public var limitShares: Int {
         switch action {
@@ -73,6 +87,7 @@ public struct TradeBoxContent: Equatable, Sendable {
 
     /// 预估：买=totalCost / 卖=proceeds；用 effectiveShares 经 quote 校验，非法 → "—"。
     public var estimateLabel: String {
+        guard hasFiniteTradeValuation else { return sanitizer.estimateLabel(nil) }
         let s = effectiveShares
         switch action {
         case .buy:
@@ -87,8 +102,9 @@ public struct TradeBoxContent: Equatable, Sendable {
         return sanitizer.estimateLabel(nil)
     }
 
-    /// 确认使能 = effectiveShares 经 quote 精确校验成功（非仅 ≤limit；非整手/0 → 禁用）。
+    /// 确认使能 = 估值有效且 effectiveShares 经 quote 精确校验成功（非仅 ≤limit；非整手/0 → 禁用）。
     public var confirmEnabled: Bool {
+        guard hasFiniteTradeValuation else { return false }
         let s = effectiveShares
         guard s > 0 else { return false }
         switch action {
@@ -107,6 +123,7 @@ public struct TradeBoxContent: Equatable, Sendable {
 
     /// 比例快捷填入股数（点击后填入数量框）。
     public func fillShares(_ tier: PositionTier) -> Int {
+        guard hasFiniteTradeValuation else { return 0 }
         switch action {
         case .buy:  return TradeCalculator.sharesForBuyTier(cash: cash, price: price, tier: tier, fees: fees)
         case .sell: return TradeCalculator.sharesForSellTier(holding: holding, tier: tier)
@@ -115,6 +132,7 @@ public struct TradeBoxContent: Equatable, Sendable {
 
     /// 快捷档位填入股数：默认 5 档严格沿用既有 `sharesForBuyTier` / `sharesForSellTier`，自定义档位走精确零容差计算。
     public func fillShares(_ preset: TradePositionPreset) -> Int {
+        guard hasFiniteTradeValuation else { return 0 }
         if positionPresets.isDefault, let tier = Self.defaultTier(for: preset) {
             return fillShares(tier)
         }

@@ -28,15 +28,7 @@ public struct ReviewControlBarContent: Equatable, Sendable {
             b.append(ReviewControlButton(action: .jumpToEnd, title: sanitizer.reviewJumpToEndButtonTitle))
         }
         self.buttons = b
-        // 复刻 TradeActionBarContent.init(price:) 的 formatter（sibling-decoupled，项目惯例=复制不共享）。
-        let f = NumberFormatter()
-        f.locale = Locale(identifier: "en_US_POSIX")
-        f.numberStyle = .decimal
-        f.usesGroupingSeparator = true
-        f.groupingSeparator = ","
-        f.minimumFractionDigits = 2
-        f.maximumFractionDigits = 2
-        let body = f.string(from: NSNumber(value: price)) ?? String(format: "%.2f", price)
+        let body = DisplayTextSanitizer.formatQuotedPriceBody(price)
         self.priceLabel = sanitizer.orderPriceLabel(body)
     }
 }

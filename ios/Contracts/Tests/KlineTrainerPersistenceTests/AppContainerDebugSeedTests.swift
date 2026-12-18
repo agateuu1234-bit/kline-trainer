@@ -324,17 +324,50 @@ struct AppContainerDebugSeedTests {
         let overflowTopBar = TrainingTopBarContent(
             totalCapital: engine.currentTotalCapital,
             initialCapital: engine.initialCapital,
-            averageCost: engine.holdingCost,
+            averageCost: engine.position.averageCost,
             shares: engine.position.shares,
             returnRate: engine.returnRate,
-            positionTier: engine.currentPositionTier,
-            stockName: "合成测试标",
-            stockCode: "900001"
+            positionTier: engine.availablePositionTier,
+            stockName: nil,
+            stockCode: nil
         )
         #expect(overflowTopBar.totalCapital == "—")
         #expect(overflowTopBar.sessionPnLAmount == "—")
         #expect(overflowTopBar.sessionPnLPercent == "—")
         #expect(overflowTopBar.returnRate == "—")
+        #expect(overflowTopBar.position == "仓位 —")
+        #expect(overflowTopBar.positionShort == "—")
+        #expect(overflowTopBar.sharesText == "200")
+        #expect(overflowTopBar.holdingCostPerShare == "10.13")
+
+        #expect(engine.hasFiniteTradeValuation == false)
+        let actionBar = TradeActionBarContent(price: engine.currentPrice)
+        #expect(actionBar.priceLabel == "下单价 ¥ 1.00e+306")
+
+        let ctxBlocked = TrainingKeyboardShortcutContext(
+            canAdvance: engine.flow.canAdvance() && training.lifecycle.canMutateActiveSession,
+            canBuySell: engine.flow.canBuySell() && training.lifecycle.canMutateActiveSession,
+            canBuy: engine.buyEnabled && training.lifecycle.canMutateActiveSession && engine.hasFiniteTradeValuation,
+            canSell: engine.sellEnabled && training.lifecycle.canMutateActiveSession && engine.hasFiniteTradeValuation,
+            paneMode: engine.paneMode,
+            isTradeBoxOpen: false,
+            hasCrosshair: false,
+            isDrawingActive: false,
+            isTextInputActive: false,
+            hasBlockingModalOrAlert: false
+        )
+        #expect(TrainingKeyboardShortcutPolicy.resolveAction(key: .character("b"), modifiers: [], context: ctxBlocked) == nil)
+        #expect(TrainingKeyboardShortcutPolicy.resolveAction(key: .character("s"), modifiers: [], context: ctxBlocked) == nil)
+        #expect(TrainingKeyboardShortcutPolicy.resolveAction(key: .space, modifiers: [], context: ctxBlocked) == .holdOrObserve)
+
+        let beforeShares = engine.position.shares
+        let beforeCash = engine.cashBalance
+        let fullSellResult = engine.sell(panel: .upper, shares: beforeShares)
+        if case .success = fullSellResult {
+            Issue.record("1e306 全卖溢出报价不得成交或变更持仓")
+        }
+        #expect(engine.position.shares == beforeShares)
+        #expect(engine.cashBalance == beforeCash)
 
         engine.holdOrObserve(panel: .upper)
         guard case .finite(let recoveredTotal) = engine.currentEquityValuation else {
@@ -342,6 +375,15 @@ struct AppContainerDebugSeedTests {
             return
         }
         #expect(recoveredTotal.isFinite && recoveredTotal > 0)
+        #expect(engine.hasFiniteTradeValuation == true)
+        #expect(engine.availablePositionTier == 1)
+
+        #expect(engine.forceCloseManually() == true)
+        let recordId = try #require(try await training.lifecycle.finalizeForSettlement())
+        let record = try #require(try c.db.listRecords(limit: nil).first(where: { $0.id == recordId }))
+        let settlement = SettlementContent(record: record)
+        #expect(settlement.profitAmount == "¥ 158.91")
+        #expect(settlement.totalCapital == "¥ 10,158.91")
     }
 }
 #endif

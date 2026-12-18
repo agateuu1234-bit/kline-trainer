@@ -40,8 +40,9 @@ public struct DisplayTextSanitizer: Equatable, Hashable, Sendable {
     public var topBarEndReviewAccessibilityLabel: String { usesNeutralTerms ? "结束回溯" : "结束复盘" }
     public var appearanceButtonAccessibilityLabel: String { "外观设置" }
 
-    public func topBarPositionText(tier: Int) -> String {
-        "\(topBarPositionLabel) \(tier)/5"
+    public func topBarPositionText(tier: Int?) -> String {
+        guard let tier else { return "\(topBarPositionLabel) —" }
+        return "\(topBarPositionLabel) \(tier)/5"
     }
 
     public func formatCurrencyInt(_ groupedBody: String) -> String {
@@ -54,6 +55,26 @@ public struct DisplayTextSanitizer: Equatable, Hashable, Sendable {
 
     // MARK: - 交易动作底栏
 
+    public static func formatQuotedPriceBody(_ price: Double) -> String? {
+        guard price.isFinite, price >= 0 else { return nil }
+        let normalized = (price == 0) ? 0.0 : price
+        let posix = Locale(identifier: "en_US_POSIX")
+        if (normalized > 0 && normalized < 0.005) || normalized >= 1_000_000 {
+            return String(format: "%.2e", normalized)
+        }
+        let formatter = NumberFormatter()
+        formatter.locale = posix
+        formatter.numberStyle = .decimal
+        formatter.usesGroupingSeparator = true
+        formatter.groupingSeparator = ","
+        formatter.decimalSeparator = "."
+        formatter.roundingMode = .halfUp
+        formatter.minimumFractionDigits = 2
+        formatter.maximumFractionDigits = 2
+        return formatter.string(from: NSNumber(value: normalized))
+            ?? String(format: "%.2f", locale: posix, normalized)
+    }
+
     public var buyTitle: String { usesNeutralTerms ? "增配" : "买入" }
     public var sellTitle: String { usesNeutralTerms ? "减配" : "卖出" }
     public var holdTitle: String { usesNeutralTerms ? "步进" : "持有" }
@@ -63,8 +84,11 @@ public struct DisplayTextSanitizer: Equatable, Hashable, Sendable {
         hasPosition ? holdTitle : observeTitle
     }
 
-    public func orderPriceLabel(_ formattedBody: String) -> String {
-        usesNeutralTerms ? "参考价 \(formattedBody)" : "下单价 ¥ \(formattedBody)"
+    public func orderPriceLabel(_ formattedBody: String?) -> String {
+        guard let formattedBody, formattedBody != "—" else {
+            return usesNeutralTerms ? "参考价 —" : "下单价 —"
+        }
+        return usesNeutralTerms ? "参考价 \(formattedBody)" : "下单价 ¥ \(formattedBody)"
     }
 
     // MARK: - 买卖数量框
@@ -73,12 +97,18 @@ public struct DisplayTextSanitizer: Equatable, Hashable, Sendable {
         isBuy ? buyTitle : sellTitle
     }
 
-    public func portraitCurrentPrice(_ formattedPrice: String) -> String {
-        usesNeutralTerms ? "当前 \(formattedPrice)" : "现价 ¥\(formattedPrice)"
+    public func portraitCurrentPrice(_ formattedPrice: String?) -> String {
+        guard let formattedPrice, formattedPrice != "—" else {
+            return usesNeutralTerms ? "当前 —" : "现价 —"
+        }
+        return usesNeutralTerms ? "当前 \(formattedPrice)" : "现价 ¥\(formattedPrice)"
     }
 
-    public func compactCurrentPrice(_ formattedPrice: String) -> String {
-        usesNeutralTerms ? formattedPrice : "¥\(formattedPrice)"
+    public func compactCurrentPrice(_ formattedPrice: String?) -> String {
+        guard let formattedPrice, formattedPrice != "—" else {
+            return "—"
+        }
+        return usesNeutralTerms ? formattedPrice : "¥\(formattedPrice)"
     }
 
     public func availableLimitLabel(isBuy: Bool, groupedShares: String) -> String {

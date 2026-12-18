@@ -677,5 +677,34 @@ struct DrawingBottomBarHeightTests {
         #expect(trailingBounds.minX > 450 && trailingBounds.maxX >= 900 - 24,
                 "anchorLeading=false 时浮层应靠右对齐：\(trailingBounds)")
     }
+
+    @Test("R2-01/R2-minor：SE 375pt 下 1e306 科学记数 TradeActionBar 与 ReadOnlyUnableToForceCloseBarView 不溢出且文案正确")
+    @MainActor
+    func r2_seOverflowTradeActionBarAndUnableBarFit() {
+        let overflowBar = TradeActionBar(
+            content: TradeActionBarContent(price: 1e306),
+            upperPeriod: .m60,
+            lowerPeriod: .daily,
+            activePanel: .constant(.upper),
+            buyEnabled: false,
+            sellEnabled: false,
+            holdLabel: "持有",
+            onBuy: {}, onSell: {}, onHold: {}
+        )
+        let overflowSize = measuredSize(overflowBar, width: 375)
+        #expect(overflowSize.width <= 375.5)
+        #expect(abs(overflowSize.height - BottomBarMetrics.height) <= 0.5)
+
+        let unableBar = ReadOnlyUnableToForceCloseBarView(
+            sharesCount: 100,
+            cashBalance: 2.0,
+            onBackPreserve: {},
+            onDiscard: {}
+        )
+        #expect(ReadOnlyUnableToForceCloseBarView.backPreserveButtonTitle == "返回并保留本局")
+        let unableSize = measuredSize(unableBar, width: 375)
+        #expect(unableSize.width <= 375.5)
+        #expect(unableSize.height > 20 && unableSize.height <= 90)
+    }
 }
 #endif

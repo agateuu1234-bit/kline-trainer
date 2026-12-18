@@ -214,6 +214,7 @@ public enum EpochArchiveContent {
         fmt.usesGroupingSeparator = true
         fmt.groupingSeparator = ","
         fmt.decimalSeparator = "."
+        fmt.roundingMode = .halfUp
         fmt.minimumFractionDigits = fractionDigits
         fmt.maximumFractionDigits = fractionDigits
         return fmt.string(from: NSNumber(value: value)) ?? String(format: "%.\(fractionDigits)f", value)

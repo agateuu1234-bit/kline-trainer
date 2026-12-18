@@ -366,4 +366,19 @@ struct DisplayTextSanitizerTests {
             }
         }
     }
+
+    @Test("R2-01：nil tier 与 nil quoted price 遵循盲测术语并展示 —（不泄 ¥）")
+    func nilTierAndNilPriceRespectNeutralTerms() {
+        let normal = DisplayTextSanitizer(skin: .normal, mode: .default)
+        #expect(normal.topBarPositionText(tier: nil) == "仓位 —")
+        #expect(normal.orderPriceLabel(nil) == "下单价 —")
+        #expect(normal.portraitCurrentPrice(nil) == "现价 —")
+        #expect(normal.compactCurrentPrice(nil) == "—")
+
+        let neutral = DisplayTextSanitizer(skin: .biReport, mode: .neutralTerms)
+        #expect(neutral.topBarPositionText(tier: nil) == "权重 —")
+        #expect(neutral.orderPriceLabel(nil) == "参考价 —")
+        #expect(neutral.portraitCurrentPrice(nil) == "当前 —")
+        #expect(neutral.compactCurrentPrice(nil) == "—")
+    }
 }

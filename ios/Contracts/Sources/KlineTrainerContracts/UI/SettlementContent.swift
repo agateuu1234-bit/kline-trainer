@@ -186,6 +186,7 @@ public struct SettlementContent: Equatable, Sendable {
         fmt.usesGroupingSeparator = true
         fmt.groupingSeparator = ","
         fmt.decimalSeparator = "."
+        fmt.roundingMode = .halfUp
         fmt.minimumFractionDigits = 2
         fmt.maximumFractionDigits = 2
         return fmt.string(from: NSNumber(value: absValue)) ?? String(format: "%.2f", locale: posixLocale, absValue)
