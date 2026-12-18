@@ -5,6 +5,16 @@ public protocol PendingTrainingRepository: Sendable {
     func savePending(_: PendingTraining) throws
     func loadPending() throws -> PendingTraining?
     func clearPending() throws
+    func clearPending(ifCASToken token: PendingSlotCASToken) throws -> Bool
+}
+
+public extension PendingTrainingRepository {
+    func clearPending(ifCASToken _: PendingSlotCASToken) throws -> Bool {
+        throw AppError.internalError(
+            module: "PendingTrainingRepository",
+            detail: "clearPending(ifCASToken:) unimplemented"
+        )
+    }
 }
 
 /// 原子清槽端口：在单事务内同时清除 `pending_training` 与 `pending_replay` 中指向指定坏训练组文件名的槽位。

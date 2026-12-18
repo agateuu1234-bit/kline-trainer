@@ -9,7 +9,8 @@ import KlineTrainerContracts
 /// - 单一 DatabaseQueue for app.sqlite（spec L684 单一 queue 串行化约束）
 /// - 所有 protocol 边界统一通过 `performRead` / `performWrite` 翻译 GRDB 错误为 AppError
 /// - init 时同步跑 AppDBMigrations.migrate(queue) → 失败抛 AppError
-public final class DefaultAppDB: AppDB, TrainingResetPort, PendingReplayRepository, ReviewArchiveRepository, PendingSlotAtomicEvicting {
+public final class DefaultAppDB: AppDB, TrainingResetPort, PendingReplayRepository,
+    ReviewArchiveRepository, PendingSlotAtomicEvicting, PendingSlotDiagnosticsPort {
 
     /// 唯一 GRDB queue；所有 protocol 方法共享。internal 给同 target 测试与 Epoch extension 使用。
     let dbQueue: DatabaseQueue
@@ -178,6 +179,12 @@ public final class DefaultAppDB: AppDB, TrainingResetPort, PendingReplayReposito
         }
     }
 
+    public func clearPending(ifCASToken token: PendingSlotCASToken) throws -> Bool {
+        try performWrite { db in
+            try PendingTrainingRepositoryImpl.clearPending(db, ifCASToken: token)
+        }
+    }
+
     // MARK: - PendingReplayRepository
 
     public func saveReplay(_ p: PendingReplay) throws {
@@ -207,6 +214,60 @@ public final class DefaultAppDB: AppDB, TrainingResetPort, PendingReplayReposito
     public func clearReplay(ifRecordId recordId: Int64) throws {
         try performWrite { db in
             try PendingReplayRepositoryImpl.clearReplay(db, ifRecordId: recordId)
+        }
+    }
+
+    public func clearReplay(ifReplaySessionKey replaySessionKey: String) throws -> Bool {
+        try performWrite { db in
+            try PendingReplayRepositoryImpl.clearReplay(db, ifReplaySessionKey: replaySessionKey)
+        }
+    }
+
+    public func clearReplay(ifCASToken token: PendingSlotCASToken) throws -> Bool {
+        try performWrite { db in
+            try PendingReplayRepositoryImpl.clearReplay(db, ifCASToken: token)
+        }
+    }
+
+    // MARK: - PendingSlotDiagnosticsPort
+
+    public func inspectPendingTrainingDiagnostic() throws -> PendingTrainingDiagnostic? {
+        try performRead { db in
+            try PendingSlotDiagnosticsImpl.inspectPendingTrainingDiagnostic(db)
+        }
+    }
+
+    public func inspectPendingReplayDiagnostic() throws -> PendingReplayDiagnostic? {
+        try performRead { db in
+            try PendingSlotDiagnosticsImpl.inspectPendingReplayDiagnostic(db)
+        }
+    }
+
+    public func upgradePre0014V3PendingAtomically(
+        expectedCasToken: PendingSlotCASToken,
+        upgradedDrawdown: DrawdownAccumulator
+    ) throws -> PendingTraining {
+        try performWrite { db in
+            try PendingSlotDiagnosticsImpl.upgradePre0014V3PendingAtomically(
+                db,
+                expectedCasToken: expectedCasToken,
+                upgradedDrawdown: upgradedDrawdown
+            )
+        }
+    }
+
+    public func upgradePre0014V3ReplayAtomically(
+        expectedCasToken: PendingSlotCASToken,
+        upgradedDrawdown: DrawdownAccumulator,
+        newReplaySessionKey: String
+    ) throws -> PendingReplay {
+        try performWrite { db in
+            try PendingSlotDiagnosticsImpl.upgradePre0014V3ReplayAtomically(
+                db,
+                expectedCasToken: expectedCasToken,
+                upgradedDrawdown: upgradedDrawdown,
+                newReplaySessionKey: newReplaySessionKey
+            )
         }
     }
 

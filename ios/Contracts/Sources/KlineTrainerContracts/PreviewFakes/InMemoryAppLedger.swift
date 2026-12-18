@@ -46,11 +46,13 @@ public final class InMemoryAppLedger: @unchecked Sendable {
         settingsDAO: (any SettingsDAO)? = nil
     ) {
         lock.lock()
-        defer { lock.unlock() }
         self.pendingRepo = pending
         self.replayRepo = replay
         self.reviewRepo = review
         self.settingsDAO = settingsDAO
+        lock.unlock()
+        pending?.attachLedger(self)
+        replay?.attachLedger(self)
     }
 
     public func activeEpoch() -> TrainingEpoch {
@@ -341,7 +343,7 @@ public final class InMemoryAppLedger: @unchecked Sendable {
             reviewRef = reviewRepo
         }
         for rid in removedIds {
-            try? replayRef?.clearReplay(ifRecordId: rid)
+            replayRef?.clearReplayForDeletedRecord(recordId: rid)
             try? reviewRef?.clearWorking(recordId: rid)
             try? reviewRef?.clearSaved(recordId: rid)
         }

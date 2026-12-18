@@ -47,7 +47,7 @@ public struct CandidateSettlementRequest: Sendable {
 }
 
 /// 跨 GRDB 与 InMemory 共享的 pre-0014 原始 `pending_training` 检查点快照（未做 legacy 费率清洗）。
-public struct RawLegacyPendingCheckpoint: Sendable {
+public struct RawLegacyPendingCheckpoint: Equatable, Sendable {
     public let trainingSetFilename: String
     public let trainingSetSchemaVersion: Int?
     public let globalTickIndex: Int

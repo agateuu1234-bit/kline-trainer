@@ -14,6 +14,7 @@ enum PendingPeriodStateSidecar {
     private struct ReplayEnvelope: Codable {
         let recordId: Int64
         let startedAt: Int64
+        let replaySessionKey: String?
         let state: SessionPeriodPaneState
     }
 
@@ -54,10 +55,18 @@ enum PendingPeriodStateSidecar {
         _ db: Database,
         recordId: Int64,
         startedAt: Int64,
+        replaySessionKey: String? = nil,
         state: SessionPeriodPaneState?
     ) throws {
         guard let state,
-              let json = encodeString(ReplayEnvelope(recordId: recordId, startedAt: startedAt, state: state)) else {
+              let json = encodeString(
+                  ReplayEnvelope(
+                      recordId: recordId,
+                      startedAt: startedAt,
+                      replaySessionKey: replaySessionKey,
+                      state: state
+                  )
+              ) else {
             try clearReplayState(db)
             return
         }
@@ -70,17 +79,23 @@ enum PendingPeriodStateSidecar {
     static func loadReplayState(
         _ db: Database,
         recordId: Int64,
-        startedAt: Int64
+        startedAt: Int64,
+        replaySessionKey: String? = nil
     ) throws -> SessionPeriodPaneState? {
-        guard let raw = try String.fetchOne(
+        guard let dbValue = try DatabaseValue.fetchOne(
             db,
             sql: "SELECT value FROM settings WHERE key = ?",
             arguments: [keyReplayState]
         ),
+              case .string(let raw) = dbValue.storage,
               let data = raw.data(using: .utf8),
               let envelope = try? JSONDecoder().decode(ReplayEnvelope.self, from: data),
               envelope.recordId == recordId,
-              envelope.startedAt == startedAt else {
+              envelope.startedAt == startedAt,
+              envelope.replaySessionKey == replaySessionKey else {
+            return nil
+        }
+        if let replaySessionKey, !LedgerKernel.isNonEmptyTrimmedKey(replaySessionKey) {
             return nil
         }
         return envelope.state

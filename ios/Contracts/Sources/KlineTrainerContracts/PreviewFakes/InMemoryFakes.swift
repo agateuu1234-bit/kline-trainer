@@ -152,9 +152,10 @@ public final class InMemoryRecordRepository: RecordRepository, EpochRepository, 
     }
 }
 
-public final class InMemoryPendingTrainingRepository: PendingTrainingRepository, @unchecked Sendable {
-    private let lock = NSLock()
-    private var pending: PendingTraining?
+public final class InMemoryPendingTrainingRepository: PendingTrainingRepository, PendingSlotDiagnosticsPort, @unchecked Sendable {
+    let lock = NSLock()
+    var pending: PendingTraining?
+    weak var ledger: InMemoryAppLedger?
 
     /// 注入下一次 savePending/clearPending/loadPending 抛错（消费后自动清除）；mirror 生产：抛前零状态变更。lock 保护读写。
     private var _failNextSavePending: AppError?
@@ -180,9 +181,15 @@ public final class InMemoryPendingTrainingRepository: PendingTrainingRepository,
 
     public init() {}
 
+    func attachLedger(_ ledger: InMemoryAppLedger) {
+        lock.lock(); defer { lock.unlock() }
+        self.ledger = ledger
+    }
+
     public func savePending(_ p: PendingTraining) throws {
         lock.lock(); defer { lock.unlock() }
         if let e = _failNextSavePending { _failNextSavePending = nil; throw e }
+        try InMemoryPendingValidation.validateNormalOwner(schemaVersion: p.trainingSetSchemaVersion, writerVersion: p.writerVersion)
         pending = p
         _saveCount += 1
     }
@@ -190,7 +197,8 @@ public final class InMemoryPendingTrainingRepository: PendingTrainingRepository,
     public func loadPending() throws -> PendingTraining? {
         lock.lock(); defer { lock.unlock() }
         if let e = _failNextLoadPending { _failNextLoadPending = nil; throw e }
-        return pending
+        guard let p = pending else { return nil }
+        return try InMemoryPendingValidation.decodeNormalPending(p)
     }
 
     public func clearPending() throws {
@@ -199,15 +207,29 @@ public final class InMemoryPendingTrainingRepository: PendingTrainingRepository,
         pending = nil
     }
 
+    public func clearPending(ifCASToken token: PendingSlotCASToken) throws -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        if let e = _failNextClearPending { _failNextClearPending = nil; throw e }
+        guard token.kind == .normal,
+              let p = pending,
+              try InMemoryPendingValidation.normalCASToken(for: p) == token else {
+            return false
+        }
+        pending = nil
+        return true
+    }
+
     public func peekPersistedOwnerSnapshot() -> PendingTraining? {
         lock.lock(); defer { lock.unlock() }
         return pending
     }
 }
 
-public final class InMemoryPendingReplayRepository: PendingReplayRepository, @unchecked Sendable {
-    private let lock = NSLock()
-    private var pending: PendingReplay?
+public final class InMemoryPendingReplayRepository: PendingReplayRepository, PendingSlotDiagnosticsPort, @unchecked Sendable {
+    let lock = NSLock()
+    var pending: PendingReplay?
+    var sidecarEnvelope: InMemoryReplaySidecarEnvelope?
+    weak var ledger: InMemoryAppLedger?
 
     private var _failNextSaveReplay: AppError?
     public var failNextSaveReplay: AppError? {
@@ -229,17 +251,40 @@ public final class InMemoryPendingReplayRepository: PendingReplayRepository, @un
 
     public init() {}
 
+    func attachLedger(_ ledger: InMemoryAppLedger) {
+        lock.lock(); defer { lock.unlock() }
+        self.ledger = ledger
+    }
+
     public func saveReplay(_ p: PendingReplay) throws {
         lock.lock(); defer { lock.unlock() }
         if let e = _failNextSaveReplay { _failNextSaveReplay = nil; throw e }
+        try InMemoryPendingValidation.validateReplayOwner(
+            schemaVersion: p.trainingSetSchemaVersion,
+            writerVersion: p.writerVersion,
+            replaySessionKey: p.replaySessionKey
+        )
         pending = p
+        if let state = p.periodPaneState {
+            sidecarEnvelope = InMemoryReplaySidecarEnvelope(
+                recordId: p.recordId,
+                startedAt: p.startedAt,
+                replaySessionKey: p.replaySessionKey,
+                state: state
+            )
+        } else {
+            sidecarEnvelope = nil
+        }
         _saveCount += 1
     }
+
     public func loadReplay() throws -> PendingReplay? {
         lock.lock(); defer { lock.unlock() }
         if let e = _failNextLoadReplay { _failNextLoadReplay = nil; throw e }
-        return pending
+        guard let p = pending else { return nil }
+        return try InMemoryPendingValidation.decodeReplayPending(p, sidecar: sidecarEnvelope)
     }
+
     /// 元数据读取**不消费** `failNextLoadReplay`（生产 Impl 只读简单列、不解码 payload，故不受 payload 损坏影响）。
     /// 这样测试可"slotInfo 成功（返 recordId）+ loadReplay 抛 .dbCorrupted"模拟损坏 payload 的本记录槽。
     public func loadReplaySlotInfo() throws -> ReplaySlotInfo? {
@@ -248,18 +293,59 @@ public final class InMemoryPendingReplayRepository: PendingReplayRepository, @un
         return ReplaySlotInfo(
             recordId: p.recordId,
             trainingSetFilename: p.trainingSetFilename,
-            trainingSetSchemaVersion: p.trainingSetSchemaVersion
+            trainingSetSchemaVersion: p.trainingSetSchemaVersion,
+            writerVersion: p.writerVersion,
+            startedAt: p.startedAt,
+            replaySessionKey: p.replaySessionKey
         )
     }
+
     public func clearReplay() throws {
         lock.lock(); defer { lock.unlock() }
         if let e = _failNextClearReplay { _failNextClearReplay = nil; throw e }
         pending = nil
+        sidecarEnvelope = nil
     }
+
     public func clearReplay(ifRecordId recordId: Int64) throws {
         lock.lock(); defer { lock.unlock() }
         if let e = _failNextClearReplay { _failNextClearReplay = nil; throw e }
-        if pending?.recordId == recordId { pending = nil }
+        guard pending?.recordId == recordId, pending?.replaySessionKey == nil else { return }
+        pending = nil
+        sidecarEnvelope = nil
+    }
+
+    public func clearReplay(ifReplaySessionKey replaySessionKey: String) throws -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        if let e = _failNextClearReplay { _failNextClearReplay = nil; throw e }
+        guard LedgerKernel.isNonEmptyTrimmedKey(replaySessionKey),
+              pending?.replaySessionKey == replaySessionKey else {
+            return false
+        }
+        pending = nil
+        sidecarEnvelope = nil
+        return true
+    }
+
+    public func clearReplay(ifCASToken token: PendingSlotCASToken) throws -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        if let e = _failNextClearReplay { _failNextClearReplay = nil; throw e }
+        guard token.kind == .replay,
+              let p = pending,
+              try InMemoryPendingValidation.replayCASToken(for: p, sidecar: sidecarEnvelope) == token else {
+            return false
+        }
+        pending = nil
+        sidecarEnvelope = nil
+        return true
+    }
+
+    func clearReplayForDeletedRecord(recordId: Int64) {
+        lock.lock(); defer { lock.unlock() }
+        if pending?.recordId == recordId {
+            pending = nil
+            sidecarEnvelope = nil
+        }
     }
 
     public func peekPersistedOwnerSnapshot() -> PendingReplay? {
