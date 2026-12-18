@@ -55,4 +55,4 @@
 
 ## 后续门禁
 
-交付仍须符合独立 Product Experience / Pre-PR Review、CODEOWNERS、正式 CI 与服务器保护要求。最终审查记录及合并状态以本包 PR 为准。合入后从最新 main 启动版本化账本。所有资源使用均遵循零新增现金与现行治理，脱敏资源观测及完整审查轮次保留于本地受控记录。
+独立 Product Experience Review 第 2 轮、Pre-PR L3 第 3 轮通过。所有者明确批准 M0.1 版本契约更新，13/13 正式 CI 检查全部通过（Ubuntu 后端 1571/1571、零失败零跳过）。[PR #303](https://github.com/agateuu1234-bit/kline-trainer/pull/303) 已按服务端保护合入，合并提交 `9c49be08c2ef0b5750ba2c2a9cb79f15588d98e1`。独立真实审查及 CI 记录见该 PR。版本化账本已从最新 main 串行启动。所有资源使用均遵循零新增现金与现行治理，脱敏资源观测及完整审查轮次保留于本地受控记录。
