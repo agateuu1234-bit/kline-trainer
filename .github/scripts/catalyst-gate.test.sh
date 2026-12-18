@@ -718,14 +718,16 @@ expect 1 total-baseline-above-delta.log  "高于上限" \
 #   【WP-A10 · ImmutableCache + Visual R1】total 3153→3158（+5），uikit 291→292（+1）：
 #   新增 4 条 host Contracts 测试（`AppRouterTests` +2、`CacheManagementContentTests` +1、`TradeActionBarContentTests` +1，另有 3 条 M0.1 1.24→1.25 版本号替换净增 0）与 1 条 UIKit-gated 测试（`DrawingBottomBarHeightTests`：375pt TradeActionBar 等高，291→292），实得 3158 / uikit 292（XCTest 128）。pass-main-current.log 与 all-passed.tests.json 已用本轮真 Mac Catalyst 脱敏真实构建同步重裁并保留真实测试节点。
 #   【WP-A10-VersionedLedger】total 3158→3189（+31），uikit 292→294（+2）：
-#   新增 29 条非 UIKit Contracts 测试与 2 条 UIKit-gated 测试（`SettlementRequestFingerprintTests` +1、`TrainingRecordClosingCashTests` +2、`LedgerKernelTests` +6、`LedgerKernelVerificationTests` +5、`TrainingEngineVersionedLedgerTests` +4、`ReviewLedgerV3Tests` +2、`HomeCorruptPendingRecoveryTests` +5 含 +1 UIKit、`SettlementAndUITruthfulnessTests` +6 含 +1 UIKit；另有 `ContractVersionTests`、`CycleFibTimeRulerIntegrationTests`、`SettlementContentTests` 共 3 条替换净增 0），实得 3189 / uikit 294（XCTest 128）。pass-main-current.log 与 all-passed.tests.json 已用本轮真 Mac Catalyst 脱敏冷构建同步重裁并保留真实测试节点。
+#   新增 29 条非 UIKit Contracts 测试与 2 条 UIKit-gated 测试（`SettlementRequestFingerprintTests` +1、`TrainingRecordClosingCashTests` +2、`LedgerKernelTests` +6、`LedgerKernelVerificationTests` +5、`TrainingEngineVersionedLedgerTests` +4、`ReviewLedgerV3Tests` +2、`HomeCorruptPendingRecoveryTests` +5 含 +1 UIKit、`SettlementAndUITruthfulnessTests` +6 含 +1 UIKit；另有 `ContractVersionTests`、`CycleFibTimeRulerIntegrationTests`、`SettlementContentTests` 共 3 条替换净增 0），实得 3189 / uikit 294（XCTest 128）。
+#   【WP-A10-VersionedLedger + Visual R1–R3】total 3189→3210（+21；较 origin/main 3158 累计 +52），uikit 294→296（+2；较 origin/main 292 累计 +4）：
+#   新增 19 条非 UIKit Contracts 测试与 2 条 UIKit-gated 净增测试（`DisplayTextSanitizerTests` +1、`DrawingBottomBarHeightTests` +1 UIKit、`HistoryActionSheetTests` +2 含 +1 UIKit、`HomeContentTests` +2、`HomeCorruptPendingRecoveryTests` +1、`PriceRangeTests` +2、`PriceTicksTests` +2、`ReviewControlBarTests` +1、`SettlementAndUITruthfulnessTests` +4 含 1 条 UIKit 替换净 +3、`SettlementContentTests` +1、`TimeTicksTests` +1、`TradeActionBarContentTests` +1、`TradeBoxContentTests` +1、`TrainingSessionLifecycleTests` +1、`TrainingTopBarPositionTierTests` +1），实得 3210 / uikit 296（XCTest 128）。pass-main-current.log 与 all-passed.tests.json 已用本轮真 Mac Catalyst 脱敏冷构建同步重裁并保留真实测试节点。
 out=$(env -u UIKIT_EXPECTED_TESTS_SCRIPT -u CATALYST_TOTAL_BASELINE_FILE bash "$GATE" "$FIX/pass-main-current.log" 2>&1)
 got=$?
-if [ "$got" -eq 0 ] && grep -qF "GATE PASS" <<<"$out" && grep -qF "Test run with 3189 tests" <<<"$out"; then
-    echo "  ok   — 活基线覆盖：代表当前分支的真日志经活基线（uikit 294 / total 3189）→ GATE PASS 且回显 3189 (exit=$got)"
+if [ "$got" -eq 0 ] && grep -qF "GATE PASS" <<<"$out" && grep -qF "Test run with 3210 tests" <<<"$out"; then
+    echo "  ok   — 活基线覆盖：代表当前分支的真日志经活基线（uikit 296 / total 3210）→ GATE PASS 且回显 3210 (exit=$got)"
     PASSED=$((PASSED + 1))
 else
-    echo "  FAIL — 活基线覆盖本该 GATE PASS 且回显 3189，实得 exit=$got, out=$out"
+    echo "  FAIL — 活基线覆盖本该 GATE PASS 且回显 3210，实得 exit=$got, out=$out"
     FAILED=$((FAILED + 1))
 fi
 
