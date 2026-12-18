@@ -1,3 +1,5 @@
+#if DEBUG
+
 import Foundation
 
 extension InMemoryAppLedger {
@@ -297,7 +299,6 @@ extension InMemoryAppLedger {
         )
     }
 
-    #if DEBUG
     public func injectCorruptRecordFeeForTesting(id: Int64, commissionRate: Double) {
         lock.lock()
         defer { lock.unlock() }
@@ -313,5 +314,6 @@ extension InMemoryAppLedger {
             finalTick: existing.finalTick, closingCash: existing.closingCash, writerVersion: existing.writerVersion
         ).withEpoch(id: existing.epochId, revision: existing.epochRevision)
     }
-    #endif
 }
+
+#endif

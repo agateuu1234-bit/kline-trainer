@@ -172,6 +172,25 @@ public struct DisplayTextSanitizer: Equatable, Hashable, Sendable {
 
     // MARK: - 局内交易提示、周期与画线设置
 
+    public static func sanitize(_ raw: String, sensitiveTokens: [String] = []) -> String {
+        var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        for token in sensitiveTokens where !token.isEmpty {
+            text = text.replacingOccurrences(of: token, with: "[已脱敏]")
+        }
+        let patterns = [
+            #"[A-Za-z0-9_.\-]+\.sqlite\b"#,
+            #"\b\d{4}[-/年]\d{1,2}(?:[-/月]\d{1,2}日?)?\b"#,
+            #"\b\d{6,8}\b"#
+        ]
+        for pattern in patterns {
+            if let regex = try? NSRegularExpression(pattern: pattern) {
+                let range = NSRange(text.startIndex..<text.endIndex, in: text)
+                text = regex.stringByReplacingMatches(in: text, range: range, withTemplate: "[已脱敏]")
+            }
+        }
+        return text.isEmpty ? "未完成训练存档恢复异常，请核实后显式丢弃" : text
+    }
+
     public func sanitizedTradeToast(for error: AppError) -> String {
         guard error.shouldShowToast else { return error.userMessage }
         guard usesNeutralTerms, case .trade(let reason) = error else {

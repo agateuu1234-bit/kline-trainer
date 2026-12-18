@@ -130,27 +130,28 @@ public enum EpochArchiveContent {
         guard !epochRecords.isEmpty else {
             return (0, 0, .zero)
         }
+        let ordered = epochRecords.sorted { ($0.id ?? 0) < ($1.id ?? 0) }
         let netProfit: Double
         if epoch.isActive,
            let bal = activeAuthoritativeBalance,
            bal.isFinite, bal >= 0,
            epoch.initialCapital.isFinite {
             let delta = bal - epoch.initialCapital
-            netProfit = delta.isFinite ? delta : 0
+            netProfit = delta.isFinite ? delta : .nan
         } else {
-            let sum = epochRecords.reduce(0.0) { partial, record in
-                record.profit.isFinite ? partial + record.profit : partial
-            }
-            netProfit = sum.isFinite ? sum : 0
+            netProfit = AnalyticsCareerEngine.foldSegmentedNetProfit(
+                records: ordered,
+                initialCapital: epoch.initialCapital
+            )
         }
         let rate: Double
         if epoch.initialCapital.isFinite, epoch.initialCapital > 0 {
             let raw = netProfit / epoch.initialCapital
-            rate = raw.isFinite ? raw : 0
+            rate = netProfit.isFinite ? raw : .nan
         } else {
-            rate = 0
+            rate = netProfit.isFinite ? 0 : .nan
         }
-        return (netProfit, rate, profitSign(netProfit))
+        return (netProfit, rate, netProfit.isFinite ? profitSign(netProfit) : .zero)
     }
 
     private static func makeSessionRow(
@@ -159,13 +160,21 @@ public enum EpochArchiveContent {
         reviewMarker: ReviewMarker,
         timeZone: TimeZone
     ) -> EpochSessionRow {
-        let settled = (record.totalCapital.isFinite && record.profit.isFinite)
-            ? max(0, record.totalCapital + record.profit)
-            : 0
-        let settledText = settled.isFinite ? "¥ \(groupedDecimal(settled, fractionDigits: 2))" : "¥ 0.00"
-        let safeProfit = record.profit.isFinite ? abs(record.profit) : 0
-        let safeRate = record.returnRate.isFinite ? abs(record.returnRate) * 100 : 0
-        let profitAndRate = "¥ \(groupedDecimal(safeProfit, fractionDigits: 2))（\(String(format: "%.2f", safeRate))%）"
+        let settledText: String
+        if let closing = try? record.resolvedClosingCash() {
+            settledText = "¥ \(groupedDecimal(closing, fractionDigits: 2))"
+        } else {
+            settledText = "—"
+        }
+
+        let profitAndRate: String
+        if record.profit.isFinite, record.returnRate.isFinite, (abs(record.returnRate) * 100).isFinite {
+            let safeProfit = abs(record.profit)
+            let safeRate = abs(record.returnRate) * 100
+            profitAndRate = "¥ \(groupedDecimal(safeProfit, fractionDigits: 2))（\(String(format: "%.2f", safeRate))%）"
+        } else {
+            profitAndRate = "—"
+        }
 
         return EpochSessionRow(
             id: id,
@@ -175,7 +184,7 @@ public enum EpochArchiveContent {
             startMonthText: "\(record.startYear)年\(String(format: "%02d", record.startMonth))月",
             settledCapitalText: settledText,
             profitAndRateText: profitAndRate,
-            profitSign: profitSign(record.profit),
+            profitSign: record.profit.isFinite ? profitSign(record.profit) : .zero,
             reviewMarker: reviewMarker
         )
     }
@@ -187,12 +196,14 @@ public enum EpochArchiveContent {
     }
 
     private static func formatRoundedCurrency(_ value: Double) -> String {
-        let safe = value.isFinite ? abs(value).rounded() : 0
+        guard value.isFinite else { return "—" }
+        let safe = abs(value).rounded()
+        guard safe.isFinite else { return "—" }
         return "¥ \(groupedDecimal(safe, fractionDigits: 0))"
     }
 
     private static func formatUnsignedPercent(_ ratio: Double) -> String {
-        guard ratio.isFinite else { return "0.00%" }
+        guard ratio.isFinite, (abs(ratio) * 100).isFinite else { return "—" }
         return String(format: "%.2f%%", abs(ratio) * 100)
     }
 

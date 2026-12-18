@@ -88,7 +88,15 @@ public struct AppRootView: View {
                     hasResumableReplay: router.hasResumableReplay(id: record.id ?? -1),
                     hasReviewInProgress: router.hasReviewInProgress(id: record.id ?? -1),
                     onReview: { Task { await router.review(id: record.id ?? -1) } },
-                    onReplay: { Task { await router.replay(id: record.id ?? -1) } },
+                    onReplay: {
+                        let recId = record.id ?? -1
+                        if router.hasResumableReplay(id: recId) {
+                            Task { await router.resumeReplay(id: recId) }
+                        } else {
+                            Task { await router.replay(id: recId) }
+                        }
+                    },
+                    onRestartReplay: { Task { await router.restartReplay(id: record.id ?? -1) } },
                     onCancel: { router.activeModal = nil }
                 )
                 .transition(.opacity)
@@ -119,7 +127,9 @@ public struct AppRootView: View {
                     onContinueTraining: { Task { await router.continueTraining() } },
                     onSelectRecord: { id in router.selectRecord(id: id) },
                     onOpenAnalytics: { router.openAnalytics() },
-                    onOpenArchiveHistory: { router.openArchiveHistory() }
+                    onOpenArchiveHistory: { router.openArchiveHistory() },
+                    onDiscardCorruptPending: { token in Task { await router.discardCorruptPendingTraining(casToken: token) } },
+                    onDiscardCorruptReplay: { token in Task { await router.discardCorruptPendingReplay(casToken: token) } }
                 ),
                 settings: HomeSettingsNavigationActions(
                     onOpenSettings: { router.openSettings(route: .root) },

@@ -59,9 +59,9 @@ public struct HistoryActionContent: Equatable, Sendable {
         return "\(dateTime) · 起点 \(startMonthText)"
     }
 
-    /// §4.3：无正负号、POSIX 千分位、保留 2 位小数并省略整元 `.00`；非有限值兜底 `"¥0"`。
+    /// §4.3：无正负号、POSIX 千分位、保留 2 位小数并省略整元 `.00`；非有限值返回 `"—"`。
     static func formatCompactUnsignedProfit(_ profit: Double) -> String {
-        guard profit.isFinite else { return "¥0" }
+        guard profit.isFinite else { return "—" }
         let magnitude = abs(profit)
         guard magnitude > 0 else { return "¥0" }
         let formatter = NumberFormatter()
@@ -85,11 +85,11 @@ public struct HistoryActionContent: Equatable, Sendable {
         return .zero
     }
 
-    /// §4.3：无符号最大回撤百分比，非有限值兜底 `"0.00%"`。
+    /// §4.3：无符号最大回撤百分比，非有限值或溢出返回 `"—"`。
     static func formatUnsignedMaxDrawdown(_ maxDrawdown: Double) -> String {
-        guard maxDrawdown.isFinite else { return "0.00%" }
+        guard maxDrawdown.isFinite else { return "—" }
         let percent = abs(maxDrawdown) * 100
-        guard percent.isFinite else { return "0.00%" }
+        guard percent.isFinite else { return "—" }
         return String(format: "%.2f%%", percent)
     }
 }

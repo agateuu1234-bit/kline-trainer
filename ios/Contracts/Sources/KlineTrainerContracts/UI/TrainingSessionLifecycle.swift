@@ -34,16 +34,36 @@ public struct TrainingSessionLifecycle {
     /// 抗矩阵/新模式漂移（code-review Task1 建议）。Review 固定末态 isAtEnd 恒真，靠此谓词为 false 抑制误结算。
     /// **Replay**：谓词 true → shouldAutoFinalize 同走真分支，但 `finalizeForSettlement` 因 `shouldSaveRecord()==false`
     /// 返 nil（不入账）；结算窗由顺位 11 据 engine 末态呈现（D13 / residual U2-R4）。纯函数 host 全测。
+    public var isReadOnlyUnableToForceCloseView: Bool {
+        coordinator.isReadOnlyUnableToForceCloseView
+    }
+
+    public var isUnableToForceClose: Bool {
+        engine.lastForceCloseFailure == .negativeCashOnForceClose
+    }
+
+    public func enterReadOnlyUnableToForceCloseView() {
+        coordinator.enterReadOnlyUnableToForceCloseView(engine: engine)
+    }
+
     public func shouldAutoFinalize(didFinalize: Bool) -> Bool {
-        isAtEnd && engine.flow.shouldShowSettlement() && !didFinalize
+        isAtEnd
+            && engine.flow.shouldShowSettlement()
+            && !didFinalize
+            && !isUnableToForceClose
+            && !isReadOnlyUnableToForceCloseView
     }
 
     public var isFinalizeBlockedPendingReconciliation: Bool {
         coordinator.isFinalizeBlockedPendingReconciliation
     }
 
+    public var finalizeReconciliationOutcome: FinalizeReconciliationOutcome? {
+        coordinator.finalizeReconciliationOutcome
+    }
+
     public var canMutateActiveSession: Bool {
-        coordinator.canMutateActiveSession
+        !isReadOnlyUnableToForceCloseView && coordinator.canMutateActiveSession
     }
 
     public func recheckPendingFinalizeReceipt() async throws -> Int64? {

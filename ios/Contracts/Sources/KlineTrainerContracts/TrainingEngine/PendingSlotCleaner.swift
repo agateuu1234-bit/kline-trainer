@@ -95,6 +95,7 @@ struct PendingSlotCleaner {
                     dbFactory: dbFactory
                 )
             }
+            #if DEBUG
             if let inMemoryCache = leaseCache as? InMemoryCacheManager {
                 try inMemoryCache.confirmCorruptBeforeSplitSlotClear(
                     filename: file.filename,
@@ -103,6 +104,7 @@ struct PendingSlotCleaner {
                     dbFactory: dbFactory
                 )
             }
+            #endif
             try clearMatchingSlots(forFilename: file.filename, schemaVersion: file.schemaVersion)
             return try leaseCache.evictCorruptBoundSlot(
                 filename: file.filename,

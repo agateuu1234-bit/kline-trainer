@@ -51,6 +51,7 @@ public final class TrainingSessionCoordinator {
     public internal(set) var finalizeReconciliationOutcome: FinalizeReconciliationOutcome = .idle
     public internal(set) var lastPendingTrainingDiagnostic: PendingTrainingDiagnostic?
     public internal(set) var lastPendingReplayDiagnostic: PendingReplayDiagnostic?
+    public internal(set) var isReadOnlyUnableToForceCloseView = false
 
     @ObservationIgnored private var autosaveTask: Task<Void, Never>?
     @ObservationIgnored private var autosaveDirty = false

@@ -424,4 +424,13 @@ public final class DefaultAppDB: AppDB, TrainingResetPort, PendingReplayReposito
             try AcceptanceJournalDAOImpl.deleteByIdLease(db, trainingSetId: trainingSetId, leaseId: leaseId)
         }
     }
+
+    #if DEBUG
+    func corruptDualPendingSlotsForDebug() throws {
+        try performWrite { db in
+            try db.execute(sql: "UPDATE pending_training SET position_data = '{corrupt' WHERE id = 1")
+            try db.execute(sql: "UPDATE pending_replay SET position_data = '{corrupt' WHERE id = 1")
+        }
+    }
+    #endif
 }

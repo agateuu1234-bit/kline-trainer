@@ -47,13 +47,17 @@ struct DrawingAutosaveTriggersModifier: ViewModifier {
     func body(content: Content) -> some View {
         content
             .onChange(of: engine.drawingsRevision) { _, _ in
-                lifecycle.autosave(immediate: true)                 // §4.6：画线/改样式/删除即存（不推 tick，D9）
+                if lifecycle.canMutateActiveSession {
+                    lifecycle.autosave(immediate: true)                 // §4.6：画线/改样式/删除即存（不推 tick，D9）
+                }
             }
             .onChange(of: engine.drawingSession.defaultStyle) { _, _ in
                 // D94：本局默认是局内状态，与画线改动同等待遇（旁边那条是 drawingsRevision）。
                 // ⚠️ 价值是**收窄崩溃窗口** —— 用户主动退出/切后台已由 scenePhase 的
                 //    flushForBackground 覆盖，别把本条的作用写夸张。
-                lifecycle.autosave(immediate: true)
+                if lifecycle.canMutateActiveSession {
+                    lifecycle.autosave(immediate: true)
+                }
             }
     }
 }
@@ -68,7 +72,7 @@ public struct TrainingView: View {
     internal let deviceFamily: AppDeviceFamily
 
     @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorScheme) internal var colorScheme
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @AppStorage("klineTrainer.landscapeHandedness") private var landscapeHandednessRaw: String = LandscapeHandedness.rightHanded.rawValue
@@ -79,8 +83,9 @@ public struct TrainingView: View {
     @State private var windowHorizontalSafeArea: LandscapeHorizontalInsets = AppOrientationController.currentWindowHorizontalSafeAreaInsets()
     @State private var windowBottomSafeArea: CGFloat = AppOrientationController.currentWindowBottomSafeAreaInset()
     @State private var landscapeIslandEdge: LandscapeDynamicIslandEdge = AppOrientationController.currentLandscapeIslandEdge()
-    @State private var didFinalize = false
+    @State internal var didFinalize = false
     @State internal var finalizeFailed = false
+    @State internal var unableToForceClosePresented = false
     @State internal var finalizing = false      // R1-H2：in-flight 门，阻重试双击/并发 finalize Task
     @State internal var replaySettlementFailed = false  // 新需求10(A6)：replay 结算失败 → 可重试 alert
     @State private var tradeStrip: TradeStripRequest?
@@ -123,7 +128,7 @@ public struct TrainingView: View {
     // Q13（codex R2-medium）：弃局**没做成**时的诚实提示（清槽失败 → 会话仍在，绝不能假装已退出）。
     // ⛔ 承载**来源**而非 Bool（codex R6-high）：两个弹窗的「放弃」都会失败，丢掉来源就只能猜一个回。
     //    猜错的代价不对称 —— 把中途返回的用户送进结算弹窗，一点「重试」就把没打完的局入账。
-    @State private var discardFailedFrom: DiscardFailureOrigin? = nil
+    @State internal var discardFailedFrom: DiscardFailureOrigin? = nil
     @State private var crosshairOwner: PanelId? = nil  // RFC-C：当前持十字光标的面板（跨面板互斥，同时只一个图有光标）
     @State private var crosshairSyncBridge = CrosshairSyncBridge()
     @State private var drawingTapBridge = ChartDrawingTapBridge()
@@ -578,6 +583,18 @@ public struct TrainingView: View {
             Text("复盘进度未能写入。可重试，或放弃本次复盘改动退出（已保存的复盘存档不受影响）。")
         }
         .toastOverlay(toast.message)             // §B.1 复用呈现壳（消费 ToastState.message）
+        .overlay {
+            if lifecycle.isFinalizeBlockedPendingReconciliation && !finalizeFailed && discardFailedFrom == nil {
+                blockedReconciliationOverlay
+            } else if unableToForceClosePresented && lifecycle.isUnableToForceClose {
+                unableToForceCloseOverlay
+            }
+        }
+        .safeAreaInset(edge: .bottom) {
+            if lifecycle.isReadOnlyUnableToForceCloseView {
+                readOnlyUnableToForceCloseBar
+            }
+        }
     }
 
     internal var activeChartSkin: AppChartSkin {
@@ -668,8 +685,8 @@ public struct TrainingView: View {
         }
         // codex R2-high：周期也能被两指上下滑手势改（switchPeriodCombo 改 panel.period，activePanel 不变）→
         // 同样清掉打开的买卖条，防对新周期下单。与上面的执行时守卫(onPick)双保险。
-        .onChange(of: engine.upperPanel.period) { _, _ in tradeStrip = nil; drawingSettingsPresented = false; lifecycle.autosave(immediate: false) }
-        .onChange(of: engine.lowerPanel.period) { _, _ in tradeStrip = nil; drawingSettingsPresented = false; lifecycle.autosave(immediate: false) }
+        .onChange(of: engine.upperPanel.period) { _, _ in tradeStrip = nil; drawingSettingsPresented = false; if lifecycle.canMutateActiveSession { lifecycle.autosave(immediate: false) } }
+        .onChange(of: engine.lowerPanel.period) { _, _ in tradeStrip = nil; drawingSettingsPresented = false; if lifecycle.canMutateActiveSession { lifecycle.autosave(immediate: false) } }
         // codex branch-R3-high / plan-R9-high（交易安全）：画线模式**任一方向切换**都作废未确认买卖框。
         // 不只清「进画线」——退出也清：否则一个跨 round-trip 幸存的陈旧 tradeStrip 会在退出后（!drawingModeActive）
         // remount，同 tick/period 下被 TradeConfirmGuard 放行成交。清 nil 恒安全（本就不该跨画线切换留着买卖框）。
@@ -714,7 +731,9 @@ public struct TrainingView: View {
         .onChange(of: engine.tick.globalTickIndex) { _, _ in
             tradeStrip = nil                                    // codex R3-high：tick 推进(含持有/观察)即作废未确认买卖条，防按新 tick 价成交
             drawingSettingsPresented = false
-            lifecycle.autosave(immediate: false)                // §4.6：tick 推进按 N 节流（review 恒 no-op，shouldPersistProgress==false）
+            if lifecycle.canMutateActiveSession {
+                lifecycle.autosave(immediate: false)            // §4.6：tick 推进按 N 节流（review 恒 no-op，shouldPersistProgress==false）
+            }
             if engine.flow.mode == .review { lifecycle.autosaveReview(engine: engine) }   // Task 13：复盘步进即存
             maybeAutoEnd()
         }                                                       // D4/D5
@@ -738,13 +757,17 @@ public struct TrainingView: View {
             tradeStrip = nil
             drawingSettingsPresented = false
             clearAllCrosshairs()
-            lifecycle.autosave(immediate: true)
+            if lifecycle.canMutateActiveSession {
+                lifecycle.autosave(immediate: true)
+            }
         }
         .onChange(of: engine.periodStateRevision) { _, _ in
             tradeStrip = nil
             drawingSettingsPresented = false
             clearAllCrosshairs()
-            lifecycle.autosave(immediate: false)
+            if lifecycle.canMutateActiveSession {
+                lifecycle.autosave(immediate: false)
+            }
         }
         .onChange(of: scenePhase) { _, newPhase in
             handleScenePhaseChange(newPhase)
@@ -924,6 +947,7 @@ public struct TrainingView: View {
                         landscapeHandedness: landscapeHandedness,
                         onToggleLandscapeHandedness: toggleLandscapeHandedness
                     )
+                    .disabled(!lifecycle.canMutateActiveSession)
                 }
             } else if showsTradeButtons {
                 TradeActionBar(
@@ -940,8 +964,8 @@ public struct TrainingView: View {
                     panelIntradayModes: engine.panelIntradayModes,
                     chartSkin: activeChartSkin,
                     copySanitizationMode: engine.copySanitizationMode,
-                    buyEnabled: engine.buyEnabled,
-                    sellEnabled: engine.sellEnabled,
+                    buyEnabled: engine.buyEnabled && lifecycle.canMutateActiveSession,
+                    sellEnabled: engine.sellEnabled && lifecycle.canMutateActiveSession,
                     holdLabel: sanitizer.primaryAdvanceTitle(hasPosition: engine.position.shares > 0),
                     isCompactLandscape: layoutConfig.isCompactLandscape,
                     isSpaciousWidth: layoutConfig.isSpaciousBottomBar,
@@ -951,9 +975,19 @@ public struct TrainingView: View {
                     horizontalSafeLeading: horizontalSafeLeading,
                     horizontalSafeTrailing: horizontalSafeTrailing,
                     bottomSafeInset: landscapeBottomSafeInset,
-                    onBuy:  { tradeStrip = TradeStripRequest(panel: activePanel, action: .buy, period: currentPeriod(of: activePanel), tick: engine.tick.globalTickIndex) },
-                    onSell: { tradeStrip = TradeStripRequest(panel: activePanel, action: .sell, period: currentPeriod(of: activePanel), tick: engine.tick.globalTickIndex) },
-                    onHold: { engine.holdOrObserve(panel: activePanel) })
+                    onBuy: {
+                        guard lifecycle.canMutateActiveSession else { return }
+                        tradeStrip = TradeStripRequest(panel: activePanel, action: .buy, period: currentPeriod(of: activePanel), tick: engine.tick.globalTickIndex)
+                    },
+                    onSell: {
+                        guard lifecycle.canMutateActiveSession else { return }
+                        tradeStrip = TradeStripRequest(panel: activePanel, action: .sell, period: currentPeriod(of: activePanel), tick: engine.tick.globalTickIndex)
+                    },
+                    onHold: {
+                        guard lifecycle.canMutateActiveSession else { return }
+                        engine.holdOrObserve(panel: activePanel)
+                    })
+                    .disabled(!lifecycle.canMutateActiveSession)
             } else if showsReviewControls {
                 reviewControlBarView
             }
@@ -997,6 +1031,7 @@ public struct TrainingView: View {
     }
 
     private func commitDrawingBarAction(_ action: () -> Void) {
+        guard lifecycle.canMutateActiveSession else { return }
         _ = DrawingEditRouter.commitOrCancelTextEdit(engine: engine)
         drawingSettingsPresented = false
         action()
@@ -1040,16 +1075,25 @@ public struct TrainingView: View {
         // 逐帧 try? 仅保编译期非 throw，永不触发 nil 兜底。normal/replay 仍直接用 engine 派生值。
         let isReview = engine.flow.mode == .review
         let ledger: ReviewLedgerState? = isReview
-            ? (try? ReviewLedger.state(atTick: engine.tick.globalTickIndex, ops: engine.tradeOperations,
-                                       initialCapital: engine.initialCapital,
-                                       markPriceAtTick: { engine.markPrice(atTick: $0) }))
+            ? (try? ReviewLedger.state(
+                atTick: engine.tick.globalTickIndex,
+                ops: engine.tradeOperations,
+                initialCapital: engine.initialCapital,
+                context: ReviewLedgerContext(
+                    feeSnapshot: engine.flow.feeSnapshot,
+                    allCandles: engine.allCandles,
+                    startTick: engine.flow.allowedTickRange.lowerBound,
+                    finalTick: engine.flow.allowedTickRange.upperBound,
+                    mode: engine.ledgerMode
+                )
+            ))
             : nil
         let bar = TrainingTopBarContent(
-            totalCapital: ledger?.totalCapital ?? engine.currentTotalCapital,
+            totalCapital: isReview ? (ledger?.availableTotalCapital ?? .nan) : engine.currentTotalCapital,
             initialCapital: engine.initialCapital,
             averageCost: ledger?.averageCost ?? engine.position.averageCost,
             shares: ledger?.shares ?? engine.position.shares,
-            returnRate: ledger?.returnRate ?? engine.returnRate,
+            returnRate: isReview ? (ledger?.availableReturnRate ?? .nan) : engine.returnRate,
             positionTier: ledger?.positionTier ?? engine.currentPositionTier,
             stockName: rec?.stockName, stockCode: rec?.stockCode,
             chartSkin: activeChartSkin,
@@ -1075,8 +1119,17 @@ public struct TrainingView: View {
                     onOpenPeriodSheet: openPeriodSheet,
                     onOpenIndicatorSheet: openIndicatorSheet,
                     onOpenAppearanceSheet: openAppearanceSheet,
-                    onToggleDrawing: { toggleDrawing() },
-                    onEndSession: { handleTopBarEnd(isReview: isReview) }
+                    onToggleDrawing: {
+                        guard lifecycle.canMutateActiveSession || isDrawingActive else { return }
+                        toggleDrawing()
+                    },
+                    onEndSession: {
+                        if lifecycle.isReadOnlyUnableToForceCloseView {
+                            performDiscardSession()
+                        } else {
+                            handleTopBarEnd(isReview: isReview)
+                        }
+                    }
                 )
             } else if layoutConfig.isWideTopBar {
                 wideTopBar(bar: bar, isReview: isReview)
@@ -1159,7 +1212,11 @@ public struct TrainingView: View {
                     if !isPadTopBar { Spacer().frame(width: showsDrawingShell ? 6 : 12) }
                 }
                 if showsDrawingShell && !isDrawingActive {
-                    topBarIconButton(systemName: "pencil.tip.crop.circle", label: "画图", isPad: isPadTopBar, action: toggleDrawing)
+                    topBarIconButton(systemName: "pencil.tip.crop.circle", label: "画图", isPad: isPadTopBar, action: {
+                        guard lifecycle.canMutateActiveSession else { return }
+                        toggleDrawing()
+                    })
+                    .disabled(!lifecycle.canMutateActiveSession)
                     Spacer().frame(width: isPadTopBar ? 8 : 16)
                 }
                 topBarEndOrExitControl(isReview: isReview, isPad: isPadTopBar)
@@ -1221,7 +1278,11 @@ public struct TrainingView: View {
                         .accessibilityIdentifier("trainingAppearanceButton")
                 }
                 if showsDrawingShell && !isDrawingActive {
-                    topBarIconButton(systemName: "pencil.tip.crop.circle", label: "画图", isPad: isPadTopBar, action: toggleDrawing)
+                    topBarIconButton(systemName: "pencil.tip.crop.circle", label: "画图", isPad: isPadTopBar, action: {
+                        guard lifecycle.canMutateActiveSession else { return }
+                        toggleDrawing()
+                    })
+                    .disabled(!lifecycle.canMutateActiveSession)
                 }
                 topBarEndOrExitControl(isReview: isReview, isPad: isPadTopBar)
             }
@@ -1267,8 +1328,14 @@ public struct TrainingView: View {
             : activeSkinPalette.skinTokens.chrome.destructiveActionTint.swiftUIColor
         if showsDrawingShell && isDrawingActive {
             topBarHorizontalAction("退出", tint: nil, accessibility: "退出画线", isPad: isPad, action: { toggleDrawing() })
+        } else if lifecycle.isReadOnlyUnableToForceCloseView {
+            topBarHorizontalAction("放弃本局", tint: endTint, accessibility: "显式放弃本局（不动用周期余额）", isPad: isPad, action: { performDiscardSession() })
         } else if showsTradeButtons {
-            topBarHorizontalAction("结束", tint: endTint, accessibility: sanitizer.topBarEndTrainingAccessibilityLabel, isPad: isPad, action: { confirmingEnd = true })
+            topBarHorizontalAction("结束", tint: endTint, accessibility: sanitizer.topBarEndTrainingAccessibilityLabel, isPad: isPad, action: {
+                guard lifecycle.canMutateActiveSession else { return }
+                confirmingEnd = true
+            })
+            .disabled(!lifecycle.canMutateActiveSession)
         } else if isReview {
             // Task 13：复盘「结束」——有净改动才弹保存确认，无改动直接丢弃退出。
             topBarHorizontalAction("结束", tint: endTint, accessibility: sanitizer.topBarEndReviewAccessibilityLabel, isPad: isPad, action: { handleTopBarEnd(isReview: true) })
@@ -1531,6 +1598,8 @@ public struct TrainingView: View {
         finalizeFailed
             || replaySettlementFailed
             || confirmingEnd
+            || unableToForceClosePresented
+            || lifecycle.isFinalizeBlockedPendingReconciliation
             || hasBlockingDrawingModal
             || backFailed
             || exitInFlight
@@ -1550,10 +1619,10 @@ public struct TrainingView: View {
 
     private var keyboardShortcutContext: TrainingKeyboardShortcutContext {
         TrainingKeyboardShortcutContext(
-            canAdvance: engine.flow.canAdvance(),
-            canBuySell: showsTradeButtons,
-            canBuy: engine.buyEnabled,
-            canSell: engine.sellEnabled,
+            canAdvance: engine.flow.canAdvance() && lifecycle.canMutateActiveSession,
+            canBuySell: showsTradeButtons && lifecycle.canMutateActiveSession,
+            canBuy: engine.buyEnabled && lifecycle.canMutateActiveSession,
+            canSell: engine.sellEnabled && lifecycle.canMutateActiveSession,
             paneMode: engine.paneMode,
             isTradeBoxOpen: tradeStrip != nil,
             hasCrosshair: crosshairOwner != nil,
@@ -1566,12 +1635,14 @@ public struct TrainingView: View {
     private func handleKeyboardShortcutAction(_ action: TrainingKeyboardAction) {
         switch action {
         case .holdOrObserve:
+            guard lifecycle.canMutateActiveSession else { return }
             engine.holdOrObserve(panel: activePanel)
         case .stepReviewForward:
             engine.stepReviewForward(panel: activePanel)
         case .switchPeriod(let direction):
             handleKeyboardPeriodSwitch(direction)
         case .openTradeBox(let tradeAction):
+            guard lifecycle.canMutateActiveSession else { return }
             tradeStrip = TradeStripRequest(
                 panel: activePanel,
                 action: tradeAction,
@@ -1642,9 +1713,13 @@ public struct TrainingView: View {
             }
         case .inactive, .background:
             _ = DrawingEditRouter.commitOrCancelTextEdit(engine: engine)
-            Task {
-                await lifecycle.flushForBackground()
-                if engine.flow.mode == .review { await lifecycle.flushReviewForBackground(engine: engine) }
+            if lifecycle.canMutateActiveSession {
+                Task {
+                    await lifecycle.flushForBackground()
+                }
+            }
+            if engine.flow.mode == .review {
+                Task { await lifecycle.flushReviewForBackground(engine: engine) }
             }
         @unknown default:
             break
@@ -1657,7 +1732,9 @@ public struct TrainingView: View {
         drawingSettingsPresented = false
         clearAllCrosshairs()
         engine.selectSinglePanePeriod(period)
-        lifecycle.autosave(immediate: true)
+        if lifecycle.canMutateActiveSession {
+            lifecycle.autosave(immediate: true)
+        }
     }
 
     private func handleKeyboardPeriodSwitch(_ direction: PeriodDirection) {
@@ -1739,7 +1816,9 @@ public struct TrainingView: View {
             drawingSettingsPresented = false
             clearAllCrosshairs()
             engine.selectSinglePanePeriod(period)
-            lifecycle.autosave(immediate: true)
+            if lifecycle.canMutateActiveSession {
+                lifecycle.autosave(immediate: true)
+            }
         case .togglePane(let panel):
             performTogglePane(for: panel)
         }
@@ -1747,12 +1826,15 @@ public struct TrainingView: View {
 
     // 交易动作执行：调 engine.buy/sell → TradeFeedback（纯值决策）→ 触觉/Toast（壳执行）。
     private func performTrade(_ action: TradeAction, panel: PanelId, shares: Int) {
+        guard lifecycle.canMutateActiveSession else { return }
         let result: Result<TradeOperation, AppError>
         switch action {
         case .buy:  result = engine.buy(panel: panel, shares: shares)
         case .sell: result = engine.sell(panel: panel, shares: shares)
         }
-        if case .success = result { lifecycle.autosave(immediate: true) }
+        if case .success = result, lifecycle.canMutateActiveSession {
+            lifecycle.autosave(immediate: true)
+        }
         let feedback = TradeFeedback(
             result: result,
             chartSkin: activeChartSkin,
@@ -1772,10 +1854,15 @@ public struct TrainingView: View {
     }
 
     // 手动结束（plan §6.2.2 / RFC §4.4a）：强平 + settlement-safe 自检（engine）→ 安全则复用 runFinalize（D3）。
-    // 返 false（Review/disabled/非有限财务量安全降级）→ no-op 不路由。didFinalize 置位防重入。
+    // 返 false（Review/disabled/非有限财务量安全降级）→ no-op 不路由；若为无法强平则展示强平异常恢复卡。didFinalize 置位防重入。
     private func endManually() {
-        guard !didFinalize else { return }
-        guard engine.forceCloseManually() else { return }
+        guard !didFinalize, lifecycle.canMutateActiveSession else { return }
+        guard engine.forceCloseManually() else {
+            if lifecycle.isUnableToForceClose && !lifecycle.isReadOnlyUnableToForceCloseView {
+                unableToForceClosePresented = true
+            }
+            return
+        }
         didFinalize = true
         routeEndOfSession()
     }
@@ -1783,10 +1870,18 @@ public struct TrainingView: View {
     // D4/D5：判定下放 host-测 lifecycle.shouldAutoFinalize；壳仅持一次性 didFinalize + 触发 finalize。
     // .onAppear（resume-at-maxTick）与 .onChange(globalTickIndex)（步进至末态）双触发，!didFinalize 门保证仅一次。
     private func maybeAutoEnd() {
+        if lifecycle.isUnableToForceClose {
+            if !lifecycle.isReadOnlyUnableToForceCloseView {
+                unableToForceClosePresented = true
+            }
+            return
+        }
         guard lifecycle.shouldAutoFinalize(didFinalize: didFinalize) else { return }
         didFinalize = true
         routeEndOfSession()
     }
+
+    // MARK: - Task 5b Blocked Reconciliation & Unable-to-Force-Close Overlays
 
     // §4.7a 失败保留：finalize 抛错 → 保留 session（不 onSessionEnded(nil) 拆毁）→ alert 重试/放弃。
     // didFinalize 保持 true：阻 .onChange 重入；重试是显式用户动作（alert 按钮）再次调用本方法。

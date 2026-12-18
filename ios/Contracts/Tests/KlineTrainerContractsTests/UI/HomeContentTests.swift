@@ -193,8 +193,8 @@ struct HomeContentTests {
         let nonFinite = makeContent(records: [makeRecord(id: 2, totalCapital: .nan, profit: 100),
                                               makeRecord(id: 3, totalCapital: 100, profit: .infinity),
                                               makeRecord(id: 4, totalCapital: 100, profit: -500)])
-        #expect(nonFinite.rows.first(where: { $0.id == 2 })?.settledCapital == "¥ 0.00")
-        #expect(nonFinite.rows.first(where: { $0.id == 3 })?.settledCapital == "¥ 0.00")
+        #expect(nonFinite.rows.first(where: { $0.id == 2 })?.settledCapital == "—")
+        #expect(nonFinite.rows.first(where: { $0.id == 3 })?.settledCapital == "—")
         #expect(nonFinite.rows.first(where: { $0.id == 4 })?.settledCapital == "¥ 0.00")
     }
 
@@ -343,14 +343,14 @@ extension HomeContentTests {
             configuredCapital: 100_000,
             options: HomeContentOptions(initialCapital: .nan))
         #expect(nanInit.initialCapitalShort == "0 万")
-        #expect(nanInit.cumulativeReturnRateText == "0.00%")
+        #expect(nanInit.cumulativeReturnRateText == "—")
         #expect(nanInit.cumulativeReturnSign == .zero)
         #expect(nanInit.capitalDeltaSign == .zero)
 
         let infCap = makeUpgradeContent(
             configuredCapital: .infinity,
             options: HomeContentOptions(initialCapital: 1_000_000))
-        #expect(infCap.cumulativeReturnRateText == "0.00%")
+        #expect(infCap.cumulativeReturnRateText == "—")
         #expect(infCap.cumulativeReturnSign == .zero)
         #expect(infCap.capitalDeltaSign == .zero)
         #expect(HomeContent.formatInitialCapitalWanShort(123_400) == "12.34 万")

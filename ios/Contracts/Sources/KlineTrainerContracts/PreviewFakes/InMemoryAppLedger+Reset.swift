@@ -1,5 +1,7 @@
 // Kline Trainer Swift Contracts — InMemoryAppLedger Reset & Repair (Task 3/5)
 
+#if DEBUG
+
 import Foundation
 
 extension InMemoryAppLedger {
@@ -150,3 +152,5 @@ extension InMemoryAppLedger: TrainingResetPort {
         try resetProgress(toCapital: toCapital, updateInitialCapital: true)
     }
 }
+
+#endif

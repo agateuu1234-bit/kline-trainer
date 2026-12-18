@@ -192,11 +192,11 @@ struct HistoryActionContentTests {
         #expect(negZero.profitSign == .zero)
 
         let nan = HistoryActionContent(record: makeMetricsRecord(profit: .nan), timeZone: utc)
-        #expect(nan.profitText == "¥0")
+        #expect(nan.profitText == "—")
         #expect(nan.profitSign == .zero)
 
         let inf = HistoryActionContent(record: makeMetricsRecord(profit: .infinity), timeZone: utc)
-        #expect(inf.profitText == "¥0")
+        #expect(inf.profitText == "—")
         #expect(inf.profitSign == .zero)
     }
 
@@ -213,10 +213,10 @@ struct HistoryActionContentTests {
         #expect(positive.maxDrawdownText == "2.85%")
 
         let nan = HistoryActionContent(record: makeMetricsRecord(maxDrawdown: .nan), timeZone: utc)
-        #expect(nan.maxDrawdownText == "0.00%")
+        #expect(nan.maxDrawdownText == "—")
 
         let inf = HistoryActionContent(record: makeMetricsRecord(maxDrawdown: .infinity), timeZone: utc)
-        #expect(inf.maxDrawdownText == "0.00%")
+        #expect(inf.maxDrawdownText == "—")
     }
 
     @Test("§4.3 tradesSummaryText：买X / 卖Y")

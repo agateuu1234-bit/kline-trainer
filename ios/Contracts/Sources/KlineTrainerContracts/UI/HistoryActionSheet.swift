@@ -12,6 +12,7 @@ public struct HistoryActionSheet: View {
     private let hasReviewInProgress: Bool
     private let onReview: () -> Void
     private let onReplay: () -> Void
+    private let onRestartReplay: (() -> Void)?
     private let onCancel: () -> Void
     @Environment(\.colorScheme) private var colorScheme
 
@@ -20,12 +21,14 @@ public struct HistoryActionSheet: View {
                 hasReviewInProgress: Bool,
                 onReview: @escaping () -> Void,
                 onReplay: @escaping () -> Void,
+                onRestartReplay: (() -> Void)? = nil,
                 onCancel: @escaping () -> Void) {
         self.content = HistoryActionContent(record: record)
         self.hasResumableReplay = hasResumableReplay
         self.hasReviewInProgress = hasReviewInProgress
         self.onReview = onReview
         self.onReplay = onReplay
+        self.onRestartReplay = onRestartReplay
         self.onCancel = onCancel
     }
 
@@ -134,6 +137,14 @@ public struct HistoryActionSheet: View {
                 isPrimary: false,
                 action: onReplay
             )
+            if hasResumableReplay, let onRestartReplay {
+                actionButton(
+                    title: "从头重新开始重投",
+                    systemImage: "arrow.uturn.backward.circle",
+                    isPrimary: false,
+                    action: onRestartReplay
+                )
+            }
         }
     }
 

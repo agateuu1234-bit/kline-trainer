@@ -184,7 +184,7 @@ struct SettlementContentTests {
         #expect(neg.returnRateDirection == .loss)
     }
 
-    @Test("非有限值（NaN / +Inf / -Inf）防御性回退为零值与中性状态")
+    @Test("非有限值（NaN / +Inf / -Inf）安全展示为 — 与中性状态")
     func nonFiniteInputsHandledSafely() {
         for bad in [Double.nan, .infinity, -.infinity] {
             let c = SettlementContent(record: makeRecord(
@@ -193,12 +193,12 @@ struct SettlementContentTests {
                 returnRate: bad,
                 maxDrawdown: bad
             ))
-            #expect(c.profitAmount == "¥ 0.00")
+            #expect(c.profitAmount == "—")
             #expect(c.profitDirection == .flat)
-            #expect(c.returnRate == "0.00%")
+            #expect(c.returnRate == "—")
             #expect(c.returnRateDirection == .flat)
-            #expect(c.totalCapital == "¥ 0.00")
-            #expect(c.maxDrawdown == "0.00%")
+            #expect(c.totalCapital == "—")
+            #expect(c.maxDrawdown == "—")
             #expect(c.drawdownRiskLevel == .low)
             #expect(c.drawdownBarProgress == 0.0)
         }
@@ -280,7 +280,7 @@ struct SettlementContentTests {
         #expect(bankrupt.totalCapital == "¥ 0.00")
 
         let badProfit = SettlementContent(record: makeRecord(id: 44, totalCapital: 1_000_000.00, profit: .nan))
-        #expect(badProfit.totalCapital == "¥ 0.00")
+        #expect(badProfit.totalCapital == "—")
     }
 
     @Test("Replay 模式（id == nil）：再次训练练习、提示横幅、保留本局起始资金标签")

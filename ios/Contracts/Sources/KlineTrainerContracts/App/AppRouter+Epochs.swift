@@ -247,37 +247,6 @@ public extension AppRouter {
 // MARK: - Internal Helpers
 
 extension AppRouter {
-    private enum DetachedReadResult: Sendable {
-        case loaded(EpochLedgerSnapshot)
-        case failed(error: Error, probe: ActiveEpochProbeResult?)
-    }
-
-    nonisolated private static func loadEpochSnapshotDetached(
-        repo: any EpochRepository,
-        cacheManager: any CacheManager
-    ) -> (DetachedReadResult, Int) {
-        let count = cacheManager.listAvailable().count
-        do {
-            let snapshot = try repo.loadLedgerSnapshot()
-            return (.loaded(snapshot), count)
-        } catch let error as AppError {
-            if case .persistence(.dbCorrupted) = error {
-                let probe = probeActiveEpoch(using: repo)
-                if case .valid = probe {
-                    do {
-                        return (.loaded(try repo.loadLedgerSnapshotIgnoringPending()), count)
-                    } catch let innerError {
-                        return (.failed(error: innerError, probe: probe), count)
-                    }
-                }
-                return (.failed(error: error, probe: probe), count)
-            }
-            return (.failed(error: error, probe: nil), count)
-        } catch {
-            return (.failed(error: error, probe: nil), count)
-        }
-    }
-
     private func performLegacyLoadHome(
         generation: UInt64,
         cacheManager: any CacheManager,
@@ -291,7 +260,8 @@ extension AppRouter {
         do {
             let recs = try recordRepo.listRecords(limit: nil)
             let stats = try recordRepo.statistics()
-            let hasPending = (try pendingRepo.loadPending()) != nil
+            let trainingProbe = coordinator.probePendingTrainingForHome()
+            let hasPending = (trainingProbe == .resumable)
             let reviewMarkers = coordinator.loadReviewMarkers()
             let replaySlotId = coordinator.replaySlotRecordId()
             let virtualEpoch = TrainingEpoch(
@@ -338,12 +308,18 @@ extension AppRouter {
         analyticsReviewMarkers = snapshot.auxiliary.reviewMarkers
         settings.refreshTotalCapital(snapshot.activeStatistics.currentCapital)
 
+        let pendingStates = homePendingStates(
+            knownNonSchema3HasPending: snapshot.auxiliary.hasPending,
+            fallbackReplayId: snapshot.auxiliary.replaySlotRecordId
+        )
         let archivedCount = snapshot.epochs.filter { !$0.isActive }.count
         let sessionContext = HomeSessionContext(
-            hasPending: snapshot.auxiliary.hasPending,
+            hasPending: pendingStates.trainingState == .resumable,
             hasCachedSets: availableCount > 0,
-            replaySlotRecordId: snapshot.auxiliary.replaySlotRecordId,
-            reviewMarkers: snapshot.auxiliary.reviewMarkers
+            replaySlotRecordId: pendingStates.replayRecordId,
+            reviewMarkers: snapshot.auxiliary.reviewMarkers,
+            pendingTrainingState: pendingStates.trainingState,
+            pendingReplayState: pendingStates.replayState
         )
         let options = HomeContentOptions(
             initialCapital: snapshot.activeEpoch.initialCapital,
@@ -369,19 +345,28 @@ extension AppRouter {
     internal func refreshHomePreservingSnapshotOnError() {
         if let active = activeEpoch, let repo = epochRepo {
             let loaded: [TrainingRecord]
-            let hasPending: Bool
             let reviewMarkers: [Int64: ReviewMarker]
-            let replaySlotId: Int64?
             let bal: Double
+            let nonSchema3HasPending: Bool?
+            let fallbackReplayId: Int64?
             do {
                 loaded = try repo.listRecords(epochId: active.id, limit: nil)
-                hasPending = try pendingRepo.loadPending() != nil
+                let preDiag = try? coordinator.pendingTrainingDiagnosticsPort?.inspectPendingTrainingDiagnostic()
+                if preDiag?.trainingSetSchemaVersion == 3 {
+                    nonSchema3HasPending = nil
+                } else {
+                    nonSchema3HasPending = try (pendingRepo.loadPending() != nil)
+                }
+                fallbackReplayId = try? coordinator.replaySlotRecordIdThrowing()
                 reviewMarkers = try coordinator.loadReviewMarkersThrowing()
-                replaySlotId = try coordinator.replaySlotRecordIdThrowing()
                 bal = try repo.activeBalance()
             } catch {
                 return
             }
+            let pendingStates = homePendingStates(
+                knownNonSchema3HasPending: nonSchema3HasPending,
+                fallbackReplayId: fallbackReplayId
+            )
             let cacheCount = cache.listAvailable().count
             let wins = loaded.filter { $0.profit > 0 }.count
             self.records = loaded
@@ -391,8 +376,12 @@ extension AppRouter {
                 configuredCapital: bal,
                 records: loaded,
                 sessionContext: HomeSessionContext(
-                    hasPending: hasPending, hasCachedSets: cacheCount > 0,
-                    replaySlotRecordId: replaySlotId, reviewMarkers: reviewMarkers
+                    hasPending: pendingStates.trainingState == .resumable,
+                    hasCachedSets: cacheCount > 0,
+                    replaySlotRecordId: pendingStates.replayRecordId,
+                    reviewMarkers: reviewMarkers,
+                    pendingTrainingState: pendingStates.trainingState,
+                    pendingReplayState: pendingStates.replayState
                 ),
                 options: HomeContentOptions(
                     initialCapital: active.initialCapital, availableCacheCount: cacheCount,
@@ -403,20 +392,29 @@ extension AppRouter {
             )
             return
         }
-        let hasPending: Bool
         let recs: [TrainingRecord]
         let stats: (totalCount: Int, winCount: Int, currentCapital: Double)
         let reviewMarkers: [Int64: ReviewMarker]
-        let replaySlotId: Int64?
+        let nonSchema3HasPending: Bool?
+        let fallbackReplayId: Int64?
         do {
-            hasPending = try pendingRepo.loadPending() != nil
             recs = try recordRepo.listRecords(limit: nil)
+            let preDiag = try? coordinator.pendingTrainingDiagnosticsPort?.inspectPendingTrainingDiagnostic()
+            if preDiag?.trainingSetSchemaVersion == 3 {
+                nonSchema3HasPending = nil
+            } else {
+                nonSchema3HasPending = try (pendingRepo.loadPending() != nil)
+            }
+            fallbackReplayId = try? coordinator.replaySlotRecordIdThrowing()
             stats = try recordRepo.statistics()
             reviewMarkers = try coordinator.loadReviewMarkersThrowing()
-            replaySlotId = try coordinator.replaySlotRecordIdThrowing()
         } catch {
             return
         }
+        let pendingStates = homePendingStates(
+            knownNonSchema3HasPending: nonSchema3HasPending,
+            fallbackReplayId: fallbackReplayId
+        )
         let cacheCount = cache.listAvailable().count
         self.records = recs
         self.analyticsReviewMarkers = reviewMarkers
@@ -425,8 +423,12 @@ extension AppRouter {
             configuredCapital: settings.settings.totalCapital,
             records: recs,
             sessionContext: HomeSessionContext(
-                hasPending: hasPending, hasCachedSets: cacheCount > 0,
-                replaySlotRecordId: replaySlotId, reviewMarkers: reviewMarkers
+                hasPending: pendingStates.trainingState == .resumable,
+                hasCachedSets: cacheCount > 0,
+                replaySlotRecordId: pendingStates.replayRecordId,
+                reviewMarkers: reviewMarkers,
+                pendingTrainingState: pendingStates.trainingState,
+                pendingReplayState: pendingStates.replayState
             ),
             options: HomeContentOptions(
                 initialCapital: settings.settings.initialCapital,
@@ -462,7 +464,9 @@ extension AppRouter {
                 hasPending: homeContent.isResuming,
                 hasCachedSets: homeContent.hasCachedSets,
                 replaySlotRecordId: preservedReplayId,
-                reviewMarkers: analyticsReviewMarkers
+                reviewMarkers: analyticsReviewMarkers,
+                pendingTrainingState: homeContent.pendingTrainingState,
+                pendingReplayState: homeContent.pendingReplayState
             ),
             options: HomeContentOptions(
                 initialCapital: activeEpoch?.initialCapital ?? settings.settings.initialCapital,

@@ -123,11 +123,54 @@ extension TrainingView {
         Task {
             defer { finalizing = false }
             do {
+                if lifecycle.isFinalizeBlockedPendingReconciliation {
+                    if let matchedId = try await lifecycle.recheckPendingFinalizeReceipt() {
+                        await teardownHooks.handleSessionEnded(matchedId, token)
+                        return
+                    }
+                }
                 let id = try await lifecycle.finalizeForSettlement()
                 await teardownHooks.handleSessionEnded(id, token)
             } catch {
                 teardownHooks.cancelTeardown(token)
                 finalizeFailed = true
+            }
+        }
+    }
+
+    func performRecheckPendingFinalizeReceipt() {
+        guard !finalizing, let token = teardownHooks.beginTeardown() else { return }
+        finalizing = true
+        Task {
+            defer { finalizing = false }
+            do {
+                if let matchedId = try await lifecycle.recheckPendingFinalizeReceipt() {
+                    await teardownHooks.handleSessionEnded(matchedId, token)
+                } else {
+                    teardownHooks.cancelTeardown(token)
+                    if !lifecycle.isFinalizeBlockedPendingReconciliation {
+                        didFinalize = false
+                    }
+                }
+            } catch {
+                teardownHooks.cancelTeardown(token)
+            }
+        }
+    }
+
+    func performDiscardSession(onFailureOrigin: DiscardFailureOrigin? = nil) {
+        guard !exitInFlight, let token = teardownHooks.beginTeardown() else { return }
+        exitInFlight = true
+        Task {
+            defer { exitInFlight = false }
+            do {
+                try await lifecycle.discard()
+                await teardownHooks.completeExit(token)
+            } catch {
+                teardownHooks.cancelTeardown(token)
+                if let origin = onFailureOrigin {
+                    discardFailedFrom = origin
+                }
             }
         }
     }

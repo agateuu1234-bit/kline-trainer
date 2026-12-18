@@ -26,30 +26,29 @@ public struct HomeSparkline: Equatable, Sendable {
         self.trendSign = trendSign
     }
 
-    public static func build(from records: [TrainingRecord], maxPoints: Int = 30) -> HomeSparkline {
-        guard maxPoints > 0 else {
-            return HomeSparkline(points: [], trendSign: .zero)
-        }
-        let valid: [(id: Int64, record: TrainingRecord)] = records.compactMap { record in
+    public static func buildValues(from records: [TrainingRecord], maxPoints: Int = 30) -> [Double] {
+        guard maxPoints > 0 else { return [] }
+        let valid: [(id: Int64, record: TrainingRecord, closingCash: Double)] = records.compactMap { record in
             guard let id = record.id,
                   record.totalCapital.isFinite,
-                  record.profit.isFinite else {
+                  let closingCash = try? record.resolvedClosingCash() else {
                 return nil
             }
-            return (id: id, record: record)
+            return (id: id, record: record, closingCash: closingCash)
         }
         let sorted = valid.sorted { lhs, rhs in
-            lhs.record.createdAt != rhs.record.createdAt
-                ? lhs.record.createdAt < rhs.record.createdAt
-                : lhs.id < rhs.id
+            lhs.id < rhs.id
         }
         let slice = Array(sorted.suffix(maxPoints))
-        guard let firstRecord = slice.first else {
+        guard let firstRecord = slice.first else { return [] }
+        return [max(0, firstRecord.record.totalCapital)] + slice.map(\.closingCash)
+    }
+
+    public static func build(from records: [TrainingRecord], maxPoints: Int = 30) -> HomeSparkline {
+        let values = buildValues(from: records, maxPoints: maxPoints)
+        guard !values.isEmpty else {
             return HomeSparkline(points: [], trendSign: .zero)
         }
-
-        let values: [Double] = [max(0, firstRecord.record.totalCapital)]
-            + slice.map { max(0, $0.record.totalCapital + $0.record.profit) }
 
         let minVal = values.min() ?? 0
         let maxVal = values.max() ?? 0

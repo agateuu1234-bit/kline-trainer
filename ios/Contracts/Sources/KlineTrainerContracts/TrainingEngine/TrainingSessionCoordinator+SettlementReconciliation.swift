@@ -42,7 +42,12 @@ extension TrainingSessionCoordinator {
     }
 
     public var canMutateActiveSession: Bool {
-        !terminating && !isFinalizeBlockedPendingReconciliation && !isFinalizedOrDiscarded
+        !terminating && !isFinalizeBlockedPendingReconciliation && !isFinalizedOrDiscarded && !isReadOnlyUnableToForceCloseView
+    }
+
+    public func enterReadOnlyUnableToForceCloseView(engine: TrainingEngine) {
+        guard activeEngine === engine, engine.lastForceCloseFailure == .negativeCashOnForceClose else { return }
+        isReadOnlyUnableToForceCloseView = true
     }
 
     public func clearDiagnosticPendingTrainingIfMatches(casToken: PendingSlotCASToken) async throws -> Bool {
@@ -98,6 +103,7 @@ extension TrainingSessionCoordinator {
         autosaveGeneration &+= 1
         terminating = false
         isFinalizedOrDiscarded = false
+        isReadOnlyUnableToForceCloseView = false
         frozenSettlementRequest = nil
         finalizeReconciliationOutcome = .idle
         resetAutosaveErrors()

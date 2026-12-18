@@ -39,7 +39,7 @@ public struct TrainingTopBarContent: Equatable, Sendable {
         self.returnRate = Self.percent(returnRate)
         // 本局盈亏 = 实时总资金 − 开局本金（含已实现+未实现）；% 用引擎 returnRate。
         let profit = totalCapital - initialCapital
-        if !profit.isFinite || !returnRate.isFinite {
+        if !profit.isFinite || !returnRate.isFinite || !(returnRate * 100).isFinite {
             self.sessionPnLAmount = "—"; self.sessionPnLPercent = "—"; self.sessionPnLSign = 0
         } else {
             let rounded = profit.rounded()
@@ -63,8 +63,9 @@ public struct TrainingTopBarContent: Equatable, Sendable {
         return f.string(from: NSNumber(value: value)) ?? "\(value)"
     }
 
-    /// `¥` + 千分位 + 0 位小数（无空格）。总资金用。
+    /// `¥` + 千分位 + 0 位小数（无空格）。总资金用。非有限返回 `"—"`。
     private static func currencyInt(_ value: Double, sanitizer: DisplayTextSanitizer) -> String {
+        guard value.isFinite else { return "—" }
         let f = NumberFormatter()
         f.locale = Locale(identifier: "en_US_POSIX"); f.numberStyle = .decimal
         f.usesGroupingSeparator = true; f.groupingSeparator = ","
@@ -86,8 +87,9 @@ public struct TrainingTopBarContent: Equatable, Sendable {
         return sanitizer.formatSignedCurrencyInt(sign: sign, groupedAbsBody: body)
     }
 
-    /// 千分位 + 2 位小数，**无 ¥**（成本/股用，省宽防截断）。
+    /// 千分位 + 2 位小数，**无 ¥**（成本/股用，省宽防截断）。非有限返回 `"—"`。
     private static func decimal2(_ value: Double) -> String {
+        guard value.isFinite else { return "—" }
         let f = NumberFormatter()
         f.locale = Locale(identifier: "en_US_POSIX"); f.numberStyle = .decimal
         f.usesGroupingSeparator = true; f.groupingSeparator = ","
@@ -95,8 +97,9 @@ public struct TrainingTopBarContent: Equatable, Sendable {
         return f.string(from: NSNumber(value: value)) ?? String(format: "%.2f", value)
     }
 
-    /// 收益率小数 ×100 + `%+.2f` 带符号 + `%`；`-0.0` 归一为 `+0.00%`。同 SettlementContent.formatSignedRate。
+    /// 收益率小数 ×100 + `%+.2f` 带符号 + `%`；`-0.0` 归一为 `+0.00%`；非有限或溢出返回 `"—"`。
     private static func percent(_ rate: Double) -> String {
+        guard rate.isFinite, (rate * 100).isFinite else { return "—" }
         let raw = rate * 100
         let pct = (raw == 0) ? 0.0 : raw                  // IEEE-754：±0 均 ==0 → 归一 +0.0
         return "\(String(format: "%+.2f", pct))%"

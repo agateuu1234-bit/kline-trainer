@@ -13,19 +13,25 @@ public struct HomePrimaryActions {
     public let onSelectRecord: (Int64) -> Void
     public let onOpenAnalytics: () -> Void
     public let onOpenArchiveHistory: () -> Void
+    public let onDiscardCorruptPending: (PendingSlotCASToken) -> Void
+    public let onDiscardCorruptReplay: (PendingSlotCASToken) -> Void
 
     public init(
         onStartTraining: @escaping () -> Void,
         onContinueTraining: @escaping () -> Void,
         onSelectRecord: @escaping (Int64) -> Void,
         onOpenAnalytics: @escaping () -> Void = {},
-        onOpenArchiveHistory: @escaping () -> Void = {}
+        onOpenArchiveHistory: @escaping () -> Void = {},
+        onDiscardCorruptPending: @escaping (PendingSlotCASToken) -> Void = { _ in },
+        onDiscardCorruptReplay: @escaping (PendingSlotCASToken) -> Void = { _ in }
     ) {
         self.onStartTraining = onStartTraining
         self.onContinueTraining = onContinueTraining
         self.onSelectRecord = onSelectRecord
         self.onOpenAnalytics = onOpenAnalytics
         self.onOpenArchiveHistory = onOpenArchiveHistory
+        self.onDiscardCorruptPending = onDiscardCorruptPending
+        self.onDiscardCorruptReplay = onDiscardCorruptReplay
     }
 }
 
@@ -63,9 +69,9 @@ public struct HomeView: View {
     private let actions: HomeViewActions
 
     @State private var isPrivacyHidden = false
-    @State private var selectedFilter: HomeHistoryFilter = .all
+    @State internal var selectedFilter: HomeHistoryFilter = .all
     @State private var availableWidth: CGFloat = 0
-    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorScheme) internal var colorScheme
 
     public init(content: HomeContent, actions: HomeViewActions) {
         self.content = content
@@ -224,24 +230,44 @@ public struct HomeView: View {
 
     @ViewBuilder
     var primaryCTASection: some View {
-        if content.shouldShowEmptyCacheGuide {
-            emptyCacheGuideCard
-        } else if content.isResuming {
-            primaryActionButton(
-                title: "继续训练",
-                subtitle: content.primaryActionSubtitle,
-                badge: "继续",
-                showLivePulse: true,
-                action: actions.primary.onContinueTraining
-            )
-        } else {
-            primaryActionButton(
-                title: "开始训练",
-                subtitle: content.primaryActionSubtitle,
-                badge: "开局",
-                showLivePulse: false,
-                action: actions.primary.onStartTraining
-            )
+        VStack(spacing: 10) {
+            if case .corrupt(let reason, let casToken) = content.pendingTrainingState {
+                corruptSlotDiagnosticCard(
+                    title: "未完成训练恢复异常",
+                    reason: reason,
+                    casToken: casToken,
+                    buttonTitle: "显式丢弃损坏的训练存档",
+                    action: { actions.primary.onDiscardCorruptPending(casToken) }
+                )
+            } else if content.shouldShowEmptyCacheGuide {
+                emptyCacheGuideCard
+            } else if content.isResuming {
+                primaryActionButton(
+                    title: "继续训练",
+                    subtitle: content.primaryActionSubtitle,
+                    badge: "继续",
+                    showLivePulse: true,
+                    action: actions.primary.onContinueTraining
+                )
+            } else {
+                primaryActionButton(
+                    title: "开始训练",
+                    subtitle: content.primaryActionSubtitle,
+                    badge: "开局",
+                    showLivePulse: false,
+                    action: actions.primary.onStartTraining
+                )
+            }
+
+            if case .corrupt(let reason, let casToken) = content.pendingReplayState {
+                corruptSlotDiagnosticCard(
+                    title: "未完成重投恢复异常",
+                    reason: reason,
+                    casToken: casToken,
+                    buttonTitle: "显式丢弃损坏的重投存档",
+                    action: { actions.primary.onDiscardCorruptReplay(casToken) }
+                )
+            }
         }
     }
 
@@ -335,13 +361,13 @@ public struct HomeView: View {
     }
 }
 
-private struct HomeHistorySection: View {
+struct HomeHistorySection: View {
     let content: HomeContent
     @Binding var selectedFilter: HomeHistoryFilter
     let isPrivacyHidden: Bool
     let onSelectRecord: (Int64) -> Void
     let onOpenArchiveHistory: () -> Void
-    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorScheme) var colorScheme
 
     var body: some View {
         let filtered = content.filteredRows(for: selectedFilter)
@@ -397,62 +423,6 @@ private struct HomeHistorySection: View {
                 }
             }
         }
-    }
-
-    private var filterStrip: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 6) {
-                ForEach(HomeHistoryFilter.allCases, id: \.self) { filter in
-                    let isSelected = selectedFilter == filter
-                    Button {
-                        selectedFilter = filter
-                    } label: {
-                        Text(filter.label)
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(
-                                isSelected
-                                    ? HomeSurfaceTheme.cardBackground(for: colorScheme)
-                                    : HomeSurfaceTheme.secondaryText(for: colorScheme)
-                            )
-                            .padding(.horizontal, 11)
-                            .padding(.vertical, 5)
-                            .background(
-                                isSelected
-                                    ? HomeSurfaceTheme.primaryText(for: colorScheme)
-                                    : HomeSurfaceTheme.cardBackground(for: colorScheme),
-                                in: Capsule()
-                            )
-                            .overlay(
-                                Capsule().stroke(
-                                    isSelected
-                                        ? HomeSurfaceTheme.primaryText(for: colorScheme)
-                                        : HomeSurfaceTheme.hairline(for: colorScheme),
-                                    lineWidth: 1
-                                )
-                            )
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .padding(.vertical, 1)
-        }
-    }
-
-    private func emptyHistoryCard(message: String) -> some View {
-        Text(message)
-            .font(.system(size: 13))
-            .foregroundStyle(HomeSurfaceTheme.secondaryText(for: colorScheme))
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 36)
-            .padding(.horizontal, 16)
-            .background(
-                HomeSurfaceTheme.cardBackground(for: colorScheme),
-                in: RoundedRectangle(cornerRadius: 16, style: .continuous)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .stroke(HomeSurfaceTheme.hairline(for: colorScheme), lineWidth: 1)
-            )
     }
 }
 

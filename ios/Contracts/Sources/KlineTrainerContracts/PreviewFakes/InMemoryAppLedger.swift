@@ -1,5 +1,7 @@
 // Kline Trainer Swift Contracts — Unified In-Memory Ledger Fake (Task 3 / Spec §3.5)
 
+#if DEBUG
+
 import Foundation
 
 /// 单一权威内存账本状态：供 InMemoryRecordRepository 与 InMemorySessionFinalizationPort 共享，
@@ -349,3 +351,5 @@ public final class InMemoryAppLedger: @unchecked Sendable {
         }
     }
 }
+
+#endif
