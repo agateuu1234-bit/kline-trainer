@@ -379,6 +379,9 @@ struct TrainingSessionPersistenceTests {
     /// 注入固定 (id, totalCapital) 的 finalization stub（验 coordinator 刷缓存用**返回值**非 engine 现值）。
     struct StubFinalization: SessionFinalizationPort {
         let fixed: (id: Int64, totalCapital: Double)
+        func reconcileFinalizationReceipt(record: TrainingRecord, ops: [TradeOperation],
+                                          drawings: [DrawingObject], sessionKey: String)
+            throws -> FinalizationReceiptStatus { .absent }
         func finalizeSession(record: TrainingRecord, ops: [TradeOperation],
                              drawings: [DrawingObject], sessionKey: String)
             throws -> (id: Int64, totalCapital: Double) { fixed }

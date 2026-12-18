@@ -99,15 +99,19 @@ public final class InMemoryRecordRepository: RecordRepository, EpochRepository, 
     }
 
     public func listRecords(limit: Int?) throws -> [TrainingRecord] {
-        ledger.listRecords(limit: limit)
+        try ledger.listRecords(limit: limit)
     }
 
     public func loadRecordBundle(id: Int64) throws -> (TrainingRecord, [TradeOperation], [DrawingObject]) {
         try ledger.loadRecordBundle(id: id)
     }
 
+    public func loadRecordBundleRawFees(id: Int64) throws -> (TrainingRecord, [TradeOperation], [DrawingObject]) {
+        try ledger.loadRecordBundleRawFees(id: id)
+    }
+
     public func statistics() throws -> (totalCount: Int, winCount: Int, currentCapital: Double) {
-        ledger.statistics()
+        try ledger.statistics()
     }
 
     public func loadTradeOperations(recordIds: [Int64]) throws -> [Int64: [TradeOperation]] {
@@ -435,8 +439,14 @@ public final class InMemorySessionFinalizationPort: SessionFinalizationPort, Epo
         get { lock.lock(); defer { lock.unlock() }; return _failNextFinalize }
         set { lock.lock(); defer { lock.unlock() }; _failNextFinalize = newValue }
     }
+    private var _failNextReconcile: AppError?
+    public var failNextReconcile: AppError? {
+        get { lock.lock(); defer { lock.unlock() }; return _failNextReconcile }
+        set { lock.lock(); defer { lock.unlock() }; _failNextReconcile = newValue }
+    }
     /// 调用计数（review/replay 不触 port 的断言用）。
     public private(set) var finalizeCallCount = 0
+    public private(set) var reconcileCallCount = 0
 
     public init(
         ledger: InMemoryAppLedger,
@@ -450,6 +460,25 @@ public final class InMemorySessionFinalizationPort: SessionFinalizationPort, Epo
 
     public convenience init(records: InMemoryRecordRepository, pending: InMemoryPendingTrainingRepository) {
         self.init(ledger: records.ledger, records: records, pending: pending)
+    }
+
+    public func reconcileFinalizationReceipt(
+        record: TrainingRecord,
+        ops: [TradeOperation],
+        drawings: [DrawingObject],
+        sessionKey: String
+    ) throws -> FinalizationReceiptStatus {
+        lock.lock()
+        reconcileCallCount += 1
+        if let err = _failNextReconcile {
+            _failNextReconcile = nil
+            lock.unlock()
+            throw err
+        }
+        lock.unlock()
+        return try ledger.reconcileFinalizationReceipt(
+            record: record, ops: ops, drawings: drawings, sessionKey: sessionKey
+        )
     }
 
     public func finalizeSession(record: TrainingRecord, ops: [TradeOperation],

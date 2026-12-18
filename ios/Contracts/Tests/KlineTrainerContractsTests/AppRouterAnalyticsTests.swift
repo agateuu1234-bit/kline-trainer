@@ -33,6 +33,9 @@ struct AppRouterAnalyticsTests {
         func loadRecordBundle(id: Int64) throws -> (TrainingRecord, [TradeOperation], [DrawingObject]) {
             fatalError("unused")
         }
+        func loadRecordBundleRawFees(id: Int64) throws -> (TrainingRecord, [TradeOperation], [DrawingObject]) {
+            fatalError("unused")
+        }
         func statistics() throws -> (totalCount: Int, winCount: Int, currentCapital: Double) {
             (baseRecords.count, baseRecords.filter { $0.profit > 0 }.count, 100_000)
         }

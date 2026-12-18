@@ -77,6 +77,9 @@ struct AppRouterEpochsTests {
         func loadRecordBundle(id: Int64) throws -> (TrainingRecord, [TradeOperation], [DrawingObject]) {
             try base.loadRecordBundle(id: id)
         }
+        func loadRecordBundleRawFees(id: Int64) throws -> (TrainingRecord, [TradeOperation], [DrawingObject]) {
+            try base.loadRecordBundleRawFees(id: id)
+        }
         func statistics() throws -> (totalCount: Int, winCount: Int, currentCapital: Double) { try base.statistics() }
         func loadTradeOperations(recordIds: [Int64]) throws -> [Int64: [TradeOperation]] {
             let entered: DispatchSemaphore?

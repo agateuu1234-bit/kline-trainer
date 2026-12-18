@@ -115,6 +115,12 @@ public final class DefaultAppDB: AppDB, TrainingResetPort, PendingReplayReposito
         }
     }
 
+    public func loadRecordBundleRawFees(id: Int64) throws -> (TrainingRecord, [TradeOperation], [DrawingObject]) {
+        try performRead { db in
+            try RecordRepositoryImpl.loadRecordBundleRawFees(db, id: id)
+        }
+    }
+
     public func statistics() throws -> (totalCount: Int, winCount: Int, currentCapital: Double) {
         try performRead { db in
             try RecordRepositoryImpl.statistics(db)
@@ -128,6 +134,19 @@ public final class DefaultAppDB: AppDB, TrainingResetPort, PendingReplayReposito
     }
 
     // MARK: - SessionFinalizationPort（T1 原子结算，RFC §4.7b）
+
+    public func reconcileFinalizationReceipt(
+        record: TrainingRecord,
+        ops: [TradeOperation],
+        drawings: [DrawingObject],
+        sessionKey: String
+    ) throws -> FinalizationReceiptStatus {
+        try performRead { db in
+            try EpochRepositoryImpl.reconcileFinalizationReceipt(
+                db, record: record, ops: ops, drawings: drawings, sessionKey: sessionKey
+            )
+        }
+    }
 
     public func finalizeSession(record: TrainingRecord, ops: [TradeOperation],
                                 drawings: [DrawingObject], sessionKey: String)
