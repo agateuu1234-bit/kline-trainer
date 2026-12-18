@@ -1,9 +1,9 @@
 # K-Line Trainer · 项目状态与 P2 启动基线 (`PROJECT_STATUS.md`)
 
 - **最后更新：** `2026-12-18`
-- **当前 `origin/main` 基线：** `3a1143e91bce54304a145f6bfabf6d505d2e1a49`（`PR #301` `WP-A8` 已合入）
+- **当前 `origin/main` 基线：** `7e097f1e4bcb13af05b7c5cf032d171f7354a5e3`（`PR #302` `WP-A9` 已合入）
 - **Open PR 数：** `0`（以 GitHub 当前为准；本状态随文档 PR 合入同步刷新）
-- **契约与测试基线：** `CONTRACT_VERSION = "1.24"`；Mac Catalyst 基线 `3114` 总测试（`.github/scripts/catalyst-total-baseline.txt`）/ `291` UIKit 测试（`.github/scripts/catalyst-uikit-baseline.txt`）
+- **契约与测试基线：** 本分支 `CONTRACT_VERSION = "1.25"`（main 1.24）；Mac Catalyst 基线 `3153` 总测试（`.github/scripts/catalyst-total-baseline.txt`）/ `291` UIKit 测试（`.github/scripts/catalyst-uikit-baseline.txt`）
 - **服务端保护（GitHub `main` Ruleset `15660830`）：** `enforcement: active`（`bypass_actors: []`、`current_user_can_bypass: "never"`），禁止删分支与强推，强制 PR 合并并要求 4 项严格状态检查：`codeowners-config-check`、`Mac Catalyst build-for-testing on macos-15`、`iOS app build-for-running on macos-15`、`backend pytest (full suite)`
 
 ---
@@ -54,8 +54,10 @@
 |---|---|---|---|---|---|
 | 1 | **`WP-A7`** | 当日分时图与五日分时（复用现有 v3 `1m` 数据） | `WP-A6`（已合入） | `W2 / L2` | **MERGED #300** |
 | 2 | **`WP-A8`** | VPVR 右侧成交量价格分布筹码峰 | `WP-A7` | `W3 / L3` | [**MERGED #301** · 方案 A，原审查 8/8 封存](docs/superpowers/state/wp-a8-vpvr-state.md) |
-| 3 | **`WP-A9`** | 自定义仓位快捷档（比例 / 金额 / 股数） | `WP-A6` / `WP-A8` | `W2 / L2` | [**IN_PROGRESS** · 交付验证](docs/superpowers/state/wp-a9-position-presets-state.md) |
-| 4 | **`WP-A10`** | 条件单 & 止盈止损（TP/SL）与 `1m` 高低价精确撮合 | `WP-A9` | `W3 / L3` | **QUEUED** |
+| 3 | **`WP-A9`** | 自定义仓位快捷档（比例 / 金额 / 股数） | `WP-A6` / `WP-A8` | `W2 / L2` | [**MERGED #302** · 真机验收待补](docs/superpowers/state/wp-a9-position-presets-state.md) |
+| 4a | **`WP-A10-ImmutableCache`** | 不可变 SQLite 缓存、原子发布、读取租约与删除恢复 | `WP-A9` | `W3 / L3` | [**IN_PROGRESS** · 独立交付门禁](docs/superpowers/state/wp-a10-immutable-cache-state.md) |
+| 4b | **`WP-A10-VersionedLedger`** | 版本化真实结算现金与账本持久化 | `WP-A10-ImmutableCache` | `W3 / L3` | **QUEUED** |
+| 4c | **`WP-A10`** | 条件单 & 止盈止损（TP/SL）与 `1m` 高低价精确撮合 | `WP-A10-VersionedLedger` | `W3 / L3` | **QUEUED** |
 | 5 | **`WP-A11`** | 开/收盘集合竞价轻量挂单 | `WP-A10` | `W2 / L2` | **QUEUED** |
 | 6 | **`WP-A12`** | iOS Auth UI、Keychain 会话、一键删号、**关闭 `PR11-R1`** & 缓存防扒 | `WP-B1`/`B2`（已合入）+ `WP-A11` | `W3 / L3` | **QUEUED** |
 | 7 | **`WP-A13`** | iOS 双路离线同步引擎与跨设备静默续训 | `WP-B4`（已合入）+ `WP-A12` | `W3 / L3` | **QUEUED** |
