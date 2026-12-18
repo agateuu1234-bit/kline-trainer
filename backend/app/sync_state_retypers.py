@@ -5,9 +5,15 @@ from typing import TYPE_CHECKING, Any
 
 from pydantic import ValidationError
 
-from .sync_settled_models import SyncError, normalize_signed_zero, validate_finite_float
+from .sync_settled_models import (
+    SyncError,
+    normalize_signed_zero,
+    strict_jsonb_bool,
+    strict_jsonb_float,
+    strict_jsonb_int,
+)
 from .sync_state_chart_constants import VALID_PENDING_SLOTS
-from .sync_state_validators import strict_json_loads
+from .sync_state_validators import check_clean_string, strict_json_loads
 
 if TYPE_CHECKING:
     from .sync_state_models import (
@@ -71,15 +77,17 @@ def canonical_settings_payload_to_dict(payload: SettingsPayload) -> dict[str, An
 
 
 def retype_settings_payload_from_jsonb(raw: dict[str, Any]) -> dict[str, Any]:
-    """Restore canonical Python numeric/bool types from PG JSONB settings dict."""
+    """Validate and restore canonical Python numeric/bool types from PG JSONB settings dict."""
     if not isinstance(raw, dict):
         raise SyncError(500, "internal_error", "settings JSONB must be object")
     out = dict(raw)
     for fkey in ("commissionRate", "initialCapital"):
         if fkey in out:
-            out[fkey] = validate_finite_float(out[fkey])
+            out[fkey] = strict_jsonb_float(out[fkey], field_name=fkey)
     if "minCommissionEnabled" in out:
-        out["minCommissionEnabled"] = bool(out["minCommissionEnabled"])
+        out["minCommissionEnabled"] = strict_jsonb_bool(
+            out["minCommissionEnabled"], field_name="minCommissionEnabled"
+        )
     return normalize_signed_zero(out)
 
 
@@ -89,14 +97,14 @@ def canonical_review_archive_payload_to_dict(payload: ReviewArchivePayload) -> d
 
 
 def retype_review_archive_payload_from_jsonb(raw: dict[str, Any]) -> dict[str, Any]:
-    """Restore canonical Python int/default types from PG JSONB review archive dict."""
+    """Validate and restore canonical Python int/default types from PG JSONB review archive dict."""
     if not isinstance(raw, dict):
         raise SyncError(500, "internal_error", "review archive JSONB must be object")
     out = dict(raw)
     if isinstance(out.get("working"), dict):
         w = dict(out["working"])
         if "stepTick" in w:
-            w["stepTick"] = int(w["stepTick"])
+            w["stepTick"] = strict_jsonb_int(w["stepTick"], field_name="working.stepTick")
         w.setdefault("unknownTopLevel", [])
         out["working"] = w
     if isinstance(out.get("saved"), dict):
@@ -135,21 +143,65 @@ def _retype_dict_fields(
     float_keys: tuple[str, ...] = (),
     bool_keys: tuple[str, ...] = (),
 ) -> dict[str, Any]:
+    if not isinstance(mapping, dict):
+        raise SyncError(500, "internal_error", "pending state JSONB nested entry must be object")
     out = dict(mapping)
     for key in int_keys:
         if key in out and out[key] is not None:
-            out[key] = int(out[key])
+            out[key] = strict_jsonb_int(out[key], field_name=key)
     for key in float_keys:
         if key in out:
-            out[key] = validate_finite_float(out[key])
+            out[key] = strict_jsonb_float(out[key], field_name=key)
     for key in bool_keys:
         if key in out:
-            out[key] = bool(out[key])
+            out[key] = strict_jsonb_bool(out[key], field_name=key)
     return out
 
 
-def retype_pending_payload_from_jsonb(_slot: str, raw: dict[str, Any]) -> dict[str, Any]:
-    """Restore canonical Python numeric/bool types from PG JSONB pending state dict."""
+def _retype_pending_replay_session_key(slot: str, out: dict[str, Any]) -> None:
+    if "replaySessionKey" not in out:
+        if slot == "pending_replay" and out.get("writerVersion") == 1:
+            raise SyncError(
+                500, "internal_error", "v1 pending_replay JSONB requires replaySessionKey"
+            )
+        return
+    if slot == "pending_training":
+        raise SyncError(
+            500,
+            "internal_error",
+            "pending_training JSONB must not contain replaySessionKey",
+        )
+    raw_rsk = out["replaySessionKey"]
+    if raw_rsk is None:
+        out.pop("replaySessionKey", None)
+        if out.get("writerVersion") == 1:
+            raise SyncError(
+                500, "internal_error", "v1 pending_replay JSONB requires replaySessionKey"
+            )
+        return
+    if not isinstance(raw_rsk, str):
+        raise SyncError(500, "internal_error", "replaySessionKey JSONB must be strict string")
+    check_clean_string(raw_rsk, context="replaySessionKey")
+    if len(raw_rsk.strip()) == 0:
+        raise SyncError(500, "internal_error", "replaySessionKey JSONB must be non-empty")
+
+
+def _retype_pending_versioned_fields(slot: str, out: dict[str, Any]) -> None:
+    raw_writer_version = out.get("writerVersion")
+    if raw_writer_version is None:
+        out.pop("writerVersion", None)
+    else:
+        wv = strict_jsonb_int(raw_writer_version, field_name="writerVersion")
+        if wv != 1 or out.get("trainingSetSchemaVersion") != 3:
+            raise SyncError(
+                500, "internal_error", "invalid versioned pending JSONB writerVersion"
+            )
+        out["writerVersion"] = wv
+    _retype_pending_replay_session_key(slot, out)
+
+
+def retype_pending_payload_from_jsonb(slot: str, raw: dict[str, Any]) -> dict[str, Any]:
+    """Validate PG JSONB pending state without implicit coercion & omit unset v1 keys."""
     if not isinstance(raw, dict):
         raise SyncError(500, "internal_error", "pending state JSONB must be object")
     out = _retype_dict_fields(
@@ -182,4 +234,5 @@ def retype_pending_payload_from_jsonb(_slot: str, raw: dict[str, Any]) -> dict[s
             )
             for op in out["tradeOperations"]
         ]
+    _retype_pending_versioned_fields(slot, out)
     return normalize_signed_zero(out)

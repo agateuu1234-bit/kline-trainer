@@ -1,6 +1,7 @@
 """WP-B3 Wire DTOs, canonical JSONB retyping, quote math & binary64 ReviewLedger fold."""
 from __future__ import annotations
 
+from dataclasses import dataclass
 import hashlib
 import json
 import math
@@ -12,7 +13,9 @@ from pydantic import (
     BeforeValidator,
     ConfigDict,
     Field,
+    SerializerFunctionWrapHandler,
     ValidationError,
+    model_serializer,
     model_validator,
 )
 
@@ -233,6 +236,39 @@ class FeeSnapshotPayload(SyncSettledBaseModel):
     minCommissionEnabled: StrictBool
 
 
+def strict_jsonb_int(value: Any, *, field_name: str) -> int:
+    """Validate PG JSONB integer without bool/str/float coercion."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise SyncError(500, "internal_error", f"{field_name} JSONB must be strict int")
+    return value
+
+
+def strict_jsonb_float(value: Any, *, field_name: str) -> float:
+    """Validate PG JSONB finite float (JSON int->float ok, bool/str/NaN/Inf rejected)."""
+    try:
+        return _validate_finite_float(value)
+    except ValueError as exc:
+        raise SyncError(
+            500, "internal_error", f"{field_name} JSONB must be finite float: {exc}"
+        ) from exc
+
+
+def strict_jsonb_bool(value: Any, *, field_name: str) -> bool:
+    """Validate PG JSONB boolean without int/str coercion."""
+    if not isinstance(value, bool):
+        raise SyncError(500, "internal_error", f"{field_name} JSONB must be strict bool")
+    return value
+
+
+def _norm_zero_float(value: float) -> float:
+    return 0.0 if value == 0.0 else value
+
+
+def _assert_v1_drawdown_range(max_drawdown: float) -> None:
+    if not (-1.0 <= max_drawdown <= 0.0):
+        raise ValueError("maxDrawdown must satisfy -1.0 <= maxDrawdown <= 0.0 for writerVersion=1")
+
+
 class RecordPayload(SyncSettledBaseModel):
     trainingSetFilename: str
     trainingSetSchemaVersion: StrictInt = Field(ge=1, le=100)
@@ -251,6 +287,8 @@ class RecordPayload(SyncSettledBaseModel):
     finalTick: StrictInt = Field(ge=0, le=INT32_MAX)
     epochId: CanonicalUUID
     epochRevision: StrictInt = Field(ge=1, le=INT32_MAX)
+    closingCash: FiniteFloat | None = Field(default=None, ge=0.0)
+    writerVersion: StrictInt | None = Field(default=None)
 
     @model_validator(mode="after")
     def _validate_record_strings_and_drawdown(self) -> RecordPayload:
@@ -261,9 +299,28 @@ class RecordPayload(SyncSettledBaseModel):
         self.stockName = _check_plain_record_str(
             self.stockName, field_name="stockName", min_len=1, max_len=64
         )
-        if not (-1.0 - 1e-6 <= self.maxDrawdown <= 0.0):
-            raise ValueError("maxDrawdown must satisfy -1.0 - 1e-6 <= maxDrawdown <= 0.0")
+        if self.writerVersion not in (None, 1):
+            raise ValueError("writerVersion must be null or 1")
+        if (self.closingCash is None) != (self.writerVersion is None):
+            raise ValueError("closingCash and writerVersion must both be present or both be null")
+        if self.writerVersion == 1:
+            if self.trainingSetSchemaVersion != 3:
+                raise ValueError("writerVersion=1 requires trainingSetSchemaVersion=3")
+            _assert_v1_drawdown_range(self.maxDrawdown)
+        else:
+            if not (-1.0 - 1e-6 <= self.maxDrawdown <= 0.0):
+                raise ValueError("maxDrawdown must satisfy -1.0 - 1e-6 <= maxDrawdown <= 0.0")
         return self
+
+    @model_serializer(mode="wrap")
+    def _serialize_selectively(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        data = handler(self)
+        # Only omit optional v1 ledger extension fields when writerVersion is None so legacy HTTP
+        # payloads & canonical digests remain unchanged without stripping unrelated explicit nulls.
+        if isinstance(data, dict) and self.writerVersion is None:
+            data.pop("closingCash", None)
+            data.pop("writerVersion", None)
+        return data
 
 
 class TradeOpPayload(SyncSettledBaseModel):
@@ -505,58 +562,97 @@ def trade_op_payload_to_canonical_dict(payload: TradeOpPayload) -> dict[str, Any
     return normalize_signed_zero(payload.model_dump(mode="python"))
 
 
-def retype_epoch_payload_from_jsonb(raw: dict[str, Any]) -> dict[str, Any]:
-    """Coerce PG JSONB epoch dict back to exact Python int/float schema types."""
+def _retype_jsonb_mapping_fields(
+    raw: Any,
+    *,
+    label: str,
+    int_keys: tuple[str, ...] = (),
+    nullable_int_keys: tuple[str, ...] = (),
+    float_keys: tuple[str, ...] = (),
+) -> dict[str, Any]:
     if not isinstance(raw, dict):
-        raise SyncError(500, "internal_error", "epoch payload JSONB must be object")
+        raise SyncError(500, "internal_error", f"{label} JSONB must be object")
     out = dict(raw)
-    for k in ("epochNumber", "startedAt", "revision"):
-        if k in out and out[k] is not None:
-            out[k] = int(out[k])
-    if out.get("endedAt") is not None:
-        out["endedAt"] = int(out["endedAt"])
-    out["initialCapital"] = _validate_finite_float(out["initialCapital"])
+    for k in int_keys:
+        if k in out:
+            out[k] = strict_jsonb_int(out[k], field_name=k)
+    for k in nullable_int_keys:
+        if out.get(k) is not None:
+            out[k] = strict_jsonb_int(out[k], field_name=k)
+    for k in float_keys:
+        if k in out:
+            out[k] = strict_jsonb_float(out[k], field_name=k)
+    return out
+
+
+def _retype_record_v1_fields(out: dict[str, Any]) -> None:
+    raw_writer_version = out.get("writerVersion")
+    raw_closing_cash = out.get("closingCash")
+    if raw_writer_version is None and raw_closing_cash is None:
+        out.pop("writerVersion", None)
+        out.pop("closingCash", None)
+        return
+    if raw_writer_version is None or raw_closing_cash is None:
+        raise SyncError(500, "internal_error", "half-paired closingCash/writerVersion in JSONB")
+    wv = strict_jsonb_int(raw_writer_version, field_name="writerVersion")
+    cc = strict_jsonb_float(raw_closing_cash, field_name="closingCash")
+    if wv != 1 or cc < 0.0 or out.get("trainingSetSchemaVersion") != 3:
+        raise SyncError(500, "internal_error", "invalid versioned record JSONB state")
+    out["writerVersion"] = wv
+    out["closingCash"] = cc
+
+
+def retype_epoch_payload_from_jsonb(raw: dict[str, Any]) -> dict[str, Any]:
+    """Validate and restore PG JSONB epoch dict to exact Python int/float schema types."""
+    out = _retype_jsonb_mapping_fields(
+        raw,
+        label="epoch payload",
+        nullable_int_keys=("epochNumber", "startedAt", "revision", "endedAt"),
+        float_keys=("initialCapital",),
+    )
     return normalize_signed_zero(out)
 
 
 def retype_record_payload_from_jsonb(raw: dict[str, Any]) -> dict[str, Any]:
-    """Coerce PG JSONB record dict back to exact Python int/float schema types."""
-    if not isinstance(raw, dict):
-        raise SyncError(500, "internal_error", "record payload JSONB must be object")
-    out = dict(raw)
-    for k in (
-        "trainingSetSchemaVersion",
-        "createdAt",
-        "startYear",
-        "startMonth",
-        "buyCount",
-        "sellCount",
-        "finalTick",
-        "epochRevision",
-    ):
-        if k in out:
-            out[k] = int(out[k])
-    for k in ("totalCapital", "profit", "returnRate", "maxDrawdown"):
-        if k in out:
-            out[k] = _validate_finite_float(out[k])
-    fee = dict(out["feeSnapshot"])
-    fee["commissionRate"] = _validate_finite_float(fee["commissionRate"])
-    fee["minCommissionEnabled"] = bool(fee["minCommissionEnabled"])
+    """Validate PG JSONB record dict strictly & selectively omit unset v1 keys."""
+    out = _retype_jsonb_mapping_fields(
+        raw,
+        label="record payload",
+        int_keys=(
+            "trainingSetSchemaVersion",
+            "createdAt",
+            "startYear",
+            "startMonth",
+            "buyCount",
+            "sellCount",
+            "finalTick",
+            "epochRevision",
+        ),
+        float_keys=("totalCapital", "profit", "returnRate", "maxDrawdown"),
+    )
+    fee_raw = out.get("feeSnapshot")
+    if not isinstance(fee_raw, dict):
+        raise SyncError(500, "internal_error", "feeSnapshot JSONB must be object")
+    fee = dict(fee_raw)
+    fee["commissionRate"] = strict_jsonb_float(
+        fee["commissionRate"], field_name="feeSnapshot.commissionRate"
+    )
+    fee["minCommissionEnabled"] = strict_jsonb_bool(
+        fee["minCommissionEnabled"], field_name="feeSnapshot.minCommissionEnabled"
+    )
     out["feeSnapshot"] = fee
+    _retype_record_v1_fields(out)
     return normalize_signed_zero(out)
 
 
 def retype_trade_op_payload_from_jsonb(raw: dict[str, Any]) -> dict[str, Any]:
-    """Coerce PG JSONB trade operation dict back to exact Python int/float schema types."""
-    if not isinstance(raw, dict):
-        raise SyncError(500, "internal_error", "trade op payload JSONB must be object")
-    out = dict(raw)
-    for k in ("globalTick", "shares", "createdAt"):
-        if k in out:
-            out[k] = int(out[k])
-    for k in ("price", "commission", "stampDuty", "totalCost"):
-        if k in out:
-            out[k] = _validate_finite_float(out[k])
+    """Validate and restore PG JSONB trade operation dict without implicit coercion."""
+    out = _retype_jsonb_mapping_fields(
+        raw,
+        label="trade op payload",
+        int_keys=("globalTick", "shares", "createdAt"),
+        float_keys=("price", "commission", "stampDuty", "totalCost"),
+    )
     return normalize_signed_zero(out)
 
 
@@ -586,6 +682,266 @@ def _check_position_invariants(shares: int, average_cost: float, total_invested:
         raise SyncError(422, "validation_error", "holding position invariant violated")
 
 
+@dataclass
+class _FoldTrackers:
+    cash: float
+    swift_cash: float
+    shares: int = 0
+    average_cost: float = 0.0
+    total_invested: float = 0.0
+    swift_avg: float = 0.0
+    swift_invested: float = 0.0
+
+
+def _check_quote_match(
+    actual: float, expected: float, *, exact_v1: bool, tol: float, detail: str
+) -> None:
+    if exact_v1:
+        if _norm_zero_float(actual) != _norm_zero_float(expected):
+            raise SyncError(422, "validation_error", detail)
+    elif abs(actual - expected) > tol:
+        raise SyncError(422, "validation_error", detail)
+
+
+def _validate_fold_opening(
+    canonical_opening: float, record: RecordPayload, *, exact_v1: bool
+) -> None:
+    if not math.isfinite(canonical_opening) or canonical_opening <= 0.0:
+        raise SyncError(409, "zero_opening_capital", "epoch opening capital must be > 0")
+    if exact_v1:
+        # Mode distinction (writerVersion=1 / .v3Versioned): zero tolerance on opening,
+        # fee quotes, cash floors, profit, returnRate & closingCash.
+        bad_v1 = (
+            record.trainingSetSchemaVersion != 3
+            or record.closingCash is None
+            or not math.isfinite(record.closingCash)
+            or record.closingCash < 0.0
+        )
+        if bad_v1:
+            raise SyncError(
+                422,
+                "validation_error",
+                "writerVersion=1 requires schemaVersion=3 and finite non-negative closingCash",
+            )
+        matches = _norm_zero_float(float(record.totalCapital)) == _norm_zero_float(
+            float(canonical_opening)
+        )
+    else:
+        # Mode distinction (writerVersion=None / legacy): preserves <=1e-6 opening tolerance.
+        matches = abs(record.totalCapital - canonical_opening) <= 1e-6
+    if not matches:
+        raise SyncError(
+            409,
+            "capital_chain_conflict",
+            f"record.totalCapital ({record.totalCapital}) != epoch current_capital "
+            f"({canonical_opening})",
+        )
+
+
+def _prepare_ordered_ops(
+    record: RecordPayload,
+    trade_operations: list[TradeOpPushItem],
+    *,
+    max_ops_per_record: int,
+) -> list[TradeOpPushItem]:
+    if len(trade_operations) > max_ops_per_record:
+        raise SyncError(
+            422,
+            "validation_error",
+            f"trade_operations count {len(trade_operations)} exceeds limit {max_ops_per_record}",
+        )
+    indices = {item.op_index for item in trade_operations}
+    if indices != set(range(len(trade_operations))):
+        raise SyncError(422, "validation_error", "trade_operations op_index must be contiguous 0..N-1")
+    if len({item.op_id for item in trade_operations}) != len(trade_operations):
+        raise SyncError(422, "validation_error", "duplicate op_id in record_create")
+    actual_buys = sum(1 for item in trade_operations if item.payload.direction == "buy")
+    actual_sells = len(trade_operations) - actual_buys
+    if actual_buys != record.buyCount or actual_sells != record.sellCount:
+        raise SyncError(422, "validation_error", "buyCount/sellCount mismatch")
+    return sorted(trade_operations, key=lambda item: (item.payload.globalTick, item.op_index))
+
+
+def _validated_op_commission(
+    op: TradeOpPayload,
+    record: RecordPayload,
+    *,
+    exact_v1: bool,
+) -> tuple[float, float]:
+    if op.globalTick < 0 or op.globalTick > record.finalTick:
+        raise SyncError(
+            422, "validation_error", "op.globalTick out of [0, record.finalTick] bounds"
+        )
+    if op.shares < 1 or op.shares > INT32_MAX:
+        raise SyncError(422, "validation_error", "op.shares exceeds INT32 bounds")
+    if not math.isfinite(op.price) or op.price <= 0.0:
+        raise SyncError(422, "validation_error", "non-finite or non-positive op.price")
+    notional = op.price * op.shares
+    if not math.isfinite(notional) or notional <= 0.0:
+        raise SyncError(422, "validation_error", "non-finite or non-positive trade notional")
+    comm_rate = record.feeSnapshot.commissionRate
+    min_comm_enabled = record.feeSnapshot.minCommissionEnabled
+    raw_commission = notional * comm_rate
+    expected_commission = 5.0 if (min_comm_enabled and raw_commission < 5.0) else raw_commission
+    if not math.isfinite(expected_commission) or expected_commission < 0.0:
+        raise SyncError(422, "validation_error", "non-finite expected commission")
+    _check_quote_match(
+        op.commission,
+        expected_commission,
+        exact_v1=exact_v1,
+        tol=_quote_tol(expected_commission),
+        detail="commission quote mismatch",
+    )
+    comm_floor = 5.0 if exact_v1 else 5.0 - 1e-9
+    if min_comm_enabled and op.commission < comm_floor:
+        raise SyncError(422, "validation_error", "commission violates minimum 5.0 rule")
+    return notional, expected_commission
+
+
+def _apply_fold_buy_op(
+    st: _FoldTrackers,
+    op: TradeOpPayload,
+    notional: float,
+    expected_commission: float,
+    *,
+    exact_v1: bool,
+) -> None:
+    if op.shares % 100 != 0 or _norm_zero_float(op.stampDuty) != 0.0:
+        raise SyncError(422, "validation_error", "invalid buy lot or stampDuty")
+    expected_total_cost = notional + expected_commission
+    if not math.isfinite(expected_total_cost) or expected_total_cost <= 0.0 or op.totalCost <= 0.0:
+        raise SyncError(422, "validation_error", "buy totalCost must be finite positive")
+    cost_tol = max(
+        1e-6,
+        1e-12 * max(abs(notional), abs(expected_commission), abs(expected_total_cost)),
+    )
+    _check_quote_match(
+        op.totalCost,
+        expected_total_cost,
+        exact_v1=exact_v1,
+        tol=cost_tol,
+        detail="buy totalCost quote mismatch",
+    )
+    share_cap = INT32_MAX if exact_v1 else INT64_MAX
+    if op.shares > share_cap - st.shares:
+        raise SyncError(422, "validation_error", "shares overflow")
+    cash_floor = 0.0 if exact_v1 else -1e-6
+    next_invested = st.total_invested + expected_total_cost
+    new_cash = st.cash - expected_total_cost
+    swift_next_invested = st.swift_invested + op.totalCost
+    swift_new_cash = st.swift_cash - op.totalCost
+    if (
+        not math.isfinite(next_invested)
+        or not math.isfinite(new_cash)
+        or new_cash < cash_floor
+        or not math.isfinite(swift_next_invested)
+        or not math.isfinite(swift_new_cash)
+        or swift_new_cash < cash_floor
+    ):
+        raise SyncError(422, "validation_error", "insufficient cash or overflow on buy")
+    st.shares += op.shares
+    st.total_invested = next_invested
+    st.average_cost = st.total_invested / st.shares
+    st.cash = _norm_zero_float(new_cash)
+    st.swift_invested = swift_next_invested
+    st.swift_avg = st.swift_invested / st.shares
+    st.swift_cash = _norm_zero_float(swift_new_cash)
+    _check_position_invariants(st.shares, st.average_cost, st.total_invested)
+    _check_position_invariants(st.shares, st.swift_avg, st.swift_invested)
+
+
+def _apply_fold_sell_op(
+    st: _FoldTrackers,
+    op: TradeOpPayload,
+    notional: float,
+    expected_commission: float,
+    *,
+    exact_v1: bool,
+) -> None:
+    if op.shares > st.shares or (op.shares != st.shares and op.shares % 100 != 0):
+        raise SyncError(422, "validation_error", "sell exceeds shares or violates lot size")
+    expected_stamp = notional * 0.0005
+    if not math.isfinite(expected_stamp):
+        raise SyncError(422, "validation_error", "non-finite sell stampDuty")
+    _check_quote_match(
+        op.stampDuty,
+        expected_stamp,
+        exact_v1=exact_v1,
+        tol=_quote_tol(expected_stamp),
+        detail="sell stampDuty quote mismatch",
+    )
+    # Left-associative IEEE binary64 subtraction matches Swift TradeCalculator & LedgerKernel.
+    expected_proceeds = (notional - expected_commission) - expected_stamp
+    if not math.isfinite(expected_proceeds):
+        raise SyncError(422, "validation_error", "non-finite sell proceeds")
+    proc_tol = max(
+        1e-6,
+        1e-12
+        * max(abs(notional), abs(expected_commission), abs(expected_stamp), abs(expected_proceeds)),
+    )
+    _check_quote_match(
+        op.totalCost,
+        expected_proceeds,
+        exact_v1=exact_v1,
+        tol=proc_tol,
+        detail="sell proceeds quote mismatch",
+    )
+    new_cash = st.cash + expected_proceeds
+    swift_proceeds = (notional - op.commission) - op.stampDuty
+    swift_new_cash = st.swift_cash + swift_proceeds
+    if (
+        not math.isfinite(new_cash)
+        or new_cash < 0.0
+        or not math.isfinite(swift_proceeds)
+        or not math.isfinite(swift_new_cash)
+        or (exact_v1 and swift_new_cash < 0.0)
+    ):
+        raise SyncError(422, "validation_error", "negative cash after sell")
+    remaining = st.shares - op.shares
+    st.shares = remaining
+    st.cash = _norm_zero_float(new_cash)
+    st.swift_cash = _norm_zero_float(swift_new_cash)
+    if remaining == 0:
+        st.average_cost = 0.0
+        st.total_invested = 0.0
+        st.swift_invested = 0.0
+        st.swift_avg = 0.0
+    else:
+        st.total_invested = st.average_cost * remaining
+        st.swift_invested = st.swift_avg * remaining
+    _check_position_invariants(st.shares, st.average_cost, st.total_invested)
+    _check_position_invariants(st.shares, st.swift_avg, st.swift_invested)
+
+
+def _verify_terminal_v1(
+    canonical_opening: float,
+    st: _FoldTrackers,
+    swift_initial: float,
+    record: RecordPayload,
+    op_count: int,
+) -> float:
+    assert record.closingCash is not None
+    expected_closing = _norm_zero_float(float(record.closingCash))
+    if _norm_zero_float(st.cash) != expected_closing or (
+        _norm_zero_float(st.swift_cash) != expected_closing
+    ):
+        raise SyncError(422, "validation_error", "record.closingCash mismatch with replayed cash")
+    if not (-1.0 <= record.maxDrawdown <= 0.0):
+        raise SyncError(422, "validation_error", "v1 maxDrawdown outside [-1.0, 0.0]")
+    if op_count == 0 and _norm_zero_float(float(record.maxDrawdown)) != 0.0:
+        raise SyncError(422, "validation_error", "0-op v1 record requires maxDrawdown == 0.0")
+    expected_profit = _norm_zero_float(expected_closing - float(canonical_opening))
+    expected_return_rate = _norm_zero_float(expected_profit / float(canonical_opening))
+    if not math.isfinite(expected_profit) or not math.isfinite(expected_return_rate):
+        raise SyncError(422, "validation_error", "non-finite terminal v1 settlement math")
+    if _norm_zero_float(float(record.profit)) != expected_profit:
+        raise SyncError(422, "validation_error", "record.profit exact mismatch")
+    if _norm_zero_float(float(record.returnRate)) != expected_return_rate:
+        raise SyncError(422, "validation_error", "record.returnRate exact mismatch")
+    _verify_swift_review_endpoint(st.swift_cash, swift_initial, record)
+    return expected_closing
+
+
 def verify_record_and_fold(
     canonical_opening: float,
     record: RecordPayload,
@@ -593,149 +949,46 @@ def verify_record_and_fold(
     *,
     max_ops_per_record: int,
 ) -> float:
-    """Validate Swift ReviewLedger + TradeCalculator invariants and return next epoch capital."""
-    if len(trade_operations) > max_ops_per_record:
-        raise SyncError(
-            422,
-            "validation_error",
-            f"trade_operations count {len(trade_operations)} exceeds limit {max_ops_per_record}",
-        )
-    if not math.isfinite(canonical_opening) or canonical_opening <= 0.0:
-        raise SyncError(409, "zero_opening_capital", "epoch opening capital must be > 0")
-    if abs(record.totalCapital - canonical_opening) > 1e-6:
-        raise SyncError(
-            409,
-            "capital_chain_conflict",
-            f"record.totalCapital ({record.totalCapital}) != epoch current_capital ({canonical_opening})",
-        )
+    """Validate Swift ReviewLedger / v3 exact LedgerKernel invariants and return next capital."""
+    exact_v1 = record.writerVersion == 1
+    _validate_fold_opening(canonical_opening, record, exact_v1=exact_v1)
+    ordered = _prepare_ordered_ops(record, trade_operations, max_ops_per_record=max_ops_per_record)
 
-    indices = {item.op_index for item in trade_operations}
-    if indices != set(range(len(trade_operations))):
-        raise SyncError(422, "validation_error", "trade_operations op_index must be contiguous 0..N-1")
-    op_ids = {item.op_id for item in trade_operations}
-    if len(op_ids) != len(trade_operations):
-        raise SyncError(422, "validation_error", "duplicate op_id in record_create")
-
-    actual_buys = sum(1 for item in trade_operations if item.payload.direction == "buy")
-    actual_sells = len(trade_operations) - actual_buys
-    if actual_buys != record.buyCount or actual_sells != record.sellCount:
-        raise SyncError(422, "validation_error", "buyCount/sellCount mismatch")
-
-    ordered = sorted(trade_operations, key=lambda item: (item.payload.globalTick, item.op_index))
     comm_rate = record.feeSnapshot.commissionRate
-    min_comm_enabled = record.feeSnapshot.minCommissionEnabled
+    if not math.isfinite(comm_rate) or comm_rate < 0.0:
+        raise SyncError(422, "validation_error", "invalid feeSnapshot.commissionRate")
 
-    cash = float(canonical_opening)
-    shares = 0
-    average_cost = 0.0
-    total_invested = 0.0
-    # Mirror Swift ReviewLedger.swift exactly against persisted op values and record.totalCapital
-    # so accepted settlements can never throw AppError.persistence(.dbCorrupted) on device replay.
-    swift_initial = float(record.totalCapital)
-    swift_cash = swift_initial
-    swift_invested = 0.0
-    swift_avg = 0.0
-
+    swift_initial = _norm_zero_float(float(record.totalCapital))
+    st = _FoldTrackers(
+        cash=_norm_zero_float(float(canonical_opening)),
+        swift_cash=swift_initial,
+    )
     for item in ordered:
         op = item.payload
-        if op.globalTick > record.finalTick:
-            raise SyncError(422, "validation_error", "op.globalTick exceeds record.finalTick")
-
-        notional = op.price * op.shares
-        if not math.isfinite(notional) or notional <= 0.0:
-            raise SyncError(422, "validation_error", "non-finite or non-positive trade notional")
-
-        expected_commission = (
-            max(5.0, notional * comm_rate) if min_comm_enabled else notional * comm_rate
-        )
-        if not math.isfinite(expected_commission) or expected_commission < 0.0:
-            raise SyncError(422, "validation_error", "non-finite expected commission")
-        if abs(op.commission - expected_commission) > _quote_tol(expected_commission):
-            raise SyncError(422, "validation_error", "commission quote mismatch")
-        if min_comm_enabled and op.commission < 5.0 - 1e-9:
-            raise SyncError(422, "validation_error", "commission violates minimum 5.0 rule")
-
+        notional, expected_commission = _validated_op_commission(op, record, exact_v1=exact_v1)
         if op.direction == "buy":
-            if op.shares % 100 != 0 or op.stampDuty != 0.0:
-                raise SyncError(422, "validation_error", "invalid buy lot or stampDuty")
-            expected_total_cost = notional + expected_commission
-            cost_tol = max(
-                1e-6,
-                1e-12 * max(abs(notional), abs(expected_commission), abs(expected_total_cost)),
-            )
-            if (
-                not math.isfinite(expected_total_cost)
-                or expected_total_cost <= 0.0
-                or op.totalCost <= 0.0
-                or abs(op.totalCost - expected_total_cost) > cost_tol
-            ):
-                raise SyncError(422, "validation_error", "buy totalCost quote mismatch")
-            if op.shares > INT64_MAX - shares:
-                raise SyncError(422, "validation_error", "shares overflow")
-            next_invested = total_invested + expected_total_cost
-            new_cash = cash - expected_total_cost
-            swift_next_invested = swift_invested + op.totalCost
-            swift_new_cash = swift_cash - op.totalCost
-            if (
-                not math.isfinite(next_invested)
-                or not math.isfinite(new_cash)
-                or new_cash < -1e-6
-                or not math.isfinite(swift_next_invested)
-                or not math.isfinite(swift_new_cash)
-                or swift_new_cash < -1e-6
-            ):
-                raise SyncError(422, "validation_error", "insufficient cash or overflow on buy")
-            shares += op.shares
-            total_invested = next_invested
-            average_cost = total_invested / shares
-            cash = new_cash
-            swift_invested = swift_next_invested
-            swift_avg = swift_invested / shares
-            swift_cash = swift_new_cash
-            _check_position_invariants(shares, average_cost, total_invested)
-            _check_position_invariants(shares, swift_avg, swift_invested)
+            _apply_fold_buy_op(st, op, notional, expected_commission, exact_v1=exact_v1)
         else:
-            if op.shares > shares or (op.shares != shares and op.shares % 100 != 0):
-                raise SyncError(422, "validation_error", "sell exceeds shares or violates lot size")
-            expected_stamp = notional * 0.0005
-            if not math.isfinite(expected_stamp) or abs(op.stampDuty - expected_stamp) > _quote_tol(expected_stamp):
-                raise SyncError(422, "validation_error", "sell stampDuty quote mismatch")
-            expected_proceeds = notional - expected_commission - expected_stamp
-            proc_tol = max(
-                1e-6,
-                1e-12 * max(abs(notional), abs(expected_commission), abs(expected_stamp), abs(expected_proceeds)),
-            )
-            if not math.isfinite(expected_proceeds) or abs(op.totalCost - expected_proceeds) > proc_tol:
-                raise SyncError(422, "validation_error", "sell proceeds quote mismatch")
-            new_cash = cash + expected_proceeds
-            swift_proceeds = notional - op.commission - op.stampDuty
-            swift_new_cash = swift_cash + swift_proceeds
-            if (
-                not math.isfinite(new_cash)
-                or new_cash < 0.0
-                or not math.isfinite(swift_proceeds)
-                or not math.isfinite(swift_new_cash)
-            ):
-                raise SyncError(422, "validation_error", "negative cash after sell")
-            remaining = shares - op.shares
-            shares = remaining
-            cash = new_cash
-            swift_cash = swift_new_cash
-            if remaining == 0:
-                average_cost = 0.0
-                total_invested = 0.0
-                swift_invested = 0.0
-                swift_avg = 0.0
-            else:
-                total_invested = average_cost * remaining
-                swift_invested = swift_avg * remaining
-            _check_position_invariants(shares, average_cost, total_invested)
-            _check_position_invariants(shares, swift_avg, swift_invested)
+            _apply_fold_sell_op(st, op, notional, expected_commission, exact_v1=exact_v1)
 
-    if shares != 0 or not math.isfinite(cash) or cash < 0.0 or not math.isfinite(swift_cash):
-        raise SyncError(422, "validation_error", "record must close position cleanly with non-negative cash")
+    bad_end = (
+        st.shares != 0
+        or not math.isfinite(st.cash)
+        or st.cash < 0.0
+        or not math.isfinite(st.swift_cash)
+        or (exact_v1 and st.swift_cash < 0.0)
+    )
+    if bad_end:
+        raise SyncError(
+            422, "validation_error", "record must close position cleanly with non-negative cash"
+        )
 
-    expected_profit = cash - float(canonical_opening)
+    if exact_v1:
+        return _verify_terminal_v1(
+            canonical_opening, st, swift_initial, record, len(trade_operations)
+        )
+
+    expected_profit = st.cash - float(canonical_opening)
     expected_return_rate = expected_profit / float(canonical_opening)
     next_capital_raw = float(canonical_opening) + float(record.profit)
     if (
@@ -745,16 +998,34 @@ def verify_record_and_fold(
     ):
         raise SyncError(422, "validation_error", "non-finite terminal settlement math")
 
-    profit_tol = max(1e-6, 1e-12 * max(abs(canonical_opening), abs(cash)))
+    profit_tol = max(1e-6, 1e-12 * max(abs(canonical_opening), abs(st.cash)))
     if abs(record.profit - expected_profit) > profit_tol:
         raise SyncError(422, "validation_error", "record.profit mismatch")
     ret_tol = 1e-6 * max(1.0, abs(expected_return_rate))
     if abs(record.returnRate - expected_return_rate) > ret_tol:
         raise SyncError(422, "validation_error", "record.returnRate mismatch")
 
-    _verify_swift_review_endpoint(swift_cash, swift_initial, record)
-
+    _verify_swift_review_endpoint(st.swift_cash, swift_initial, record)
     return max(0.0, next_capital_raw)
+
+
+def _verify_swift_review_v1(swift_cash: float, swift_initial: float, record: RecordPayload) -> None:
+    if record.closingCash is None or not math.isfinite(swift_cash) or swift_cash < 0.0:
+        raise SyncError(
+            422, "validation_error", "Swift v1 closingCash must be finite and non-negative"
+        )
+    if _norm_zero_float(swift_cash) != _norm_zero_float(float(record.closingCash)):
+        raise SyncError(422, "validation_error", "Swift v1 replay closingCash mismatch")
+    swift_final_profit = _norm_zero_float(swift_cash - swift_initial)
+    swift_final_return_rate = (
+        0.0 if swift_initial == 0.0 else _norm_zero_float(swift_final_profit / swift_initial)
+    )
+    if not math.isfinite(swift_final_profit) or not math.isfinite(swift_final_return_rate):
+        raise SyncError(422, "validation_error", "non-finite Swift v1 endpoint math")
+    if _norm_zero_float(float(record.profit)) != swift_final_profit:
+        raise SyncError(422, "validation_error", "Swift v1 endpoint profit mismatch")
+    if _norm_zero_float(float(record.returnRate)) != swift_final_return_rate:
+        raise SyncError(422, "validation_error", "Swift v1 endpoint returnRate mismatch")
 
 
 def _verify_swift_review_endpoint(
@@ -762,10 +1033,16 @@ def _verify_swift_review_endpoint(
     swift_initial: float,
     record: RecordPayload,
 ) -> None:
-    """Enforce TrainingSessionCoordinator+Review.swift endpoint invariants against Swift replay."""
+    """Enforce Swift LedgerKernel / Review endpoint invariants against Swift replay."""
+    if record.writerVersion == 1:
+        _verify_swift_review_v1(swift_cash, swift_initial, record)
+        return
+
     swift_initial_cash_balance = swift_initial + float(record.profit)
     if not math.isfinite(swift_initial_cash_balance) or swift_initial_cash_balance < 0.0:
-        raise SyncError(422, "validation_error", "Swift initialCashBalance must be finite and non-negative")
+        raise SyncError(
+            422, "validation_error", "Swift initialCashBalance must be finite and non-negative"
+        )
     swift_final_profit = swift_cash - swift_initial
     swift_final_return_rate = 0.0 if swift_initial == 0.0 else swift_final_profit / swift_initial
     if not math.isfinite(swift_final_profit) or not math.isfinite(swift_final_return_rate):

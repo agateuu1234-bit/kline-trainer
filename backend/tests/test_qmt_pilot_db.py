@@ -144,7 +144,7 @@ class _FakeConn:
 
 
 def test_contract_constants_and_lock_keys_match_repo() -> None:
-    assert CONTRACT_VERSION == "1.25"
+    assert CONTRACT_VERSION == "1.26"
     expected_required = (
         "stocks",
         "klines",
@@ -655,10 +655,10 @@ def test_schema_smoke_wires_0008_0009_and_auth_core_pg_integration() -> None:
 
 
 def test_qmt_pilot_db_sync_settled_contract_and_reset():
-    """WP-A10：CONTRACT_VERSION='1.25'、19 REQUIRED、18 RESET 与 sync_settled_seq + sync_state_seq 归零。"""
+    """WP-A10-VersionedLedger：CONTRACT_VERSION='1.26'、19 REQUIRED、18 RESET 与 sync_settled_seq + sync_state_seq 归零。"""
     import qmt_pilot_db
 
-    assert qmt_pilot_db.CONTRACT_VERSION == "1.25"
+    assert qmt_pilot_db.CONTRACT_VERSION == "1.26"
     assert len(qmt_pilot_db.PILOT_REQUIRED_TABLES) == 19
     assert {
         "sync_training_epochs",
