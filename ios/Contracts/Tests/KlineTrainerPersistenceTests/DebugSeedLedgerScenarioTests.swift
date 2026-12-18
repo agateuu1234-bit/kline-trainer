@@ -109,6 +109,43 @@ struct DebugSeedLedgerScenarioTests {
         #expect(lifecycle.shouldAutoFinalize(didFinalize: false) == false)
         #expect(engine.position.shares == 100)
         #expect(engine.cashBalance == 2.0)
+
+        // 只读查看 → 返回并保留本局（经由 Router 完整退场）→ 重新继续训练（maxTick 续局不得误报「结算入账失败」）
+        lifecycle.enterReadOnlyUnableToForceCloseView()
+        #expect(lifecycle.isReadOnlyUnableToForceCloseView == true)
+        #expect(await c.router.abortTrainingFromExternalPop() == true)
+        await c.router.loadHome()
+        #expect(c.router.homeContent.pendingTrainingState == .resumable)
+        #expect(try c.db.activeBalance() == 8.0)
+
+        await c.router.continueTraining()
+        let resumed = try #require(c.router.activeTraining?.lifecycle)
+        #expect(resumed.isReadOnlyUnableToForceCloseView == false)
+        #expect(resumed.isAtEnd == true)
+        #expect(resumed.isUnableToForceClose == true)
+        #expect(resumed.shouldAutoFinalize(didFinalize: false) == false)
+        #expect(resumed.resolveAutoEnd(didFinalize: false) == .unableToForceClose)
+        #expect(resumed.engine.position.shares == 100)
+        #expect(resumed.engine.cashBalance == 2.0)
+        #expect(resumed.engine.tradeOperations.count == 1)
+        #expect(try c.db.listRecords(limit: nil).isEmpty)
+
+        // 再次进入只读查看并保留，再恢复并显式放弃本局（epoch 8.0 始终不变）
+        resumed.enterReadOnlyUnableToForceCloseView()
+        #expect(resumed.isReadOnlyUnableToForceCloseView == true)
+        #expect(await c.router.abortTrainingFromExternalPop() == true)
+        await c.router.loadHome()
+        #expect(c.router.homeContent.pendingTrainingState == .resumable)
+
+        await c.router.continueTraining()
+        let resumed2 = try #require(c.router.activeTraining?.lifecycle)
+        #expect(resumed2.resolveAutoEnd(didFinalize: false) == .unableToForceClose)
+        let teardownToken = try #require(c.router.beginSessionTeardown())
+        try await resumed2.discard()
+        await c.router.completeExitTraining(token: teardownToken)
+        #expect(c.router.homeContent.pendingTrainingState == .empty)
+        #expect(try c.db.activeBalance() == 8.0)
+        #expect(try c.db.listRecords(limit: nil).isEmpty)
     }
 }
 #endif

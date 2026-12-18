@@ -657,7 +657,7 @@ public struct TrainingView: View {
             periodSwipeController.dualPaneAxis = layoutConfig.dualPaneAxis
             refreshLandscapeIslandEdge()
             syncPadGridLayout(isExplicitTrigger: false)
-            maybeAutoEnd()                                                       // M2：resume-at-maxTick
+            _ = applyAppearAutoEndIfNeeded()                                     // M2：resume-at-maxTick
             // review-redesign Task 13：进复盘时若 Task 6 已自动清掉损坏 saved 存档，一次性 toast 告知。
             if engine.flow.mode == .review && lifecycle.coordinator.pendingReviewCorruptToast {
                 presentToast("复盘存档损坏已清除，可重新复盘保存")
@@ -1872,18 +1872,54 @@ public struct TrainingView: View {
         routeEndOfSession()
     }
 
-    // D4/D5：判定下放 host-测 lifecycle.shouldAutoFinalize；壳仅持一次性 didFinalize + 触发 finalize。
-    // .onAppear（resume-at-maxTick）与 .onChange(globalTickIndex)（步进至末态）双触发，!didFinalize 门保证仅一次。
-    private func maybeAutoEnd() {
-        if lifecycle.isUnableToForceClose {
-            if !lifecycle.isReadOnlyUnableToForceCloseView {
+    // D4/D5：判定下放 host-测 lifecycle.resolveAutoEnd；壳仅持一次性 didFinalize + 触发 finalize/恢复卡。
+    // .onAppear（resume-at-maxTick，经 coordinator appearAutoEndEvaluatedEngineId 一次性门禁）与 .onChange(globalTickIndex)（步进至末态）双触发。
+    @discardableResult
+    private func applyAppearAutoEndIfNeeded() -> TrainingSessionLifecycle.AutoEndOutcome {
+        guard !finalizing, !exitInFlight, !finalizeFailed, !replaySettlementFailed else {
+            return .none
+        }
+        return applyAutoEndOutcome(lifecycle.evaluateAppearAutoEndOnce(didFinalize: didFinalize))
+    }
+
+    @discardableResult
+    internal func applyAppearAutoEndForTesting() -> TrainingSessionLifecycle.AutoEndOutcome {
+        applyAppearAutoEndIfNeeded()
+    }
+
+    @discardableResult
+    private func maybeAutoEnd() -> TrainingSessionLifecycle.AutoEndOutcome {
+        guard !finalizing, !exitInFlight, !finalizeFailed, !replaySettlementFailed else {
+            return .none
+        }
+        return applyAutoEndOutcome(lifecycle.resolveAutoEnd(didFinalize: didFinalize))
+    }
+
+    @discardableResult
+    private func applyAutoEndOutcome(
+        _ outcome: TrainingSessionLifecycle.AutoEndOutcome
+    ) -> TrainingSessionLifecycle.AutoEndOutcome {
+        switch outcome {
+        case .none:
+            return .none
+        case .unableToForceClose:
+            if !unableToForceClosePresented {
                 unableToForceClosePresented = true
             }
-            return
+            return .unableToForceClose
+        case .forceCloseFailed:
+            didFinalize = true
+            if engine.flow.mode == .replay {
+                replaySettlementFailed = true
+            } else {
+                finalizeFailed = true
+            }
+            return .forceCloseFailed
+        case .finalize:
+            didFinalize = true
+            routeEndOfSession()
+            return .finalize
         }
-        guard lifecycle.shouldAutoFinalize(didFinalize: didFinalize) else { return }
-        didFinalize = true
-        routeEndOfSession()
     }
 
     // MARK: - Task 5b Blocked Reconciliation & Unable-to-Force-Close Overlays

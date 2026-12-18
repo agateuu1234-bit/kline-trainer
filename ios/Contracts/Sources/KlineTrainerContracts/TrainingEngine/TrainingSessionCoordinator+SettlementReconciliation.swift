@@ -46,8 +46,15 @@ extension TrainingSessionCoordinator {
     }
 
     public func enterReadOnlyUnableToForceCloseView(engine: TrainingEngine) {
-        guard activeEngine === engine, engine.lastForceCloseFailure == .negativeCashOnForceClose else { return }
+        guard activeEngine === engine, engine.isTerminalNegativeCashOnForceClose else { return }
         isReadOnlyUnableToForceCloseView = true
+    }
+
+    func markAppearAutoEndEvaluatedIfNeeded(for engine: TrainingEngine) -> Bool {
+        let engineId = ObjectIdentifier(engine)
+        guard appearAutoEndEvaluatedEngineId != engineId else { return false }
+        appearAutoEndEvaluatedEngineId = engineId
+        return true
     }
 
     public func clearDiagnosticPendingTrainingIfMatches(casToken: PendingSlotCASToken) async throws -> Bool {

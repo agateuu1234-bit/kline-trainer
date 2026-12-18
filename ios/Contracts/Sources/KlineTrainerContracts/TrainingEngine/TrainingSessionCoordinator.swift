@@ -59,6 +59,7 @@ public final class TrainingSessionCoordinator {
     @ObservationIgnored var autosaveGeneration: UInt64 = 0
     @ObservationIgnored var isFinalizedOrDiscarded = false
     @ObservationIgnored var frozenSettlementRequest: FrozenSettlementRequest?
+    @ObservationIgnored var appearAutoEndEvaluatedEngineId: ObjectIdentifier?
     @ObservationIgnored private var ticksSinceAutosave = 0
     @ObservationIgnored var autosaveTickInterval = AUTOSAVE_TICK_INTERVAL {
         didSet { autosaveTickInterval = min(max(autosaveTickInterval, 1), AUTOSAVE_MAX_INTERVAL) }
@@ -280,6 +281,8 @@ public final class TrainingSessionCoordinator {
         resetAutosaveErrors()
         ticksSinceAutosave = 0
         isFinalizedOrDiscarded = false
+        isReadOnlyUnableToForceCloseView = false
+        appearAutoEndEvaluatedEngineId = nil
         frozenSettlementRequest = nil
         finalizeReconciliationOutcome = .idle
         reviewState.teardown()

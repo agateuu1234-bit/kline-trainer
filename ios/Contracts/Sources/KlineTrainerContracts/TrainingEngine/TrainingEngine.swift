@@ -1391,6 +1391,27 @@ public final class TrainingEngine {
         return isSettlementSafe
     }
 
+    /// 诊断是否处于「强平将致可用现金为负」阻断态：既认运行期已捕获的 `lastForceCloseFailure`，
+    /// 也认从持久化恢复的终盘 `.v3Versioned` 活跃持仓态（经纯函数 `prepareV3ForceClose` 派生，零状态变异）。
+    public var isTerminalNegativeCashOnForceClose: Bool {
+        if lastForceCloseFailure == .negativeCashOnForceClose {
+            return true
+        }
+        guard ledgerMode == .v3Versioned,
+              tick.globalTickIndex >= tick.maxTick,
+              flow.canBuySell(),
+              position.shares > 0 else {
+            return false
+        }
+        if case .failure(.negativeCashOnForceClose) = prepareV3ForceClose(
+            price: currentPrice,
+            tickAtClose: tick.globalTickIndex
+        ) {
+            return true
+        }
+        return false
+    }
+
     /// 终态结算安全谓词（codex plan R3/R4/R5）：持仓已平 **且** finalize 持久化用到的引擎级派生量全有限
     /// —— `currentTotalCapital`（→ totalCapital/profit）、`returnRate`（→ 收益率；`initialCapital` 极小如
     /// 1e-308 时 `(total-initial)/initial` 会溢出 inf，codex R5#2）、`drawdown`（→ maxDrawdown）。

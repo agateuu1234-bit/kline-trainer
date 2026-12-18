@@ -478,19 +478,244 @@ struct SettlementAndUITruthfulnessTests {
         #expect(try records.listRecords(limit: nil).isEmpty)
         #expect(ledger.authoritativeBalance == 8.0)
 
-        // 重新恢复后显式放弃本局 → 清理 pending 且仍不动周期余额
+        // 重新恢复（不手调 forceCloseManually）：直接派生无法强平诊断、无变异、可再次保存或显式放弃
         let engine2 = try #require(try await coord.resumePending())
-        _ = engine2.forceCloseManually()
         let lifecycle2 = TrainingSessionLifecycle(engine: engine2, coordinator: coord)
+        #expect(lifecycle2.isReadOnlyUnableToForceCloseView == false)
         #expect(lifecycle2.isUnableToForceClose == true)
+        #expect(lifecycle2.shouldAutoFinalize(didFinalize: false) == false)
+        #expect(lifecycle2.resolveAutoEnd(didFinalize: false) == .unableToForceClose)
+        #expect(engine2.position.shares == 100)
+        #expect(engine2.cashBalance == 2.0)
+        #expect(engine2.tradeOperations.count == 1)
         try await lifecycle2.discard()
         #expect(try pending.loadPending() == nil)
         #expect(ledger.authoritativeBalance == 8.0)
         #expect(try records.listRecords(limit: nil).isEmpty)
     }
 
+    @Test("resumed v1 Normal terminal open position closes once and deduplicates")
+    func resumedV1NormalTerminalOpen_closesOnceAndDeduplicates() async throws {
+        let candles = Self.makeM1Candles(count: 6, closeAtLast: 10.0)
+        let meta = TrainingSetMeta(stockCode: "000001", stockName: "平安银行", startDatetime: 1_735_781_460, endDatetime: 1_735_785_000)
+        let file = TrainingSetFile(
+            id: 1, filename: "000001_202501_m1.sqlite",
+            localURL: URL(fileURLWithPath: "/tmp/000001_202501_m1.sqlite"),
+            schemaVersion: 3, lastAccessedAt: 1, downloadedAt: 1
+        )
+        let ledgerOpen = InMemoryAppLedger(initialCapital: 1_010.0)
+        let recordsOpen = InMemoryRecordRepository(ledger: ledgerOpen)
+        let pendingOpen = InMemoryPendingTrainingRepository()
+        let openFinalization = InMemorySessionFinalizationPort(ledger: ledgerOpen, records: recordsOpen, pending: pendingOpen)
+        let cacheOpen = InMemoryCacheManager(pendingOwnerVerifier: RepositoryBackedPendingSlotVerifier(pendingTraining: pendingOpen))
+        cacheOpen._seedForTesting([file])
+        let settingsOpenDAO = AppRouterTests.CapitalDAO(capital: 1_010.0)
+        let settingsOpen = SettingsStore(settingsDAO: settingsOpenDAO)
+        ledgerOpen.attach(pending: pendingOpen, settingsDAO: settingsOpenDAO)
+        let openEpoch = ledgerOpen.activeEpoch()
+        let openBuyComm = 5.0
+        let openBuyTotal = 100.0 * 0.01 + openBuyComm
+        let openPos = PositionManager(shares: 100, averageCost: openBuyTotal / 100.0, totalInvested: openBuyTotal)
+        let openBuy = TradeOperation(
+            globalTick: 0, period: .m1, direction: .buy,
+            price: 0.01, shares: 100, positionTier: .tier1,
+            commission: openBuyComm, stampDuty: 0, totalCost: openBuyTotal, createdAt: 1_735_781_460
+        )
+        try pendingOpen.savePending(PendingTraining(
+            trainingSetFilename: "000001_202501_m1.sqlite",
+            trainingSetSchemaVersion: 3,
+            globalTickIndex: 5,
+            upperPeriod: .m60,
+            lowerPeriod: .daily,
+            positionData: try JSONEncoder().encode(openPos),
+            cashBalance: 1_010.0 - openBuyTotal,
+            feeSnapshot: FeeSnapshot(commissionRate: 0.0001, minCommissionEnabled: true),
+            tradeOperations: [openBuy],
+            drawings: [],
+            startedAt: 1_735_781_460,
+            accumulatedCapital: 1_010.0,
+            drawdown: DrawdownAccumulator(peakCapital: 2_004.0, maxDrawdown: 5.0),
+            sessionKey: "valid-open-term",
+            writerVersion: LedgerWriterVersion.v1ExactCash
+        ).withEpoch(id: openEpoch.id, revision: openEpoch.revision))
+        let coordOpen = TrainingSessionCoordinator(
+            dbFactory: PreviewTrainingSetDBFactory(meta: meta, candles: candles, schemaVersion: 3),
+            recordRepo: recordsOpen,
+            pendingRepo: pendingOpen,
+            pendingReplayRepo: InMemoryPendingReplayRepository(),
+            reviewArchiveRepo: InMemoryReviewArchiveRepository(),
+            finalization: openFinalization,
+            settingsDAO: settingsOpenDAO,
+            cache: cacheOpen,
+            settings: settingsOpen
+        )
+        let validEngine = try #require(try await coordOpen.resumePending())
+        let validLifecycle = TrainingSessionLifecycle(engine: validEngine, coordinator: coordOpen)
+        #expect(validLifecycle.isUnableToForceClose == false)
+        #expect(validLifecycle.resolveAutoEnd(didFinalize: false) == .finalize)
+        #expect(validEngine.position.shares == 0)
+        #expect(validEngine.tradeOperations.count == 2)
+        #expect(validLifecycle.resolveAutoEnd(didFinalize: true) == .none)
+        #expect(validEngine.tradeOperations.count == 2)
+        let settledId = try #require(try await validLifecycle.finalizeForSettlement())
+        #expect(settledId > 0)
+        #expect(try recordsOpen.listRecords(limit: nil).count == 1)
+    }
+
+    @Test("resumed v1 Replay unableToForceClose + ReadOnly + Review suppression")
+    func resumedV1ReplayUnableToForceClose_andReviewSuppressions() async throws {
+        let candles = Self.makeM1Candles(count: 6, closeAtLast: 10.0)
+        let meta = TrainingSetMeta(stockCode: "000001", stockName: "平安银行", startDatetime: 1_735_781_460, endDatetime: 1_735_785_000)
+        let file = TrainingSetFile(
+            id: 1, filename: "000001_202501_m1.sqlite",
+            localURL: URL(fileURLWithPath: "/tmp/000001_202501_m1.sqlite"),
+            schemaVersion: 3, lastAccessedAt: 1, downloadedAt: 1
+        )
+        let ledger = InMemoryAppLedger(initialCapital: 8.0)
+        let records = InMemoryRecordRepository(ledger: ledger)
+        let pending = InMemoryPendingTrainingRepository()
+        let replayRepo = InMemoryPendingReplayRepository()
+        let replayFinalization = InMemorySessionFinalizationPort(ledger: ledger, records: records, pending: pending)
+        let cache = InMemoryCacheManager(
+            pendingOwnerVerifier: RepositoryBackedPendingSlotVerifier(
+                pendingTraining: pending,
+                pendingReplay: replayRepo
+            )
+        )
+        cache._seedForTesting([file])
+        let settingsDAO = AppRouterTests.CapitalDAO(capital: 8.0)
+        let settings = SettingsStore(settingsDAO: settingsDAO)
+        ledger.attach(pending: pending, replay: replayRepo, settingsDAO: settingsDAO)
+
+        let unablePos = PositionManager(shares: 100, averageCost: 0.06, totalInvested: 6.0)
+        let lowCandles = Self.makeM1Candles(count: 6, closeAtLast: 0.01)
+        let unableBuy = TradeOperation(
+            globalTick: 0, period: .m1, direction: .buy,
+            price: 0.01, shares: 100, positionTier: .tier1,
+            commission: 5.0, stampDuty: 0, totalCost: 6.0, createdAt: 1_735_781_460
+        )
+        let lowEpoch = ledger.activeEpoch()
+        let lowRecord = TrainingRecord(
+            id: nil, trainingSetFilename: "000001_202501_m1.sqlite", trainingSetSchemaVersion: 3,
+            createdAt: 1_735_781_460, stockCode: "000001", stockName: "平安银行",
+            startYear: 2025, startMonth: 1, totalCapital: 8.0, profit: 0.0, returnRate: 0.0,
+            maxDrawdown: 0.0, buyCount: 0, sellCount: 0,
+            feeSnapshot: FeeSnapshot(commissionRate: 0.0001, minCommissionEnabled: true),
+            finalTick: 5, closingCash: 8.0, writerVersion: LedgerWriterVersion.v1ExactCash
+        ).withEpoch(id: lowEpoch.id, revision: lowEpoch.revision)
+        let (insertedLowId, _) = try replayFinalization.finalizeSession(
+            record: lowRecord, ops: [], drawings: [], sessionKey: "seed-low-source"
+        )
+        try replayRepo.saveReplay(
+            PendingReplay(
+                recordId: insertedLowId,
+                trainingSetFilename: "000001_202501_m1.sqlite",
+                trainingSetSchemaVersion: 3,
+                globalTickIndex: 5,
+                upperPeriod: .m60,
+                lowerPeriod: .daily,
+                positionData: try JSONEncoder().encode(unablePos),
+                cashBalance: 2.0,
+                feeSnapshot: FeeSnapshot(commissionRate: 0.0001, minCommissionEnabled: true),
+                tradeOperations: [unableBuy],
+                drawings: [],
+                startedAt: 1_735_781_500,
+                accumulatedCapital: 8.0,
+                drawdown: DrawdownAccumulator(peakCapital: 8.0, maxDrawdown: 5.0),
+                writerVersion: LedgerWriterVersion.v1ExactCash,
+                replaySessionKey: "replay-unable-fc"
+            )
+        )
+        let coordReplay = TrainingSessionCoordinator(
+            dbFactory: PreviewTrainingSetDBFactory(meta: meta, candles: lowCandles, schemaVersion: 3),
+            recordRepo: records,
+            pendingRepo: pending,
+            pendingReplayRepo: replayRepo,
+            reviewArchiveRepo: InMemoryReviewArchiveRepository(),
+            finalization: replayFinalization,
+            settingsDAO: settingsDAO,
+            cache: cache,
+            settings: settings
+        )
+        let replayEngine = try #require(try await coordReplay.resumePendingReplay(recordId: insertedLowId))
+        let replayLifecycle = TrainingSessionLifecycle(engine: replayEngine, coordinator: coordReplay)
+        #expect(replayLifecycle.isUnableToForceClose == true)
+        #expect(replayLifecycle.resolveAutoEnd(didFinalize: false) == .unableToForceClose)
+        #expect(replayEngine.position.shares == 100)
+        #expect(replayEngine.cashBalance == 2.0)
+
+        replayLifecycle.enterReadOnlyUnableToForceCloseView()
+        #expect(replayLifecycle.resolveAutoEnd(didFinalize: false) == .none)
+        await coordReplay.endSession()
+        #expect(coordReplay.isReadOnlyUnableToForceCloseView == false)
+
+        let reviewEngine = try await coordReplay.review(recordId: insertedLowId)
+        reviewEngine.jumpToEnd()
+        let reviewLifecycle = TrainingSessionLifecycle(engine: reviewEngine, coordinator: coordReplay)
+        #expect(reviewLifecycle.resolveAutoEnd(didFinalize: false) == .none)
+        _ = candles
+    }
+
+    @Test("resumed v1 zero-op terminal finalizes without synthetic trades")
+    func resumedV1ZeroOpTerminal_finalizesWithoutTrades() async throws {
+        let candles = Self.makeM1Candles(count: 6, closeAtLast: 10.0)
+        let meta = TrainingSetMeta(stockCode: "000001", stockName: "平安银行", startDatetime: 1_735_781_460, endDatetime: 1_735_785_000)
+        let file = TrainingSetFile(
+            id: 1, filename: "000001_202501_m1.sqlite",
+            localURL: URL(fileURLWithPath: "/tmp/000001_202501_m1.sqlite"),
+            schemaVersion: 3, lastAccessedAt: 1, downloadedAt: 1
+        )
+        let ledgerZero = InMemoryAppLedger(initialCapital: 1_010.0)
+        let recordsZero = InMemoryRecordRepository(ledger: ledgerZero)
+        let pendingZero = InMemoryPendingTrainingRepository()
+        let zeroFinalization = InMemorySessionFinalizationPort(ledger: ledgerZero, records: recordsZero, pending: pendingZero)
+        let cacheZero = InMemoryCacheManager(pendingOwnerVerifier: RepositoryBackedPendingSlotVerifier(pendingTraining: pendingZero))
+        cacheZero._seedForTesting([file])
+        let settingsZeroDAO = AppRouterTests.CapitalDAO(capital: 1_010.0)
+        let settingsZero = SettingsStore(settingsDAO: settingsZeroDAO)
+        ledgerZero.attach(pending: pendingZero, settingsDAO: settingsZeroDAO)
+        let zeroEpoch = ledgerZero.activeEpoch()
+        try pendingZero.savePending(PendingTraining(
+            trainingSetFilename: "000001_202501_m1.sqlite",
+            trainingSetSchemaVersion: 3,
+            globalTickIndex: 5,
+            upperPeriod: .m60,
+            lowerPeriod: .daily,
+            positionData: try JSONEncoder().encode(PositionManager()),
+            cashBalance: zeroEpoch.initialCapital,
+            feeSnapshot: FeeSnapshot(commissionRate: 0.0001, minCommissionEnabled: true),
+            tradeOperations: [],
+            drawings: [],
+            startedAt: 1_735_781_460,
+            accumulatedCapital: zeroEpoch.initialCapital,
+            drawdown: DrawdownAccumulator(peakCapital: zeroEpoch.initialCapital, maxDrawdown: 0),
+            sessionKey: "zero-op-term",
+            writerVersion: LedgerWriterVersion.v1ExactCash
+        ).withEpoch(id: zeroEpoch.id, revision: zeroEpoch.revision))
+        let coordZero = TrainingSessionCoordinator(
+            dbFactory: PreviewTrainingSetDBFactory(meta: meta, candles: candles, schemaVersion: 3),
+            recordRepo: recordsZero,
+            pendingRepo: pendingZero,
+            pendingReplayRepo: InMemoryPendingReplayRepository(),
+            reviewArchiveRepo: InMemoryReviewArchiveRepository(),
+            finalization: zeroFinalization,
+            settingsDAO: settingsZeroDAO,
+            cache: cacheZero,
+            settings: settingsZero
+        )
+        let zeroEngine = try #require(try await coordZero.resumePending())
+        let zeroLifecycle = TrainingSessionLifecycle(engine: zeroEngine, coordinator: coordZero)
+        #expect(zeroLifecycle.isUnableToForceClose == false)
+        #expect(zeroLifecycle.resolveAutoEnd(didFinalize: false) == .finalize)
+        #expect(zeroEngine.tradeOperations.isEmpty)
+        #expect(zeroLifecycle.resolveAutoEnd(didFinalize: true) == .none)
+        let zeroRecId = try #require(try await zeroLifecycle.finalizeForSettlement())
+        #expect(zeroRecId > 0)
+        #expect(try recordsZero.listRecords(limit: nil).count == 1)
+    }
+
     #if canImport(UIKit)
-    @Test("UIKit 集成：TrainingView 承载阻塞回执只读状态与强平异常视图无崩溃")
+    @Test("UIKit 集成：TrainingView 恢复 maxTick 无法强平态无需预调 forceCloseManually，onAppear 自动路由恢复卡且零误报")
     func uikitTrainingView_hostsBlockedReconciliationAndUnableToForceClose() async throws {
         let candles = Self.makeM1Candles(count: 6, closeAtLast: 0.01)
         let ledger = InMemoryAppLedger(initialCapital: 8.0)
@@ -545,9 +770,8 @@ struct SettlementAndUITruthfulnessTests {
             settings: settings
         )
         let engine = try #require(try await coord.resumePending())
-        _ = engine.forceCloseManually()
         let lifecycle = TrainingSessionLifecycle(engine: engine, coordinator: coord)
-        lifecycle.enterReadOnlyUnableToForceCloseView()
+        #expect(lifecycle.isUnableToForceClose == true)
 
         let view = TrainingView(
             lifecycle: lifecycle,
@@ -555,10 +779,23 @@ struct SettlementAndUITruthfulnessTests {
             onSessionEnded: { _ in },
             onReplaySettlement: { _ in }
         )
+        let appearOutcome = view.applyAppearAutoEndForTesting()
+        #expect(appearOutcome == .unableToForceClose)
+        #expect(engine.position.shares == 100)
+        #expect(engine.cashBalance == 2.0)
+        // Duplicate appear call is guarded and returns .none
+        #expect(view.applyAppearAutoEndForTesting() == .none)
+
         let host = UIHostingController(rootView: view)
         host.view.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
         host.view.layoutIfNeeded()
         #expect(host.view.bounds.height == 844)
+
+        lifecycle.enterReadOnlyUnableToForceCloseView()
+        let hostReadOnly = UIHostingController(rootView: view)
+        hostReadOnly.view.frame = CGRect(x: 0, y: 0, width: 375, height: 667)
+        hostReadOnly.view.layoutIfNeeded()
+        #expect(hostReadOnly.view.bounds.height == 667)
     }
     #endif
 }

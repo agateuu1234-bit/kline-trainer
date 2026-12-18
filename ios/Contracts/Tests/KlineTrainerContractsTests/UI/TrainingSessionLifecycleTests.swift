@@ -184,4 +184,21 @@ struct TrainingSessionLifecycleTests {
         let life = TrainingSessionLifecycle(engine: engine, coordinator: coord)
         await #expect(throws: AppError.self) { _ = try await life.replaySettlementRecord() }
     }
+
+    @Test("resolveAutoEnd: v2 at-end 保持现有终态调度，didFinalize 与 Review 均短路")
+    func resolveAutoEnd_preservesV2BehaviorAndGuardsDuplicatesAndReview() async throws {
+        let meta = TrainingSetMeta(stockCode: "X", stockName: "X", startDatetime: 1, endDatetime: 2)
+        let (coord, _, _, _) = try H.resumeCoordinator(meta: meta)
+        let engine = try #require(try await coord.resumePending())
+        let life = TrainingSessionLifecycle(engine: engine, coordinator: coord)
+        #expect(life.resolveAutoEnd(didFinalize: false) == .finalize)
+        #expect(life.resolveAutoEnd(didFinalize: true) == .none)
+
+        let (reviewCoord, records, _, _) = H.makeCoordinator(candles: H.validCandles())
+        let id = try Self.seedRecord(records)
+        let reviewEngine = try await reviewCoord.review(recordId: id)
+        reviewEngine.jumpToEnd()
+        let reviewLife = TrainingSessionLifecycle(engine: reviewEngine, coordinator: reviewCoord)
+        #expect(reviewLife.resolveAutoEnd(didFinalize: false) == .none)
+    }
 }

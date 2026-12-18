@@ -34,12 +34,19 @@ public struct TrainingSessionLifecycle {
     /// 抗矩阵/新模式漂移（code-review Task1 建议）。Review 固定末态 isAtEnd 恒真，靠此谓词为 false 抑制误结算。
     /// **Replay**：谓词 true → shouldAutoFinalize 同走真分支，但 `finalizeForSettlement` 因 `shouldSaveRecord()==false`
     /// 返 nil（不入账）；结算窗由顺位 11 据 engine 末态呈现（D13 / residual U2-R4）。纯函数 host 全测。
+    public enum AutoEndOutcome: Equatable, Sendable {
+        case none
+        case unableToForceClose
+        case finalize
+        case forceCloseFailed
+    }
+
     public var isReadOnlyUnableToForceCloseView: Bool {
         coordinator.isReadOnlyUnableToForceCloseView
     }
 
     public var isUnableToForceClose: Bool {
-        engine.lastForceCloseFailure == .negativeCashOnForceClose
+        engine.isTerminalNegativeCashOnForceClose
     }
 
     public func enterReadOnlyUnableToForceCloseView() {
@@ -52,6 +59,47 @@ public struct TrainingSessionLifecycle {
             && !didFinalize
             && !isUnableToForceClose
             && !isReadOnlyUnableToForceCloseView
+            && !isFinalizeBlockedPendingReconciliation
+    }
+
+    /// 终盘自动收口预检与调度（`.onAppear` 续局 + `.onChange` 抵末）：
+    /// `.review` / `didFinalize` / 只读态 / 阻塞核对态恒短路；
+    /// 符合条件的 `.v3Versioned` 有持仓终盘在调度结算前先走 `forceCloseManually()`，
+    /// 负数费用失败保持原子零变异并返回 `.unableToForceClose`，有效持仓则精确平仓一次并进入 `.finalize`。
+    @discardableResult
+    public func resolveAutoEnd(didFinalize: Bool) -> AutoEndOutcome {
+        guard isAtEnd,
+              engine.flow.shouldShowSettlement(),
+              !didFinalize,
+              !isReadOnlyUnableToForceCloseView,
+              !isFinalizeBlockedPendingReconciliation else {
+            return .none
+        }
+
+        if engine.ledgerMode == .v3Versioned && engine.position.shares > 0 {
+            guard engine.forceCloseManually() else {
+                return engine.lastForceCloseFailure == .negativeCashOnForceClose
+                    ? .unableToForceClose
+                    : .forceCloseFailed
+            }
+        }
+
+        if isUnableToForceClose {
+            return .unableToForceClose
+        }
+
+        guard shouldAutoFinalize(didFinalize: didFinalize) else {
+            return .none
+        }
+        return .finalize
+    }
+
+    @discardableResult
+    public func evaluateAppearAutoEndOnce(didFinalize: Bool) -> AutoEndOutcome {
+        guard coordinator.markAppearAutoEndEvaluatedIfNeeded(for: engine) else {
+            return .none
+        }
+        return resolveAutoEnd(didFinalize: didFinalize)
     }
 
     public var isFinalizeBlockedPendingReconciliation: Bool {
