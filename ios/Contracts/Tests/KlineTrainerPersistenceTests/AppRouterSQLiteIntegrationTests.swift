@@ -132,5 +132,105 @@ struct AppRouterSQLiteIntegrationTests {
             Issue.record("缺失 training_epochs 表应映射为 .otherError，而非 .dbCorrupted")
         }
     }
+
+    @Test("真实 AppContainer SQLite+FS：>20 保护组经 reset/deleteArchivedEpoch 退护无需重启即收敛并刷新首页与字节计数")
+    func appRouter_over20ProtectedSets_convergesWithoutRestartAfterResetOrPendingClear() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("RouterSQLite-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let backendURL = try #require(URL(string: "http://127.0.0.1"))
+        let cfg = AppConfig(
+            dbPath: dir.appendingPathComponent("app.sqlite"),
+            cacheRootDir: dir.appendingPathComponent("cache", isDirectory: true),
+            backendBaseURL: backendURL
+        )
+        try FileManager.default.createDirectory(at: cfg.cacheRootDir, withIntermediateDirectories: true)
+
+        let seedDB = try DefaultAppDB(dbPath: cfg.dbPath)
+        try seedDB.resetAllTrainingProgress(toCapital: 100_000)
+        let start1: Int64 = 1_700_000_000 + 86_400
+        let protectedName1 = "600001_\(start1).sqlite"
+        for i in 1...21 {
+            let startDT = 1_700_000_000 + Int64(i) * 86_400
+            let (src, cleanSrc) = try CacheDeletionTestSupport.makeHealthySqlite(
+                stockCode: String(format: "600%03d", i), schemaVersion: 2, startDatetime: startDT
+            )
+            defer { cleanSrc() }
+            let logicalName = i == 1 ? protectedName1 : "int_\(i).sqlite"
+            let dest = cfg.cacheRootDir.appendingPathComponent("\(i)__\(logicalName)")
+            try FileManager.default.copyItem(at: src, to: dest)
+            let mtime = Date(timeIntervalSince1970: TimeInterval(1_700_000_000 + i * 10))
+            try FileManager.default.setAttributes([.modificationDate: mtime], ofItemAtPath: dest.path)
+        }
+        let epoch1 = try seedDB.activeEpoch()
+        try seedDB.savePending(try CacheDeletionTestSupport.makePendingTraining(
+            filename: protectedName1, sessionKey: "sk-int-1", epoch: epoch1
+        ))
+
+        let container = try AppContainer(config: cfg, debugSeedFixtures: false)
+        await container.router.loadHome()
+        #expect(container.cache.listAvailable().count == 21)
+        #expect(container.router.homeContent.availableCacheCount == 21)
+
+        try await container.router.resetAllProgressAndReload()
+        #expect(container.cache.listAvailable().count == 20)
+        #expect(container.router.homeContent.availableCacheCount == 20)
+        #expect(!container.cache.listAvailable().contains { $0.filename == protectedName1 })
+
+        let appDB = try #require(container.db as? DefaultAppDB)
+        let recId = try CacheDeletionTestSupport.insertRecord(
+            appDB: appDB, filename: "int_2.sqlite", stockCode: "600002", createdAt: 500
+        )
+        try await container.router.updateInitialCapitalAndResetAndReload(250_000)
+        let archived = try #require(
+            container.router.epochs.first { $0.id == epoch1.id && $0.status == .archived }
+        )
+        try appDB.saveReplay(try CacheDeletionTestSupport.makePendingReplay(
+            recordId: recId, filename: "int_2.sqlite"
+        ))
+
+        let (extraSrc, cleanExtra) = try CacheDeletionTestSupport.makeHealthySqlite(
+            stockCode: "600099", schemaVersion: 2
+        )
+        defer { cleanExtra() }
+        let (extraSha, extraBytes) = try CacheDeletionTestSupport.sha256AndSize(of: extraSrc)
+        let extraRel = "objects/\(extraSha).sqlite"
+        try FileManager.default.copyItem(at: extraSrc, to: cfg.cacheRootDir.appendingPathComponent(extraRel))
+        _ = try appDB.commitPublication(
+            CachePublishCandidate(
+                logicalFilename: "int_extra.sqlite", schemaVersion: 2, contentSha256: extraSha,
+                storageRelPath: extraRel, byteSize: extraBytes, stockCode: "600099",
+                stockName: "测试600099", startDatetime: 1_700_000_000, endDatetime: 1_700_001_260,
+                source: .localDirect(trainingSetId: 199), maxCachedSets: 25
+            ),
+            allowLegacyPromotion: false,
+            activeReaderSha256s: []
+        )
+        await container.router.loadHome()
+        #expect(container.router.homeContent.availableCacheCount == 21)
+
+        await container.router.deleteArchivedEpoch(id: archived.id)
+        #expect(container.cache.listAvailable().count == 20)
+        #expect(container.router.homeContent.availableCacheCount == 20)
+
+        let firstFile = try #require(container.cache.listAvailable().first)
+        let singleOutcome = await container.router.deleteCachedSet(firstFile)
+        if case .deleted(let freedBytes) = singleOutcome {
+            #expect(freedBytes > 0)
+        } else {
+            Issue.record("expected .deleted with positive bytes, got \(singleOutcome)")
+        }
+        #expect(container.router.homeContent.availableCacheCount == 19)
+
+        let clearOutcome = await container.router.clearDeletableCachedSets()
+        #expect(clearOutcome.deletedCount == 19)
+        #expect(clearOutcome.skippedProtectedCount == 0)
+        #expect(clearOutcome.failedCount == 0)
+        #expect(clearOutcome.freedBytes > 0)
+        #expect(container.cache.listAvailable().isEmpty)
+        #expect(container.router.homeContent.availableCacheCount == 0)
+    }
 }
 #endif

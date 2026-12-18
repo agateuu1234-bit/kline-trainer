@@ -1101,21 +1101,12 @@ public final class InMemoryCacheManager: CacheManager, CacheLeaseProviding, Cach
         expectedSha256: String?,
         dbFactory: any TrainingSetDBFactory
     ) throws -> Bool {
-        let logicalKey = LogicalKey(filename: filename, schemaVersion: schemaVersion)
-        let (entry, sha): (TrainingSetFile, String) = try {
-            lock.lock(); defer { lock.unlock() }
-            guard let found = findAnyRetainedEntryLocked(filename: filename, schemaVersion: schemaVersion) else {
-                throw AppError.persistence(.ioError("corrupt_revalidation_missing_binding_retry"))
-            }
-            let s = found.contentSha256 ?? boundShaByLogicalKey[logicalKey] ?? Self.deriveSha256(for: found.localURL)
-            if let expectedSha256, s != expectedSha256 {
-                throw AppError.persistence(.ioError("corrupt_revalidation_rebound_retry"))
-            }
-            guard activeReaderCounts[s, default: 0] == 0 else {
-                throw AppError.persistence(.ioError("corrupt_revalidation_active_reader_retry"))
-            }
-            return (found, s)
-        }()
+        let entry = try lookupCorruptCandidateLocked(
+            filename: filename,
+            schemaVersion: schemaVersion,
+            expectedSha256: expectedSha256,
+            requireZeroActiveReaders: true
+        )
 
         let confirmedCorrupt = try Self.checkDiskFileIsCorrupt(
             entry: entry,
@@ -1127,13 +1118,13 @@ public final class InMemoryCacheManager: CacheManager, CacheLeaseProviding, Cach
         }
 
         lock.lock(); defer { lock.unlock() }
+        let logicalKey = LogicalKey(filename: filename, schemaVersion: schemaVersion)
         let key = StoreKey(id: entry.id, generationBucket: Self.generationBucket(for: entry.schemaVersion))
         let removedStore = store.removeValue(forKey: key) != nil
         let removedRejected = rejectedOnlyByLogicalKey.removeValue(forKey: logicalKey) != nil
         if removedStore || removedRejected {
             _deletedFilenames.append(entry.filename)
         }
-        _ = sha
         try? evictIfNeededLocked(excludingKey: nil)
         return true
     }
@@ -1237,7 +1228,7 @@ public final class InMemoryCacheManager: CacheManager, CacheLeaseProviding, Cach
               let existing = findInstalledEntryLocked(filename: logicalFilename, schemaVersion: schemaVersion) else {
             return .failed(.trainingSet(.fileNotFound))
         }
-        let sha = existing.contentSha256 ?? boundShaByLogicalKey[logicalKey] ?? Self.deriveSha256(for: existing.localURL)
+        let sha = resolvedShaLocked(for: existing, logicalKey: logicalKey)
         if let expectedSha256, sha != expectedSha256 {
             return .failed(.internalError(
                 module: "PR5b-InMemoryCacheManager",
@@ -1254,18 +1245,49 @@ public final class InMemoryCacheManager: CacheManager, CacheLeaseProviding, Cach
         boundShaByLogicalKey[logicalKey] = sha
         _deletedFilenames.append(existing.filename)
 
+        let freedBytes = isShaReferencedLocked(sha) ? 0 : CacheFileSizeReader.byteSize(at: existing.localURL)
+        return .deleted(freedBytes: freedBytes)
+    }
+
+    private func resolvedShaLocked(for entry: TrainingSetFile, logicalKey: LogicalKey) -> String {
+        entry.contentSha256 ?? boundShaByLogicalKey[logicalKey] ?? Self.deriveSha256(for: entry.localURL)
+    }
+
+    private func isShaReferencedLocked(_ sha: String) -> Bool {
         let hasOtherInstalled = store.values.contains { entry in
-            let entryKey = LogicalKey(filename: entry.filename, schemaVersion: entry.schemaVersion)
-            let entrySha = entry.contentSha256 ?? boundShaByLogicalKey[entryKey] ?? Self.deriveSha256(for: entry.localURL)
-            return entrySha == sha
+            resolvedShaLocked(
+                for: entry,
+                logicalKey: LogicalKey(filename: entry.filename, schemaVersion: entry.schemaVersion)
+            ) == sha
         }
         let hasRejected = rejectedOnlyByLogicalKey.contains { entryKey, entry in
-            let entrySha = entry.contentSha256 ?? boundShaByLogicalKey[entryKey] ?? Self.deriveSha256(for: entry.localURL)
-            return entrySha == sha
+            resolvedShaLocked(for: entry, logicalKey: entryKey) == sha
         }
-        let isStillReferenced = hasOtherInstalled || hasRejected || _protectedSha256s.contains(sha) || activeReaderCounts[sha, default: 0] > 0
-        let freedBytes = isStillReferenced ? 0 : CacheFileSizeReader.byteSize(at: existing.localURL)
-        return .deleted(freedBytes: freedBytes)
+        return hasOtherInstalled
+            || hasRejected
+            || _protectedSha256s.contains(sha)
+            || activeReaderCounts[sha, default: 0] > 0
+    }
+
+    private func lookupCorruptCandidateLocked(
+        filename: String,
+        schemaVersion: Int,
+        expectedSha256: String?,
+        requireZeroActiveReaders: Bool
+    ) throws -> TrainingSetFile {
+        lock.lock(); defer { lock.unlock() }
+        let logicalKey = LogicalKey(filename: filename, schemaVersion: schemaVersion)
+        guard let found = findAnyRetainedEntryLocked(filename: filename, schemaVersion: schemaVersion) else {
+            throw AppError.persistence(.ioError("corrupt_revalidation_missing_binding_retry"))
+        }
+        let sha = resolvedShaLocked(for: found, logicalKey: logicalKey)
+        if let expectedSha256, sha != expectedSha256 {
+            throw AppError.persistence(.ioError("corrupt_revalidation_rebound_retry"))
+        }
+        if requireZeroActiveReaders && activeReaderCounts[sha, default: 0] != 0 {
+            throw AppError.persistence(.ioError("corrupt_revalidation_active_reader_retry"))
+        }
+        return found
     }
 
     internal func confirmCorruptBeforeSplitSlotClear(
@@ -1274,18 +1296,12 @@ public final class InMemoryCacheManager: CacheManager, CacheLeaseProviding, Cach
         expectedSha256: String?,
         dbFactory: any TrainingSetDBFactory
     ) throws {
-        let logicalKey = LogicalKey(filename: filename, schemaVersion: schemaVersion)
-        let entry: TrainingSetFile = try {
-            lock.lock(); defer { lock.unlock() }
-            guard let found = findAnyRetainedEntryLocked(filename: filename, schemaVersion: schemaVersion) else {
-                throw AppError.persistence(.ioError("corrupt_revalidation_missing_binding_retry"))
-            }
-            let s = found.contentSha256 ?? boundShaByLogicalKey[logicalKey] ?? Self.deriveSha256(for: found.localURL)
-            if let expectedSha256, s != expectedSha256 {
-                throw AppError.persistence(.ioError("corrupt_revalidation_rebound_retry"))
-            }
-            return found
-        }()
+        let entry = try lookupCorruptCandidateLocked(
+            filename: filename,
+            schemaVersion: schemaVersion,
+            expectedSha256: expectedSha256,
+            requireZeroActiveReaders: false
+        )
         let confirmedCorrupt = try Self.checkDiskFileIsCorrupt(
             entry: entry,
             expectedSchemaVersion: schemaVersion,

@@ -84,12 +84,7 @@ extension DefaultFileSystemCacheManager: CacheDeletionPort {
         try queue.sync {
             let entries = try manifestStore.listInstalledBindings()
             guard !entries.isEmpty else {
-                return CacheClearOutcome(
-                    deletedCount: 0,
-                    skippedProtectedCount: 0,
-                    failedCount: 0,
-                    freedBytes: 0
-                )
+                return CacheClearOutcome(deletedCount: 0, skippedProtectedCount: 0, failedCount: 0, freedBytes: 0)
             }
 
             var deletedCount = 0
@@ -98,33 +93,29 @@ extension DefaultFileSystemCacheManager: CacheDeletionPort {
             var freedBytes: Int64 = 0
 
             for entry in entries {
-                do {
-                    let outcome = try deleteCachedBindingLocked(
-                        logicalFilename: entry.binding.logicalFilename,
-                        schemaVersion: entry.binding.schemaVersion,
-                        expectedSha256: entry.object.contentSha256,
-                        protectionFallback: protectionFallback
-                    )
-                    switch outcome {
-                    case .deleted(let bytes):
-                        deletedCount += 1
-                        freedBytes += bytes
-                    case .blockedByProtectionUnknown:
-                        if deletedCount == 0 && failedCount == 0 {
-                            return CacheClearOutcome(
-                                deletedCount: 0,
-                                skippedProtectedCount: entries.count,
-                                failedCount: 0,
-                                freedBytes: 0
-                            )
-                        }
-                        skippedProtectedCount += 1
-                    case .blockedByPending:
-                        skippedProtectedCount += 1
-                    case .notFound, .failed:
-                        failedCount += 1
+                let outcome = clearSingleBindingLocked(
+                    logicalFilename: entry.binding.logicalFilename,
+                    schemaVersion: entry.binding.schemaVersion,
+                    expectedSha256: entry.object.contentSha256,
+                    protectionFallback: protectionFallback
+                )
+                switch outcome {
+                case .deleted(let bytes):
+                    deletedCount += 1
+                    freedBytes += bytes
+                case .blockedByProtectionUnknown:
+                    if deletedCount == 0 && failedCount == 0 {
+                        return CacheClearOutcome(
+                            deletedCount: 0,
+                            skippedProtectedCount: entries.count,
+                            failedCount: 0,
+                            freedBytes: 0
+                        )
                     }
-                } catch {
+                    skippedProtectedCount += 1
+                case .blockedByPending:
+                    skippedProtectedCount += 1
+                case .notFound, .failed:
                     failedCount += 1
                 }
             }
@@ -135,6 +126,24 @@ extension DefaultFileSystemCacheManager: CacheDeletionPort {
                 failedCount: failedCount,
                 freedBytes: freedBytes
             )
+        }
+    }
+
+    private func clearSingleBindingLocked(
+        logicalFilename: String,
+        schemaVersion: Int,
+        expectedSha256: String,
+        protectionFallback: CacheTargetProtectionState
+    ) -> InternalDeleteOutcome {
+        do {
+            return try deleteCachedBindingLocked(
+                logicalFilename: logicalFilename,
+                schemaVersion: schemaVersion,
+                expectedSha256: expectedSha256,
+                protectionFallback: protectionFallback
+            )
+        } catch {
+            return .failed(AppError.persistence(.ioError(String(describing: error))))
         }
     }
 
@@ -156,23 +165,10 @@ extension DefaultFileSystemCacheManager: CacheDeletionPort {
             guard let unrefRelPath = result.unreferencedRelPath else {
                 return .deleted(freedBytes: 0)
             }
-            let targetURL = try CacheSHA256.resolveSafeCacheChild(
-                cacheRoot: cacheRoot,
-                relPath: unrefRelPath
+            let freedBytes = try unlinkObjectAfterManifestDeleteLocked(
+                relPath: unrefRelPath,
+                fallbackByteSize: result.objectByteSize
             )
-            let diskBytes = Self.regularFileByteSize(at: targetURL)
-            try invokeCrashHookLocked(.afterManifestDeleteBeforeUnlink)
-            var freedBytes: Int64 = 0
-            do {
-                let didUnlink = try CacheSHA256.unlinkIfExists(at: targetURL)
-                if didUnlink {
-                    freedBytes = diskBytes > 0 ? diskBytes : result.objectByteSize
-                }
-            } catch {
-                log.error(
-                    "cache unlink failed for \(unrefRelPath, privacy: .public): \(String(describing: error), privacy: .public)"
-                )
-            }
             return .deleted(freedBytes: freedBytes)
         case .notFound:
             return .notFound
@@ -185,6 +181,21 @@ extension DefaultFileSystemCacheManager: CacheDeletionPort {
                 module: "P5-cache",
                 detail: "expectedSha256 mismatch for \(logicalFilename) v\(schemaVersion)"
             ))
+        }
+    }
+
+    private func unlinkObjectAfterManifestDeleteLocked(relPath: String, fallbackByteSize: Int64) throws -> Int64 {
+        let targetURL = try CacheSHA256.resolveSafeCacheChild(cacheRoot: cacheRoot, relPath: relPath)
+        let diskBytes = Self.regularFileByteSize(at: targetURL)
+        try invokeCrashHookLocked(.afterManifestDeleteBeforeUnlink)
+        do {
+            let didUnlink = try CacheSHA256.unlinkIfExists(at: targetURL)
+            return didUnlink ? (diskBytes > 0 ? diskBytes : fallbackByteSize) : 0
+        } catch {
+            log.error(
+                "cache unlink failed for \(relPath, privacy: .public): \(String(describing: error), privacy: .public)"
+            )
+            return 0
         }
     }
 
