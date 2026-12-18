@@ -114,7 +114,12 @@ struct AppRouterTests {
         let dao = settingsDAO ?? CapitalDAO(capital: capital, initialCapital: initialCapital, loadErr: settingsLoadError)
         ledger.attach(pending: pending, replay: replay, review: review, settingsDAO: dao)
         let journal = InMemoryAcceptanceJournalDAO()
-        let cache = InMemoryCacheManager()
+        let cache = InMemoryCacheManager(
+            pendingOwnerVerifier: RepositoryBackedPendingSlotVerifier(
+                pendingTraining: pending,
+                pendingReplay: replay
+            )
+        )
         cache._seedForTesting(seedFiles)
         let settings = SettingsStore(settingsDAO: dao, resetPort: resetPort ?? ledger)
         let coordinator = TrainingSessionCoordinator(
@@ -451,5 +456,80 @@ extension AppRouterTests {
         #expect(errRouter.router.homeContent.hasConfigError == true)
         #expect(errRouter.router.homeContent.availableCacheCount == 0)
         #expect(errRouter.router.homeContent.cachePillText == "无缓存")
+    }
+
+    @Test("fileNotFound 路由恢复指引：startTraining 不虚假声称保留，continueTraining 保留原对局且不泄密")
+    func missingTrainingSetStartAndContinueRoutes() async throws {
+        let fresh = Self.makeRouter(seedFiles: [], seedRecords: [])
+        await fresh.router.startTraining()
+        #expect(fresh.router.activeTraining == nil)
+        #expect(fresh.router.operationPhase == .idle)
+        let freshMessage = try #require(fresh.router.errorMessage)
+        #expect(freshMessage.contains("离线缓存管理"))
+        #expect(!freshMessage.contains("保留"))
+        #expect(AppError.trainingSet(.fileNotFound).userMessage == "训练组文件不存在")
+        #expect(AppError.trainingSet(.fileNotFound).isRecoverable == false)
+
+        let resumeFixture = Self.makeRouter(seedFiles: [], seedRecords: [Self.record(id: 1)])
+        let pending = PendingTraining(
+            trainingSetFilename: "blind_secret_600519.sqlite",
+            trainingSetSchemaVersion: 2,
+            globalTickIndex: 1,
+            upperPeriod: .m60,
+            lowerPeriod: .daily,
+            positionData: try JSONEncoder().encode(PositionManager()),
+            cashBalance: 100_000,
+            feeSnapshot: FeeSnapshot(commissionRate: 0.0001, minCommissionEnabled: false),
+            tradeOperations: [],
+            lossy: LossyDrawingArray(elements: []),
+            startedAt: 1_700_000_000,
+            accumulatedCapital: 100_000,
+            drawdown: .initial,
+            sessionKey: "sk-missing-resume"
+        ).withEpoch(id: 1, revision: 1)
+        try resumeFixture.pending.savePending(pending)
+        await resumeFixture.router.loadHome()
+        await resumeFixture.router.continueTraining()
+        #expect(resumeFixture.router.activeTraining == nil)
+        #expect(resumeFixture.router.operationPhase == .idle)
+        let resumeMessage = try #require(resumeFixture.router.errorMessage)
+        #expect(resumeMessage.contains("保留"))
+        #expect(resumeMessage.contains("离线缓存管理"))
+        #expect(resumeMessage.contains("不保证"))
+        #expect(!resumeMessage.contains("blind_secret_600519"))
+        #expect(!resumeMessage.contains("600519"))
+        #expect(try resumeFixture.pending.loadPending() == pending)
+        #expect(try resumeFixture.records.listRecords(limit: nil).count == 1)
+    }
+
+    @Test("fileNotFound 路由恢复指引：review/replay 保留原记录且其它 AppError 保持原契约")
+    func missingTrainingSetReviewAndReplayRoutes() async throws {
+        let recordMissing = Self.makeRouter(seedFiles: [], seedRecords: [Self.record(id: 1)])
+        await recordMissing.router.loadHome()
+        await recordMissing.router.review(id: 1)
+        #expect(recordMissing.router.activeTraining == nil)
+        #expect(recordMissing.router.operationPhase == .idle)
+        let reviewMessage = try #require(recordMissing.router.errorMessage)
+        #expect(reviewMessage.contains("记录"))
+        #expect(reviewMessage.contains("保留"))
+        #expect(reviewMessage.contains("离线缓存管理"))
+        #expect(reviewMessage.contains("不保证"))
+        #expect(!reviewMessage.contains("set1.sqlite"))
+        #expect(try recordMissing.records.listRecords(limit: nil).count == 1)
+
+        recordMissing.router.clearError()
+        await recordMissing.router.replay(id: 1)
+        #expect(recordMissing.router.activeTraining == nil)
+        #expect(recordMissing.router.operationPhase == .idle)
+        let replayMessage = try #require(recordMissing.router.errorMessage)
+        #expect(replayMessage.contains("记录"))
+        #expect(replayMessage.contains("保留"))
+        #expect(replayMessage.contains("离线缓存管理"))
+        #expect(replayMessage.contains("不保证"))
+        #expect(try recordMissing.records.listRecords(limit: nil).count == 1)
+
+        recordMissing.router.clearError()
+        await recordMissing.router.review(id: 9999)
+        #expect(recordMissing.router.errorMessage == AppError.persistence(.dbCorrupted).userMessage)
     }
 }

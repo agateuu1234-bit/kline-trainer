@@ -7,6 +7,7 @@
 // 提供 run / runBatch / retryPendingConfirmations（启动孤儿确认恢复）。
 // 错误边界（M0.4 L659）：不接触私有错误，只消费 AppError。
 
+import CryptoKit
 import Foundation
 
 /// 客户端首选训练组 sqlite schema 版本（M0.1 共享常量，spec §11.3 L2202）。
@@ -124,7 +125,15 @@ public final class DownloadAcceptanceRunner: Sendable {
             case .confirmed:
                 return .confirmed(file)
             case .rejected(let e):                // 409/404 → 清本 lease cache 副本（lease-aware，13a-R2 defense-in-depth）
-                deleteCachedFileIfUnowned(trainingSetId: meta.id, sqliteLocalPath: file.localURL.path)
+                retractOrDeleteRejected(
+                    trainingSetId: meta.id,
+                    leaseId: leaseId,
+                    logicalFilename: file.filename,
+                    schemaVersion: file.schemaVersion,
+                    expectedSha256: file.contentSha256,
+                    sqliteLocalPath: file.localURL.path,
+                    lastError: e.userMessage
+                )
                 return .rejected(e)
             case .pending(let e):                 // 网络不确定 → 保留 cache 副本待重试
                 return .rejected(e)
@@ -207,8 +216,17 @@ public final class DownloadAcceptanceRunner: Sendable {
             let outcome = await attemptConfirm(trainingSetId: row.trainingSetId,
                                                leaseId: row.leaseId,
                                                sqliteLocalPath: row.sqliteLocalPath)
-            if case .rejected = outcome {        // 409/404 → 清孤儿 cache 副本（lease-aware，13a-R2）
-                deleteCachedFileIfUnowned(trainingSetId: row.trainingSetId, sqliteLocalPath: row.sqliteLocalPath)
+            if case .rejected(let e) = outcome {        // 409/404 → 清孤儿 cache 副本（lease-aware，13a-R2）
+                let resolved = Self.resolveTargetForRetract(row: row)
+                retractOrDeleteRejected(
+                    trainingSetId: row.trainingSetId,
+                    leaseId: row.leaseId,
+                    logicalFilename: resolved.filename,
+                    schemaVersion: resolved.schemaVersion,
+                    expectedSha256: row.contentSha256,
+                    sqliteLocalPath: row.sqliteLocalPath,
+                    lastError: e.userMessage
+                )
             }
             // confirmed / pending：journal 已更新；pending 保留文件
         }
@@ -228,7 +246,16 @@ public final class DownloadAcceptanceRunner: Sendable {
         meta: TrainingSetMetaItem,
         leaseId: String
     ) throws -> TrainingSetFile {
-        try cacheOwnershipLock.withLock {
+        if let publicationPort = cache as? any CachePublicationPort {
+            let sha256 = try Self.computeStreamingSha256(of: sqliteURL)
+            return try publicationPort.publishDownload(
+                sqliteURL: sqliteURL,
+                meta: meta,
+                leaseId: leaseId,
+                contentSha256: sha256
+            )
+        }
+        return try cacheOwnershipLock.withLock {
             let file = try cache.store(downloadedZip: sqliteURL, meta: meta)
             try journal.upsert(
                 trainingSetId: meta.id,
@@ -240,6 +267,72 @@ public final class DownloadAcceptanceRunner: Sendable {
             )
             return file
         }
+    }
+
+    private func retractOrDeleteRejected(
+        trainingSetId: Int,
+        leaseId: String,
+        logicalFilename: String,
+        schemaVersion: Int,
+        expectedSha256: String?,
+        sqliteLocalPath: String?,
+        lastError: String
+    ) {
+        if let publicationPort = cache as? any CachePublicationPort {
+            try? publicationPort.retractRejectedLease(
+                trainingSetId: trainingSetId,
+                leaseId: leaseId,
+                logicalFilename: logicalFilename,
+                schemaVersion: schemaVersion,
+                expectedSha256: expectedSha256,
+                lastError: lastError
+            )
+            return
+        }
+        deleteCachedFileIfUnowned(trainingSetId: trainingSetId, sqliteLocalPath: sqliteLocalPath)
+    }
+
+    private static func computeStreamingSha256(of fileURL: URL) throws -> String {
+        let handle: FileHandle
+        do {
+            handle = try FileHandle(forReadingFrom: fileURL)
+        } catch {
+            throw AppError.trainingSet(.fileNotFound)
+        }
+        defer { try? handle.close() }
+
+        var hasher = SHA256()
+        var totalBytes: Int64 = 0
+        do {
+            while let chunk = try autoreleasepool(invoking: { try handle.read(upToCount: 64 * 1024) }),
+                  !chunk.isEmpty {
+                hasher.update(data: chunk)
+                totalBytes += Int64(chunk.count)
+            }
+        } catch {
+            throw AppError.persistence(.ioError("sha256_read_failed"))
+        }
+        guard totalBytes > 0 else {
+            throw AppError.persistence(.dbCorrupted)
+        }
+        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+
+    private static func resolveTargetForRetract(row: AcceptanceJournalRow) -> (filename: String, schemaVersion: Int) {
+        if let fname = row.logicalFilename, !fname.isEmpty {
+            return (fname, row.schemaVersion ?? TRAINING_SET_SCHEMA_VERSION)
+        }
+        if let path = row.sqliteLocalPath, !path.isEmpty {
+            let last = URL(fileURLWithPath: path).lastPathComponent
+            let parts = last.components(separatedBy: "__")
+            if parts.count >= 3, parts[1].hasPrefix("v"), let ver = Int(parts[1].dropFirst()), ver >= 2 {
+                return (parts.dropFirst(2).joined(separator: "__"), ver)
+            }
+            if parts.count >= 2 {
+                return (parts.dropFirst().joined(separator: "__"), row.schemaVersion ?? 2)
+            }
+        }
+        return ("", row.schemaVersion ?? TRAINING_SET_SCHEMA_VERSION)
     }
 
     /// 仅当目标缓存路径已知且无任何存活 lease 占有同一 `(trainingSetId, sqliteLocalPath)` 时，才删除该副本。
@@ -277,19 +370,24 @@ public final class DownloadAcceptanceRunner: Sendable {
     /// 成功 → confirmed；409/404 → rejected；其余 → 停留 confirmPending。
     private func attemptConfirm(trainingSetId: Int, leaseId: String,
                                 sqliteLocalPath: String?) async -> ConfirmOutcome {
+        let usesPublicationPort = cache is any CachePublicationPort
         try? journal.upsert(trainingSetId: trainingSetId, leaseId: leaseId, state: .confirmPending,
-                            sqliteLocalPath: sqliteLocalPath, contentHash: nil, lastError: nil)
+                            sqliteLocalPath: usesPublicationPort ? nil : sqliteLocalPath,
+                            contentHash: nil, lastError: nil)
         do {
             try await api.confirmTrainingSet(id: trainingSetId, leaseId: leaseId)
             try? journal.upsert(trainingSetId: trainingSetId, leaseId: leaseId, state: .confirmed,
-                                sqliteLocalPath: sqliteLocalPath, contentHash: nil, lastError: nil)
+                                sqliteLocalPath: usesPublicationPort ? nil : sqliteLocalPath,
+                                contentHash: nil, lastError: nil)
             return .confirmed
         } catch {
             let e = Self.asAppError(error)
             switch e {
             case .network(.leaseExpired), .network(.leaseNotFound):
-                try? journal.upsert(trainingSetId: trainingSetId, leaseId: leaseId, state: .rejected,
-                                    sqliteLocalPath: nil, contentHash: nil, lastError: e.userMessage)
+                if !usesPublicationPort {
+                    try? journal.upsert(trainingSetId: trainingSetId, leaseId: leaseId, state: .rejected,
+                                        sqliteLocalPath: nil, contentHash: nil, lastError: e.userMessage)
+                }
                 return .rejected(e)
             default:
                 return .pending(e)   // 停留 confirmPending；本地文件保留
@@ -445,7 +543,15 @@ private extension DownloadAcceptanceRunner {
         case .confirmed:
             return .confirmed(file)
         case .rejected(let error):
-            deleteCachedFileIfUnowned(trainingSetId: meta.id, sqliteLocalPath: file.localURL.path)
+            retractOrDeleteRejected(
+                trainingSetId: meta.id,
+                leaseId: leaseId,
+                logicalFilename: file.filename,
+                schemaVersion: file.schemaVersion,
+                expectedSha256: file.contentSha256,
+                sqliteLocalPath: file.localURL.path,
+                lastError: error.userMessage
+            )
             return .failed(error)
         case .pending(let error):
             return .pendingConfirmation(file, error)

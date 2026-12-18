@@ -12,10 +12,12 @@ public struct TrainingSetFile: Equatable, Sendable {
     public let schemaVersion: Int
     public let lastAccessedAt: Int64
     public let downloadedAt: Int64
+    public let contentSha256: String?
 
     public init(
         id: Int, filename: String, localURL: URL,
-        schemaVersion: Int, lastAccessedAt: Int64, downloadedAt: Int64
+        schemaVersion: Int, lastAccessedAt: Int64, downloadedAt: Int64,
+        contentSha256: String? = nil
     ) {
         self.id = id
         self.filename = filename
@@ -23,6 +25,7 @@ public struct TrainingSetFile: Equatable, Sendable {
         self.schemaVersion = schemaVersion
         self.lastAccessedAt = lastAccessedAt
         self.downloadedAt = downloadedAt
+        self.contentSha256 = contentSha256
     }
 }
 

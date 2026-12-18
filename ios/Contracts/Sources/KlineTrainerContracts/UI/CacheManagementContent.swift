@@ -14,16 +14,21 @@ public enum CacheProtectionState: Equatable, Sendable {
     }
 }
 
-struct CacheProtectedTarget: Hashable, Sendable {
-    let filename: String
-    let schemaVersion: Int
+public struct CacheProtectedTarget: Hashable, Sendable {
+    public let filename: String
+    public let schemaVersion: Int
+
+    public init(filename: String, schemaVersion: Int) {
+        self.filename = filename
+        self.schemaVersion = schemaVersion
+    }
 }
 
-enum CacheTargetProtectionState: Equatable, Sendable {
+public enum CacheTargetProtectionState: Equatable, Sendable {
     case known(Set<CacheProtectedTarget>)
     case unknown
 
-    func isProtected(filename: String, schemaVersion: Int) -> Bool {
+    public func isProtected(filename: String, schemaVersion: Int) -> Bool {
         switch self {
         case .known(let targets):
             return targets.contains(CacheProtectedTarget(filename: filename, schemaVersion: schemaVersion))
@@ -32,7 +37,7 @@ enum CacheTargetProtectionState: Equatable, Sendable {
         }
     }
 
-    var filenameState: CacheProtectionState {
+    public var filenameState: CacheProtectionState {
         switch self {
         case .known(let targets): return .known(Set(targets.map(\.filename)))
         case .unknown: return .unknown
@@ -203,11 +208,11 @@ public struct CacheClearOutcome: Equatable, Sendable {
         case (false, false):
             return "已清空 \(deletedCount) 组缓存，释放 \(freedText)"
         case (true, false):
-            return "已清空 \(deletedCount) 组（保留 \(skippedProtectedCount) 组进行中对局占用）"
+            return "已清空 \(deletedCount) 组，释放 \(freedText)（保留 \(skippedProtectedCount) 组进行中对局占用）"
         case (false, true):
-            return "已清理 \(deletedCount) 组，\(failedCount) 组清理失败"
+            return "已清理 \(deletedCount) 组，释放 \(freedText)，\(failedCount) 组清理失败"
         case (true, true):
-            return "已清理 \(deletedCount) 组（保留 \(skippedProtectedCount) 组进行中对局占用，\(failedCount) 组失败）"
+            return "已清理 \(deletedCount) 组，释放 \(freedText)（保留 \(skippedProtectedCount) 组进行中对局占用，\(failedCount) 组失败）"
         }
     }
 }
@@ -273,5 +278,14 @@ public enum CacheManagementContent {
             protectedCount: protectedCount,
             deletableCount: max(0, items.count - protectedCount)
         )
+    }
+
+    public static func inventorySchemaLabel(for items: [CachedSetDisplayItem]) -> String {
+        let versions = Array(Set(items.map(\.file.schemaVersion).filter { $0 > 0 })).sorted()
+        guard !versions.isEmpty else {
+            return ".sqlite"
+        }
+        let versionText = versions.map { "v\($0)" }.joined(separator: " / ")
+        return "\(versionText) · .sqlite"
     }
 }

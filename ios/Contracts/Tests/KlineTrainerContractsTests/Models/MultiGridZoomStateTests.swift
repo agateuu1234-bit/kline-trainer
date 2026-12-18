@@ -303,7 +303,13 @@ struct MultiGridZoomEngineTests {
         let ledger = InMemoryAppLedger(initialCapital: 100_000)
         let records = InMemoryRecordRepository(ledger: ledger)
         let pending = InMemoryPendingTrainingRepository()
-        let cache = InMemoryCacheManager()
+        let replay = InMemoryPendingReplayRepository()
+        let cache = InMemoryCacheManager(
+            pendingOwnerVerifier: RepositoryBackedPendingSlotVerifier(
+                pendingTraining: pending,
+                pendingReplay: replay
+            )
+        )
         cache._seedForTesting([TrainingSessionCoordinatorConstructionTests.cachedFile(id: 1, filename: "set.sqlite")])
 
         var customSettings = AppSettings.default
@@ -318,7 +324,7 @@ struct MultiGridZoomEngineTests {
             dbFactory: PreviewTrainingSetDBFactory(candles: candles),
             recordRepo: records,
             pendingRepo: pending,
-            pendingReplayRepo: InMemoryPendingReplayRepository(),
+            pendingReplayRepo: replay,
             reviewArchiveRepo: InMemoryReviewArchiveRepository(),
             finalization: InMemorySessionFinalizationPort(ledger: ledger, records: records, pending: pending),
             settingsDAO: dao,

@@ -97,11 +97,11 @@ struct CoordinatorDiskEvictionRedlineTests {
         let cacheRoot = CacheFixture.makeTempCacheRoot()
         defer { CacheFixture.cleanup(cacheRoot) }
 
-        let cache = DefaultFileSystemCacheManager(cacheRoot: cacheRoot)
+        let appDB = try DefaultAppDB(dbPath: appDBURL)
+        let cache = try DefaultFileSystemCacheManager(cacheRoot: cacheRoot, manifestStore: appDB)
         let (storedFile, cleanupSqlite) = try Self.makeHealthyTrainingSetFile(in: cache)
         defer { cleanupSqlite() }
 
-        let appDB = try DefaultAppDB(dbPath: appDBURL)
         try appDB.resetAllTrainingProgress(toCapital: 100_000)
         let recordId = try Self.seedRecord(appDB: appDB, filename: storedFile.filename)
 
@@ -134,11 +134,11 @@ struct CoordinatorDiskEvictionRedlineTests {
         let cacheRoot = CacheFixture.makeTempCacheRoot()
         defer { CacheFixture.cleanup(cacheRoot) }
 
-        let cache = DefaultFileSystemCacheManager(cacheRoot: cacheRoot)
+        let appDB = try DefaultAppDB(dbPath: appDBURL)
+        let cache = try DefaultFileSystemCacheManager(cacheRoot: cacheRoot, manifestStore: appDB)
         let (storedFile, cleanupSqlite) = try Self.makeHealthyTrainingSetFile(in: cache)
         defer { cleanupSqlite() }
 
-        let appDB = try DefaultAppDB(dbPath: appDBURL)
         try appDB.resetAllTrainingProgress(toCapital: 100_000)
         let recordId = try Self.seedRecord(appDB: appDB, filename: storedFile.filename, stockCode: "600001")
 
@@ -175,11 +175,11 @@ struct CoordinatorDiskEvictionRedlineTests {
         let cacheRoot = CacheFixture.makeTempCacheRoot()
         defer { CacheFixture.cleanup(cacheRoot) }
 
-        let cache = DefaultFileSystemCacheManager(cacheRoot: cacheRoot)
+        let appDB = try DefaultAppDB(dbPath: appDBURL)
+        let cache = try DefaultFileSystemCacheManager(cacheRoot: cacheRoot, manifestStore: appDB)
         let (storedFile, cleanupSqlite) = try Self.makeHealthyTrainingSetFile(in: cache)
         defer { cleanupSqlite() }
 
-        let appDB = try DefaultAppDB(dbPath: appDBURL)
         try appDB.resetAllTrainingProgress(toCapital: 100_000)
         let recordId = try Self.seedRecord(appDB: appDB, filename: storedFile.filename, stockCode: "600001")
 
@@ -209,11 +209,11 @@ struct CoordinatorDiskEvictionRedlineTests {
         let cacheRoot = CacheFixture.makeTempCacheRoot()
         defer { CacheFixture.cleanup(cacheRoot) }
 
-        let cache = DefaultFileSystemCacheManager(cacheRoot: cacheRoot)
+        let appDB = try DefaultAppDB(dbPath: appDBURL)
+        let cache = try DefaultFileSystemCacheManager(cacheRoot: cacheRoot, manifestStore: appDB)
         let (healthyFile, cleanupHealthy) = try Self.makeHealthyTrainingSetFile(in: cache)
         defer { cleanupHealthy() }
 
-        let appDB = try DefaultAppDB(dbPath: appDBURL)
         try appDB.resetAllTrainingProgress(toCapital: 100_000)
         let coord = Self.makeCoordinator(appDB: appDB, cache: cache)
         let seededEngine = try await coord.startNewNormalSession()
@@ -305,11 +305,11 @@ struct CoordinatorDiskEvictionRedlineTests {
         let cacheRoot = CacheFixture.makeTempCacheRoot()
         defer { CacheFixture.cleanup(cacheRoot) }
 
-        let cache = DefaultFileSystemCacheManager(cacheRoot: cacheRoot)
+        let appDB = try DefaultAppDB(dbPath: appDBURL)
+        let cache = try DefaultFileSystemCacheManager(cacheRoot: cacheRoot, manifestStore: appDB)
         let (healthyFile, cleanupHealthy) = try Self.makeHealthyTrainingSetFile(in: cache)
         defer { cleanupHealthy() }
 
-        let appDB = try DefaultAppDB(dbPath: appDBURL)
         try appDB.resetAllTrainingProgress(toCapital: 100_000)
         let coord = Self.makeCoordinator(appDB: appDB, cache: cache)
         let seededEngine = try await coord.startNewNormalSession()
@@ -464,7 +464,13 @@ struct CoordinatorDiskEvictionRedlineTests {
             drawdown: DrawdownAccumulator(peakCapital: 100_000, maxDrawdown: 0),
             sessionKey: "shared-corrupt-session"
         ).withEpoch(id: 1, revision: 1))
-        let memCache = InMemoryCacheManager()
+        let memReplay = InMemoryPendingReplayRepository()
+        let memCache = InMemoryCacheManager(
+            pendingOwnerVerifier: RepositoryBackedPendingSlotVerifier(
+                pendingTraining: memPending,
+                pendingReplay: memReplay
+            )
+        )
         memCache._seedForTesting([
             TrainingSetFile(id: 1, filename: "shared_corrupt.sqlite",
                             localURL: URL(fileURLWithPath: "/tmp/shared_corrupt.sqlite"),
@@ -473,7 +479,6 @@ struct CoordinatorDiskEvictionRedlineTests {
                             localURL: URL(fileURLWithPath: "/tmp/healthy_sibling.sqlite"),
                             schemaVersion: 2, lastAccessedAt: 1, downloadedAt: 1),
         ])
-        let memReplay = InMemoryPendingReplayRepository()
         let memReviewArchive = InMemoryReviewArchiveRepository()
         let memSettingsDAO = InMemorySettingsDAO()
         ledger.attach(
@@ -652,10 +657,10 @@ struct CoordinatorDiskEvictionRedlineTests {
             let cacheRoot = CacheFixture.makeTempCacheRoot()
             defer { CacheFixture.cleanup(cacheRoot) }
 
-            let cache = DefaultFileSystemCacheManager(cacheRoot: cacheRoot)
+            let appDB = try DefaultAppDB(dbPath: appDBURL)
+            let cache = try DefaultFileSystemCacheManager(cacheRoot: cacheRoot, manifestStore: appDB)
             let (healthyFile, cleanupHealthy) = try Self.makeHealthyTrainingSetFile(in: cache)
             defer { cleanupHealthy() }
-            let appDB = try DefaultAppDB(dbPath: appDBURL)
             try appDB.resetAllTrainingProgress(toCapital: 100_000)
             let coord = Self.makeCoordinator(appDB: appDB, cache: cache)
             try await seedNormalPendingOnly(coord: coord)
@@ -700,10 +705,10 @@ struct CoordinatorDiskEvictionRedlineTests {
             let cacheRoot = CacheFixture.makeTempCacheRoot()
             defer { CacheFixture.cleanup(cacheRoot) }
 
-            let cache = DefaultFileSystemCacheManager(cacheRoot: cacheRoot)
+            let appDB = try DefaultAppDB(dbPath: appDBURL)
+            let cache = try DefaultFileSystemCacheManager(cacheRoot: cacheRoot, manifestStore: appDB)
             let (healthyFile, cleanupHealthy) = try Self.makeHealthyTrainingSetFile(in: cache)
             defer { cleanupHealthy() }
-            let appDB = try DefaultAppDB(dbPath: appDBURL)
             try appDB.resetAllTrainingProgress(toCapital: 100_000)
             let coord = Self.makeCoordinator(appDB: appDB, cache: cache)
             try await seedNormalPendingOnly(coord: coord)
@@ -806,7 +811,12 @@ struct CoordinatorDiskEvictionRedlineTests {
             accumulatedCapital: 100_000,
             drawdown: DrawdownAccumulator(peakCapital: 100_000, maxDrawdown: 0)
         ))
-        let memCache = InMemoryCacheManager()
+        let memCache = InMemoryCacheManager(
+            pendingOwnerVerifier: RepositoryBackedPendingSlotVerifier(
+                pendingTraining: memPending,
+                pendingReplay: memReplay
+            )
+        )
         memCache._seedForTesting([
             TrainingSetFile(id: 1, filename: "shared_corrupt.sqlite",
                             localURL: URL(fileURLWithPath: "/tmp/shared_corrupt.sqlite"),
@@ -931,7 +941,8 @@ struct CoordinatorDiskEvictionRedlineTests {
         let cacheRoot = CacheFixture.makeTempCacheRoot()
         defer { CacheFixture.cleanup(cacheRoot) }
 
-        let cache = DefaultFileSystemCacheManager(cacheRoot: cacheRoot)
+        let appDB = try DefaultAppDB(dbPath: appDBURL)
+        let cache = try DefaultFileSystemCacheManager(cacheRoot: cacheRoot, manifestStore: appDB)
 
         // 先构造并存入 9 周期合法 v3 文件（id=142, filename="shared_gen.zip"）
         var v3Opts = TrainingSetSQLiteFixture.ConfigOptions()
@@ -969,7 +980,6 @@ struct CoordinatorDiskEvictionRedlineTests {
             )
         )
 
-        let appDB = try DefaultAppDB(dbPath: appDBURL)
         try appDB.resetAllTrainingProgress(toCapital: 100_000)
         let coord = Self.makeCoordinator(appDB: appDB, cache: cache)
         let seededEngine = try await coord.startNewNormalSession()
@@ -1119,7 +1129,8 @@ struct CoordinatorDiskEvictionRedlineTests {
         let cacheRoot = CacheFixture.makeTempCacheRoot()
         defer { CacheFixture.cleanup(cacheRoot) }
 
-        let cache = DefaultFileSystemCacheManager(cacheRoot: cacheRoot)
+        let appDB = try DefaultAppDB(dbPath: appDBURL)
+        let cache = try DefaultFileSystemCacheManager(cacheRoot: cacheRoot, manifestStore: appDB)
         let (v3SQLiteURL, cleanupV3) = try TrainingSetSQLiteFixture.make(
             Self.makeV3FixtureOptions(stockName: stockName)
         )
@@ -1136,7 +1147,6 @@ struct CoordinatorDiskEvictionRedlineTests {
             )
         )
 
-        let appDB = try DefaultAppDB(dbPath: appDBURL)
         try appDB.resetAllTrainingProgress(toCapital: 100_000)
         let coord = Self.makeCoordinator(appDB: appDB, cache: cache)
         let engine = try await coord.startNewNormalSession()

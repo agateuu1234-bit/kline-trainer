@@ -129,7 +129,7 @@ public final class AppRouter {
             activeTraining = ActiveTraining(lifecycle: TrainingSessionLifecycle(engine: engine, coordinator: coordinator))
             operationPhase = .activeSession
         } catch {
-            setError(error)
+            setLaunchError(error, route: .startNew)
             transitionToIdleAndRefreshAnalyticsIfNeeded()
         }
     }
@@ -146,7 +146,7 @@ public final class AppRouter {
                 transitionToIdleAndRefreshAnalyticsIfNeeded()
             }
         } catch {
-            setError(error)
+            setLaunchError(error, route: .resumePending)
             transitionToIdleAndRefreshAnalyticsIfNeeded()
         }
     }
@@ -174,7 +174,7 @@ public final class AppRouter {
             operationPhase = .activeSession
         } catch {
             refreshHomePreservingSnapshotOnError()
-            setError(error)
+            setLaunchError(error, route: .recordAction)
             transitionToIdleAndRefreshAnalyticsIfNeeded()
         }
     }
@@ -196,7 +196,7 @@ public final class AppRouter {
             operationPhase = .activeSession
         } catch {
             refreshHomePreservingSnapshotOnError()
-            setError(error)
+            setLaunchError(error, route: .recordAction)
             transitionToIdleAndRefreshAnalyticsIfNeeded()
         }
     }
@@ -320,10 +320,31 @@ public final class AppRouter {
         }
     }
 
+    private enum MissingTrainingSetRoute {
+        case startNew
+        case resumePending
+        case recordAction
+    }
+
     public func clearError() { errorMessage = nil }
 
     func setError(_ error: Error) {
         errorMessage = (error as? AppError)?.userMessage ?? "操作失败"
+    }
+
+    private func setLaunchError(_ error: Error, route: MissingTrainingSetRoute) {
+        if let appError = error as? AppError, appError == .trainingSet(.fileNotFound) {
+            switch route {
+            case .startNew:
+                errorMessage = "本地暂无可用训练组文件，请前往离线缓存管理下载后再试"
+            case .resumePending:
+                errorMessage = "训练组文件缺失且原对局已保留，请前往离线缓存管理，取得匹配训练组后再试（批量下载为随机分配，不保证取回指定原文件）"
+            case .recordAction:
+                errorMessage = "训练组文件缺失且原记录已保留，请前往离线缓存管理，取得匹配训练组后再试（批量下载为随机分配，不保证取回指定原文件）"
+            }
+            return
+        }
+        setError(error)
     }
 }
 
@@ -340,17 +361,32 @@ extension AppRouter: CacheManagementService {
 
     public func deleteCachedSet(_ file: TrainingSetFile) async -> CacheDeleteOutcome {
         guard activeTraining == nil else { return .blockedByActiveTraining }
-        switch coordinator.inspectCacheTargetProtection() {
-        case .unknown:
-            return .blockedByProtectionUnknown
-        case .known(let protectedTargets):
-            let target = CacheProtectedTarget(filename: file.filename, schemaVersion: file.schemaVersion)
-            guard !protectedTargets.contains(target) else {
-                return .blockedByPending
-            }
-        }
+        let fallbackProtection = coordinator.inspectCacheTargetProtection()
         let cacheManager = self.cache
         let outcome = await Task.detached(priority: .userInitiated) {
+            if let deletionPort = cacheManager as? any CacheDeletionPort {
+                do {
+                    return try deletionPort.deleteCachedBinding(
+                        logicalFilename: file.filename,
+                        schemaVersion: file.schemaVersion,
+                        expectedSha256: file.contentSha256,
+                        protectionFallback: fallbackProtection
+                    )
+                } catch {
+                    let appError = (error as? AppError)
+                        ?? .internalError(module: "AppRouter", detail: String(describing: error))
+                    return CacheDeleteOutcome.failed(appError)
+                }
+            }
+            switch fallbackProtection {
+            case .unknown:
+                return .blockedByProtectionUnknown
+            case .known(let protectedTargets):
+                let target = CacheProtectedTarget(filename: file.filename, schemaVersion: file.schemaVersion)
+                guard !protectedTargets.contains(target) else {
+                    return .blockedByPending
+                }
+            }
             let freedBytes = CacheFileSizeReader.byteSize(at: file.localURL)
             do {
                 try cacheManager.delete(file)
@@ -377,51 +413,57 @@ extension AppRouter: CacheManagementService {
                 blockedByActiveTraining: true
             )
         }
+        let fallbackProtection = coordinator.inspectCacheTargetProtection()
         let cacheManager = self.cache
-        let files = await Task.detached(priority: .userInitiated) { [cacheManager] in
-            cacheManager.listAvailable()
-        }.value
-        guard activeTraining == nil else {
+        let outcome = await Task.detached(priority: .userInitiated) {
+            if let deletionPort = cacheManager as? any CacheDeletionPort {
+                do {
+                    return try deletionPort.clearDeletableCachedBindings(
+                        protectionFallback: fallbackProtection
+                    )
+                } catch {
+                    let count = cacheManager.listAvailable().count
+                    return CacheClearOutcome(
+                        deletedCount: 0,
+                        skippedProtectedCount: 0,
+                        failedCount: max(1, count),
+                        freedBytes: 0
+                    )
+                }
+            }
+            let files = cacheManager.listAvailable()
+            guard case .known(let protectedTargets) = fallbackProtection else {
+                return CacheClearOutcome(
+                    deletedCount: 0,
+                    skippedProtectedCount: files.count,
+                    failedCount: 0,
+                    freedBytes: 0
+                )
+            }
+            let deletable = files.filter {
+                !protectedTargets.contains(CacheProtectedTarget(filename: $0.filename, schemaVersion: $0.schemaVersion))
+            }
+            let skippedCount = files.count - deletable.count
+            guard !deletable.isEmpty else {
+                return CacheClearOutcome(
+                    deletedCount: 0,
+                    skippedProtectedCount: skippedCount,
+                    failedCount: 0,
+                    freedBytes: 0
+                )
+            }
+            let summary = Self.deleteBatch(deletable, using: cacheManager)
             return CacheClearOutcome(
-                deletedCount: 0,
-                skippedProtectedCount: 0,
-                failedCount: 0,
-                freedBytes: 0,
-                blockedByActiveTraining: true
-            )
-        }
-        guard case .known(let protectedTargets) = coordinator.inspectCacheTargetProtection() else {
-            return CacheClearOutcome(
-                deletedCount: 0,
-                skippedProtectedCount: files.count,
-                failedCount: 0,
-                freedBytes: 0
-            )
-        }
-        let deletable = files.filter {
-            !protectedTargets.contains(CacheProtectedTarget(filename: $0.filename, schemaVersion: $0.schemaVersion))
-        }
-        let skippedCount = files.count - deletable.count
-        guard !deletable.isEmpty else {
-            return CacheClearOutcome(
-                deletedCount: 0,
+                deletedCount: summary.deletedCount,
                 skippedProtectedCount: skippedCount,
-                failedCount: 0,
-                freedBytes: 0
+                failedCount: summary.failedCount,
+                freedBytes: summary.freedBytes
             )
-        }
-        let summary = await Task.detached(priority: .userInitiated) {
-            Self.deleteBatch(deletable, using: cacheManager)
         }.value
-        if summary.deletedCount > 0 {
+        if outcome.deletedCount > 0 {
             await loadHome()
         }
-        return CacheClearOutcome(
-            deletedCount: summary.deletedCount,
-            skippedProtectedCount: skippedCount,
-            failedCount: summary.failedCount,
-            freedBytes: summary.freedBytes
-        )
+        return outcome
     }
 
     nonisolated private static func deleteBatch(

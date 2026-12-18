@@ -71,10 +71,10 @@ final class M01MatrixSyncGuardTests: XCTestCase {
         let m01Rows = Self.normalizedMatrixRows(Self.rows(try matrixSection()))
         let modulesRows = Self.normalizedMatrixRows(Self.rows(try modulesMatrixSection()))
         let expected: [String: String] = [
-            "`CONTRACT_VERSION`（顶层标识）": "`\"1.24\"`",
+            "`CONTRACT_VERSION`（顶层标识）": "`\"1.25\"`",
             "PostgreSQL schema（`schema.sql` migration id）": "`0011_sync_state_stream`",
             "训练组 SQLite `PRAGMA user_version`": "`3`",
-            "app.sqlite GRDB migration": "`0012_v1.19_trainingset_clock`",
+            "app.sqlite GRDB migration": "`0013_v1.25_immutable_cache_manifest`",
             "Swift 模型版本（`M0.3`）": "`1.6`",
             "`P2 journal states` enum": "`v2`",
         ]

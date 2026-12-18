@@ -1674,3 +1674,4 @@ ssh $NAS "$DIR/2026-08-24-qmt-nas-expose.sh boot-guard-status"
 - 这 3 组数据是在**本地副本上做了临时转换**后生成的、**不是**走生产流水线产出的（历史 3 样本阶段，当时残留 `W1-R2` 只能标「部分满足」）。
 - **2026-12-05 更新（`W1-R2` 正式关闭）**：NAS 已导入 100 股实源生产路径 Bundle（`bundle-pilot-real-20261205`）并完成 `0006` 后 iPhone 真机端到端验收（`20 sent / 80 unsent`，见 `docs/acceptance/2026-12-05-nas-100-bundle-import-and-device-acceptance.md`），**`W1-R2` 已正式关闭（`CLOSED 2026-12-05`）**；本手册中 `total_rows = 3` 的 `P12 #4` / `P15` 严格 3 行契约仅适用于历史 3 样本阶段。**`PR11-R1` 仍保持 `OPEN`**。
 - ⚠️ 顺带更正一句常被引用的旧说法：生产路径上那两个缺陷（导出日志里周期列写 `1d` 而代码只认 `daily`，日线被静默跳过；一只股的坏行让整份日志读不了）**已经在 2026-08-24 由 PR #173 修掉了**。但这不改变上一条 —— 这 3 组数据**没有**在修复后的生产路径上重跑过，「生产流水线现在能跑通」仍需另行验证。
+- **WP-A10 兼容性注记（`CONTRACT_VERSION = "1.25"`）**：WP-A10 仅在 iOS 本地 `app.sqlite` 新增 additive GRDB migration `0013_v1.25_immutable_cache_manifest`（`PRAGMA user_version = 11`），并将顶层 `CONTRACT_VERSION` 同步至 `"1.25"`；NAS 后端 PostgreSQL schema（`0011_sync_state_stream`）、OpenAPI（`1.9`）与 `P6b`（`332/332 PASS`）均保持不变。

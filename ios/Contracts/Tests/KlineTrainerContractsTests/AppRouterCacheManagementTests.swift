@@ -141,7 +141,12 @@ struct AppRouterCacheManagementTests {
         let records = InMemoryRecordRepository()
         let pending = InMemoryPendingTrainingRepository()
         let pendingReplay = InMemoryPendingReplayRepository()
-        let cache = InMemoryCacheManager()
+        let cache = InMemoryCacheManager(
+            pendingOwnerVerifier: RepositoryBackedPendingSlotVerifier(
+                pendingTraining: pending,
+                pendingReplay: pendingReplay
+            )
+        )
         cache._seedForTesting(files)
         let settings = SettingsStore(settingsDAO: AppRouterTests.CapitalDAO(capital: 100_000))
         let resolvedFactory = dbFactory ?? PreviewTrainingSetDBFactory(candles: AppRouterTests.validCandles())
@@ -341,10 +346,15 @@ struct AppRouterCacheManagementTests {
         let fV2 = TrainingSetFile(id: 1, filename: "shared.sqlite", localURL: v2URL, schemaVersion: 2, lastAccessedAt: 10, downloadedAt: 10)
         let fV3 = TrainingSetFile(id: 1, filename: "shared.sqlite", localURL: v3URL, schemaVersion: 3, lastAccessedAt: 20, downloadedAt: 20)
 
-        let cache = InMemoryCacheManager()
-        cache._seedForTesting([fV2, fV3])
         let pendingRepo = InMemoryPendingTrainingRepository()
         let replayRepo = InMemoryPendingReplayRepository()
+        let cache = InMemoryCacheManager(
+            pendingOwnerVerifier: RepositoryBackedPendingSlotVerifier(
+                pendingTraining: pendingRepo,
+                pendingReplay: replayRepo
+            )
+        )
+        cache._seedForTesting([fV2, fV3])
         let recordRepo = InMemoryRecordRepository()
         let port = InMemorySessionFinalizationPort(records: recordRepo, pending: pendingRepo)
         let settings = SettingsStore(settingsDAO: AppRouterTests.CapitalDAO(capital: 100_000))

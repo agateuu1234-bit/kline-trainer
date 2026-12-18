@@ -30,7 +30,13 @@ struct TrainingSessionStartTickIntegrationTests {
                                    startDatetime: 361, endDatetime: 1261)
         let records = InMemoryRecordRepository()
         let pending = InMemoryPendingTrainingRepository()
-        let cache = InMemoryCacheManager()
+        let replay = InMemoryPendingReplayRepository()
+        let cache = InMemoryCacheManager(
+            pendingOwnerVerifier: RepositoryBackedPendingSlotVerifier(
+                pendingTraining: pending,
+                pendingReplay: replay
+            )
+        )
         cache._seedForTesting([
             TrainingSetFile(id: 1, filename: "set.sqlite",
                             localURL: URL(fileURLWithPath: "/tmp/set.sqlite"),
@@ -39,7 +45,7 @@ struct TrainingSessionStartTickIntegrationTests {
         let coord = TrainingSessionCoordinator(
             dbFactory: PreviewTrainingSetDBFactory(meta: meta, candles: Self.candles()),
             recordRepo: records, pendingRepo: pending,
-            pendingReplayRepo: InMemoryPendingReplayRepository(),
+            pendingReplayRepo: replay,
             reviewArchiveRepo: InMemoryReviewArchiveRepository(),
             finalization: InMemorySessionFinalizationPort(records: records, pending: pending),
             // A4：settingsDAO 与 SettingsStore 同源（startingCapital 直读 DAO）。

@@ -53,13 +53,19 @@ struct TrainingSessionCoordinatorConstructionTests {
         let ledger = InMemoryAppLedger(initialCapital: capital)
         let records = InMemoryRecordRepository(ledger: ledger)
         let pending = InMemoryPendingTrainingRepository()
-        let cache = InMemoryCacheManager()
+        let replay = InMemoryPendingReplayRepository()
+        let cache = InMemoryCacheManager(
+            pendingOwnerVerifier: RepositoryBackedPendingSlotVerifier(
+                pendingTraining: pending,
+                pendingReplay: replay
+            )
+        )
         if let f = seedFile { cache._seedForTesting([f]) }
         let coord = TrainingSessionCoordinator(
             dbFactory: PreviewTrainingSetDBFactory(candles: candles),
             recordRepo: records,
             pendingRepo: pending,
-            pendingReplayRepo: InMemoryPendingReplayRepository(),
+            pendingReplayRepo: replay,
             reviewArchiveRepo: InMemoryReviewArchiveRepository(),
             finalization: InMemorySessionFinalizationPort(ledger: ledger, records: records, pending: pending),
             // A4：settingsDAO 与 SettingsStore 同源（startingCapital 直读 DAO）。
@@ -128,16 +134,22 @@ struct TrainingSessionCoordinatorConstructionTests {
         settings: SettingsStore,
         seedFile: TrainingSetFile? = cachedFile()
     ) -> TrainingSessionCoordinator {
-        let cache = InMemoryCacheManager()
-        if let f = seedFile { cache._seedForTesting([f]) }
         let ledger = InMemoryAppLedger(initialCapital: 100_000)
         let records = InMemoryRecordRepository(ledger: ledger)
         let pending = InMemoryPendingTrainingRepository()
+        let replay = InMemoryPendingReplayRepository()
+        let cache = InMemoryCacheManager(
+            pendingOwnerVerifier: RepositoryBackedPendingSlotVerifier(
+                pendingTraining: pending,
+                pendingReplay: replay
+            )
+        )
+        if let f = seedFile { cache._seedForTesting([f]) }
         return TrainingSessionCoordinator(
             dbFactory: factory,
             recordRepo: records,
             pendingRepo: pending,
-            pendingReplayRepo: InMemoryPendingReplayRepository(),
+            pendingReplayRepo: replay,
             reviewArchiveRepo: InMemoryReviewArchiveRepository(),
             finalization: InMemorySessionFinalizationPort(ledger: ledger, records: records, pending: pending),
             settingsDAO: InMemorySettingsDAO(),
@@ -265,8 +277,11 @@ struct TrainingSessionCoordinatorConstructionTests {
     func resume_corruptPosition_throwsDbCorrupted() async throws {
         let store = SettingsStore(settingsDAO: Self.CapitalDAO(capital: 10_000))
         let spy = Self.SpyReader(candles: Self.validCandles())
-        let cache = InMemoryCacheManager(); cache._seedForTesting([Self.cachedFile()])
         let pendingRepo = InMemoryPendingTrainingRepository()
+        let cache = InMemoryCacheManager(
+            pendingOwnerVerifier: RepositoryBackedPendingSlotVerifier(pendingTraining: pendingRepo)
+        )
+        cache._seedForTesting([Self.cachedFile()])
         try pendingRepo.savePending(try Self.pending(positionDataOverride: Data("not json".utf8)))
         let ledger = InMemoryAppLedger(initialCapital: 100_000)
         let records2 = InMemoryRecordRepository(ledger: ledger)
@@ -297,8 +312,11 @@ struct TrainingSessionCoordinatorConstructionTests {
     func resume_staleTick_throwsEmptyDataClosesReader() async throws {
         let store = SettingsStore(settingsDAO: Self.CapitalDAO(capital: 10_000))
         let spy = Self.SpyReader(candles: Self.validCandles(m3Count: 8))   // maxTick = 7
-        let cache = InMemoryCacheManager(); cache._seedForTesting([Self.cachedFile()])
         let pendingRepo = InMemoryPendingTrainingRepository()
+        let cache = InMemoryCacheManager(
+            pendingOwnerVerifier: RepositoryBackedPendingSlotVerifier(pendingTraining: pendingRepo)
+        )
+        cache._seedForTesting([Self.cachedFile()])
         try pendingRepo.savePending(try Self.pending(tick: 99))            // 超出 allowedTickRange 0...7（训练组被替换）
         let ledger = InMemoryAppLedger(initialCapital: 100_000)
         let records3 = InMemoryRecordRepository(ledger: ledger)

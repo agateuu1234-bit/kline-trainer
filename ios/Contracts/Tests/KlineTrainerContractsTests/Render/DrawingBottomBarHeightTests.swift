@@ -70,6 +70,41 @@ struct DrawingBottomBarHeightTests {
         return measuredHeight(bar, width: width)
     }
 
+    @Test("宽度 375pt（iPhone SE 竖屏）：正常与隐身皮肤 TradeActionBar 等高且不溢出")
+    @MainActor
+    func tradeActionBarPortrait_375() {
+        let normalBar = TradeActionBar(
+            content: TradeActionBarContent(price: 11.49, chartSkin: .normal, copySanitizationMode: .default),
+            upperPeriod: .m60,
+            lowerPeriod: .daily,
+            activePanel: .constant(.upper),
+            chartSkin: .normal,
+            copySanitizationMode: .default,
+            buyEnabled: true,
+            sellEnabled: false,
+            holdLabel: "观察",
+            onBuy: {}, onSell: {}, onHold: {}
+        )
+        let stealthBar = TradeActionBar(
+            content: TradeActionBarContent(price: 9.60, chartSkin: .biReport, copySanitizationMode: .neutralTerms),
+            upperPeriod: .m60,
+            lowerPeriod: .daily,
+            activePanel: .constant(.upper),
+            chartSkin: .biReport,
+            copySanitizationMode: .neutralTerms,
+            buyEnabled: true,
+            sellEnabled: false,
+            holdLabel: "观测",
+            onBuy: {}, onSell: {}, onHold: {}
+        )
+        let normalSize = measuredSize(normalBar, width: 375)
+        let stealthSize = measuredSize(stealthBar, width: 375)
+        #expect(normalSize.width <= 375.5)
+        #expect(stealthSize.width <= 375.5)
+        #expect(abs(normalSize.height - BottomBarMetrics.height) <= 0.5)
+        #expect(abs(stealthSize.height - BottomBarMetrics.height) <= 0.5)
+    }
+
     @Test("宽度 390pt：四个底栏等高（≤0.5pt 容差）")
     @MainActor
     func equalHeight_390() {

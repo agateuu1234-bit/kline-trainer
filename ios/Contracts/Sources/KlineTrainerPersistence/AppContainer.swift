@@ -21,8 +21,12 @@ public final class AppContainer {
         transport: HTTPRequesting = URLSession.shared
     ) throws {
         let db = try DefaultAppDB(dbPath: config.dbPath)                  // 唯一 throws 点（migration/IO）
-        let cache = DefaultFileSystemCacheManager(cacheRoot: config.cacheRootDir)
         let dbFactory = DefaultTrainingSetDBFactory()
+        let cache = try DefaultFileSystemCacheManager(
+            cacheRoot: config.cacheRootDir,
+            manifestStore: db,
+            dbFactory: dbFactory
+        )
         #if DEBUG
         // §C debug fixture provisioning：须在 SettingsStore 构造**前** seed（让其 eager-load 到 seeded
         // settings，解 codex-13b-R3 stale settings）。幂等 + 全空 guard（仅 cache+history+pending 全空才

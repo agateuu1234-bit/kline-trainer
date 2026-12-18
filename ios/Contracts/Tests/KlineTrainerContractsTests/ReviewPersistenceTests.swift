@@ -28,7 +28,12 @@ private struct ReviewTestHarness {
         let reviewRepo = InMemoryReviewArchiveRepository()
         let injectedReviewRepo: ReviewArchiveRepository = wrap?(reviewRepo) ?? reviewRepo
         let port = InMemorySessionFinalizationPort(records: records, pending: pending)
-        let cache = InMemoryCacheManager()
+        let cache = InMemoryCacheManager(
+            pendingOwnerVerifier: RepositoryBackedPendingSlotVerifier(
+                pendingTraining: pending,
+                pendingReplay: pendingReplay
+            )
+        )
         let file = TrainingSetFile(id: 1, filename: "set.sqlite",
                                    localURL: URL(fileURLWithPath: "/tmp/set.sqlite"),
                                    schemaVersion: 2, lastAccessedAt: 1, downloadedAt: 1)

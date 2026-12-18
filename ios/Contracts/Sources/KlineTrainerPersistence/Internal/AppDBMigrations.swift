@@ -301,6 +301,12 @@ enum AppDBMigrations {
             try migrate0012TrainingSetClock(db)
         }
 
+        // 0013：不可变训练组缓存物理对象与发布清单（v1.24→v1.25）。additive：建 cache_objects /
+        // cache_bindings，download_acceptance_journal 增 3 个可空列，回填 legacy_unbound。
+        migrator.registerMigration("0013_v1.25_immutable_cache_manifest") { db in
+            try migrate0013ImmutableCacheManifest(db)
+        }
+
         return migrator
     }
 }

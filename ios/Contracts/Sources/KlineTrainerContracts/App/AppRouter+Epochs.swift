@@ -135,6 +135,7 @@ public extension AppRouter {
         }
         rebuildAnalyticsSnapshot()
         applyOptimisticArchivedCountToHome()
+        await convergeCacheCapacityIfNeeded()
         do {
             _ = try await performLoadHome(preserveSnapshotOnFailure: true)
         } catch {
@@ -156,6 +157,7 @@ public extension AppRouter {
         activeModal = nil
         analyticsScope = .activeEpoch
         analyticsRange = .all
+        await convergeCacheCapacityIfNeeded()
         _ = try await performLoadHome()
     }
 
@@ -173,6 +175,7 @@ public extension AppRouter {
         activeModal = nil
         analyticsScope = .activeEpoch
         analyticsRange = .all
+        await convergeCacheCapacityIfNeeded()
         _ = try await performLoadHome()
     }
 
@@ -188,6 +191,7 @@ public extension AppRouter {
         if settings.loadError != nil {
             try await settings.forceResetAndReload(confirmation: SettingsResetConfirmation())
             hasCommittedHomeSnapshot = false
+            await convergeCacheCapacityIfNeeded()
             guard try await performLoadHome() == .committed else {
                 throw AppError.internalError(module: "P4-Epoch", detail: "post-reset reload superseded")
             }
@@ -221,10 +225,18 @@ public extension AppRouter {
         hasCommittedHomeSnapshot = false
         analyticsScope = .activeEpoch
         analyticsRange = .all
+        await convergeCacheCapacityIfNeeded()
         let postOutcome = try await performLoadHome()
         guard postOutcome == .committed else {
             throw AppError.internalError(module: "P4-Epoch", detail: "post-repair reload superseded")
         }
+    }
+
+    private func convergeCacheCapacityIfNeeded() async {
+        let cacheManager = self.cache
+        await Task.detached(priority: .userInitiated) {
+            try? (cacheManager as? any CacheLeaseProviding)?.convergeInstalledCapacityIfNeeded()
+        }.value
     }
 
     func clearEpochActionError() {

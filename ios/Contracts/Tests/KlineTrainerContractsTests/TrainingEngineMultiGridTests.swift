@@ -530,7 +530,12 @@ struct TrainingEngineMultiGridTests {
         let pending = InMemoryPendingTrainingRepository()
         let pendingReplay = InMemoryPendingReplayRepository()
         let port = InMemorySessionFinalizationPort(ledger: ledger, records: records, pending: pending)
-        let cache = InMemoryCacheManager()
+        let cache = InMemoryCacheManager(
+            pendingOwnerVerifier: RepositoryBackedPendingSlotVerifier(
+                pendingTraining: pending,
+                pendingReplay: pendingReplay
+            )
+        )
         let file = TrainingSetFile(
             id: 1,
             filename: "set.sqlite",
@@ -623,7 +628,9 @@ struct TrainingEngineMultiGridTests {
         let ledger2 = InMemoryAppLedger(initialCapital: 100_000)
         let records2 = InMemoryRecordRepository(ledger: ledger2)
         let port2 = InMemorySessionFinalizationPort(ledger: ledger2, records: records2, pending: pendingRepo)
-        let cache2 = InMemoryCacheManager()
+        let cache2 = InMemoryCacheManager(
+            pendingOwnerVerifier: RepositoryBackedPendingSlotVerifier(pendingTraining: pendingRepo)
+        )
         cache2._seedForTesting([
             TrainingSetFile(
                 id: 2,
@@ -715,7 +722,9 @@ struct TrainingEngineMultiGridTests {
         let ledger2 = InMemoryAppLedger(initialCapital: 100_000)
         let records2 = InMemoryRecordRepository(ledger: ledger2)
         let port2 = InMemorySessionFinalizationPort(ledger: ledger2, records: records2, pending: pendingRepo)
-        let cache2 = InMemoryCacheManager()
+        let cache2 = InMemoryCacheManager(
+            pendingOwnerVerifier: RepositoryBackedPendingSlotVerifier(pendingTraining: pendingRepo)
+        )
         cache2._seedForTesting([
             TrainingSetFile(
                 id: 2,
@@ -795,7 +804,9 @@ struct TrainingEngineMultiGridTests {
         let ledger2 = InMemoryAppLedger(initialCapital: 100_000)
         let records2 = InMemoryRecordRepository(ledger: ledger2)
         let port2 = InMemorySessionFinalizationPort(ledger: ledger2, records: records2, pending: pendingRepo)
-        let cache2 = InMemoryCacheManager()
+        let cache2 = InMemoryCacheManager(
+            pendingOwnerVerifier: RepositoryBackedPendingSlotVerifier(pendingTraining: pendingRepo)
+        )
         cache2._seedForTesting([
             TrainingSetFile(
                 id: 2,
@@ -866,7 +877,9 @@ struct TrainingEngineMultiGridTests {
         let ledger2 = InMemoryAppLedger(initialCapital: 100_000)
         let records2 = InMemoryRecordRepository(ledger: ledger2)
         let port2 = InMemorySessionFinalizationPort(ledger: ledger2, records: records2, pending: pendingRepo)
-        let cache2 = InMemoryCacheManager()
+        let cache2 = InMemoryCacheManager(
+            pendingOwnerVerifier: RepositoryBackedPendingSlotVerifier(pendingTraining: pendingRepo)
+        )
         cache2._seedForTesting([
             TrainingSetFile(
                 id: 2,
@@ -943,7 +956,9 @@ struct TrainingEngineMultiGridTests {
         let ledgerA2 = InMemoryAppLedger(initialCapital: 100_000)
         let recordsA2 = InMemoryRecordRepository(ledger: ledgerA2)
         let portA2 = InMemorySessionFinalizationPort(ledger: ledgerA2, records: recordsA2, pending: pendingRepoA)
-        let cacheA2 = InMemoryCacheManager()
+        let cacheA2 = InMemoryCacheManager(
+            pendingOwnerVerifier: RepositoryBackedPendingSlotVerifier(pendingTraining: pendingRepoA)
+        )
         cacheA2._seedForTesting([
             TrainingSetFile(
                 id: 2,
@@ -1014,7 +1029,9 @@ struct TrainingEngineMultiGridTests {
         let ledgerB2 = InMemoryAppLedger(initialCapital: 100_000)
         let recordsB2 = InMemoryRecordRepository(ledger: ledgerB2)
         let portB2 = InMemorySessionFinalizationPort(ledger: ledgerB2, records: recordsB2, pending: pendingRepoB)
-        let cacheB2 = InMemoryCacheManager()
+        let cacheB2 = InMemoryCacheManager(
+            pendingOwnerVerifier: RepositoryBackedPendingSlotVerifier(pendingTraining: pendingRepoB)
+        )
         cacheB2._seedForTesting([
             TrainingSetFile(
                 id: 3,
@@ -1088,7 +1105,9 @@ struct TrainingEngineMultiGridTests {
         let ledger2 = InMemoryAppLedger(initialCapital: 100_000)
         let records2 = InMemoryRecordRepository(ledger: ledger2)
         let port2 = InMemorySessionFinalizationPort(ledger: ledger2, records: records2, pending: pendingRepo)
-        let cache2 = InMemoryCacheManager()
+        let cache2 = InMemoryCacheManager(
+            pendingOwnerVerifier: RepositoryBackedPendingSlotVerifier(pendingTraining: pendingRepo)
+        )
         cache2._seedForTesting([
             TrainingSetFile(
                 id: 2,
@@ -1158,7 +1177,9 @@ struct TrainingEngineMultiGridTests {
         let ledger2 = InMemoryAppLedger(initialCapital: 100_000)
         let records2 = InMemoryRecordRepository(ledger: ledger2)
         let port2 = InMemorySessionFinalizationPort(ledger: ledger2, records: records2, pending: pendingRepo)
-        let cache2 = InMemoryCacheManager()
+        let cache2 = InMemoryCacheManager(
+            pendingOwnerVerifier: RepositoryBackedPendingSlotVerifier(pendingTraining: pendingRepo)
+        )
         cache2._seedForTesting([
             TrainingSetFile(
                 id: 2,

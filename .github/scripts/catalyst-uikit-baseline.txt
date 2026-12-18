@@ -105,6 +105,7 @@ WP-A4-4 renderBand: KLineView 绘制联动竖线、大→小区间高亮带与�
 WP-A4-5 sanitizeRedraw: copySanitizationMode 变更在仅存在 syncedCrosshair 时触发重绘且保留联动状态
 D94 spike：defaultStyle 变化 → onChange 触发 → coordinator 真落盘一次
 对照组：既有 drawingsRevision 触发同一路径（供判定 spike 手法本身是否可靠）
+宽度 375pt（iPhone SE 竖屏）：正常与隐身皮肤 TradeActionBar 等高且不溢出
 宽度 390pt：四个底栏等高（≤0.5pt 容差）
 宽度 430pt：四个底栏等高（≤0.5pt 容差）
 横屏宽度 734pt：四个底栏等高且等于 BottomBarMetrics.height（≤0.5pt 容差）

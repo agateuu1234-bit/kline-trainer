@@ -712,3 +712,5 @@ P0-2 仅在本地 Docker MinIO（`local-s3` profile）与 Local/NAS 模式完成
 - 当前契约锚点为 **`CONTRACT_VERSION = "1.24"`**（[`backend/qmt_pilot_db.py`](./qmt_pilot_db.py)）与 OpenAPI `1.9`（[`backend/openapi.yaml`](./openapi.yaml)）。
 - 凡部署升级涉及 `CONTRACT_VERSION` 变更或库表迁移补齐，重跑本地 QMT Pilot 门禁前**必须先通过 `qmt_pilot_db.py` 重置隔离 Pilot PG 库与源表，再做契约校验与运行 Pilot**（`python backend/qmt_pilot_db.py reset --pilot-admin-dsn "$PILOT_ADMIN_DSN" && python backend/qmt_pilot_db.py check --pilot-dsn "$PILOT_DSN"`，随后执行 `python backend/qmt_pilot.py --target ...`；注意：`qmt_pilot_db.py` 仅接受 `check` 与 `reset` 子命令，一次性隔离库亦不得残留旧契约状态）。
 
+> **WP-A10 兼容性注记（`CONTRACT_VERSION = "1.25"`）**：WP-A10 仅在 iOS 本地 `app.sqlite` 新增 additive GRDB migration `0013_v1.25_immutable_cache_manifest`（`PRAGMA user_version = 11`），并将顶层 `CONTRACT_VERSION` 同步至 `"1.25"`；后端 PostgreSQL schema（`0011_sync_state_stream`）、OpenAPI（`1.9`）与 `P6b`（`332/332 PASS`）均保持不变。
+

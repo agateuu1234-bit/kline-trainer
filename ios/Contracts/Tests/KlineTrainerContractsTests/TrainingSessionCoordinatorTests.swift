@@ -183,15 +183,21 @@ struct TrainingSessionCoordinatorShapeTests {
     private func makeCoordinator() -> TrainingSessionCoordinator {
         let records = InMemoryRecordRepository()
         let pending = InMemoryPendingTrainingRepository()
+        let replay = InMemoryPendingReplayRepository()
         return TrainingSessionCoordinator(
             dbFactory: PreviewTrainingSetDBFactory(),
             recordRepo: records,
             pendingRepo: pending,
-            pendingReplayRepo: InMemoryPendingReplayRepository(),
+            pendingReplayRepo: replay,
             reviewArchiveRepo: InMemoryReviewArchiveRepository(),
             finalization: InMemorySessionFinalizationPort(records: records, pending: pending),
             settingsDAO: InMemorySettingsDAO(),
-            cache: InMemoryCacheManager(),
+            cache: InMemoryCacheManager(
+                pendingOwnerVerifier: RepositoryBackedPendingSlotVerifier(
+                    pendingTraining: pending,
+                    pendingReplay: replay
+                )
+            ),
             settings: SettingsStore(settingsDAO: InMemorySettingsDAO())
         )
     }

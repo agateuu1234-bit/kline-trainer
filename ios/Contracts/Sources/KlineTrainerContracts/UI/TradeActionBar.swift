@@ -1,6 +1,7 @@
 // ios/Contracts/Sources/KlineTrainerContracts/UI/TradeActionBar.swift
 // RFC-B T2 底部交易薄条：Period.shortLabel + TradeActionBarContent 纯值 + TradeActionBar 视图。
 
+import CoreGraphics
 import Foundation
 
 extension Period {
@@ -47,6 +48,93 @@ public struct TradeActionBarContent: Equatable, Sendable {
 public func tradeStripStillValid(capturedPeriod: Period, currentPeriod: Period,
                                  capturedTick: Int, currentTick: Int) -> Bool {
     capturedPeriod == currentPeriod && capturedTick == currentTick
+}
+
+/// 竖屏窄手机底部交易栏纯数值布局约束（host 可测 + UI 消费，保证 3 个中文动作标签完整显示不省略）。
+public enum TradeActionBarPortraitLayout {
+    public struct TierMetrics: Equatable, Sendable {
+        public let horizontalPadding: CGFloat
+        public let itemSpacing: CGFloat
+        public let dualPeriodWidth: CGFloat
+        public let maxPriceWidth: CGFloat
+        public let buttonMinWidth: CGFloat
+        public let buttonHorizontalPadding: CGFloat
+        public let priceFontSize: CGFloat
+        public let priceLineLimit: Int
+    }
+
+    public static let standard = TierMetrics(
+        horizontalPadding: 12,
+        itemSpacing: 6,
+        dualPeriodWidth: 94,
+        maxPriceWidth: 88,
+        buttonMinWidth: 46,
+        buttonHorizontalPadding: 6,
+        priceFontSize: 10.5,
+        priceLineLimit: 1
+    )
+
+    public static let compact = TierMetrics(
+        horizontalPadding: 10,
+        itemSpacing: 4,
+        dualPeriodWidth: 86,
+        maxPriceWidth: 52,
+        buttonMinWidth: 42,
+        buttonHorizontalPadding: 5,
+        priceFontSize: 9.5,
+        priceLineLimit: 2
+    )
+
+    public static let standardHorizontalPadding: CGFloat = standard.horizontalPadding
+    public static let standardItemSpacing: CGFloat = standard.itemSpacing
+    public static let standardDualPeriodWidth: CGFloat = standard.dualPeriodWidth
+    public static let standardMaxPriceWidth: CGFloat = standard.maxPriceWidth
+    public static let standardButtonMinWidth: CGFloat = standard.buttonMinWidth
+    public static let standardButtonHorizontalPadding: CGFloat = standard.buttonHorizontalPadding
+
+    public static let compactHorizontalPadding: CGFloat = compact.horizontalPadding
+    public static let compactItemSpacing: CGFloat = compact.itemSpacing
+    public static let compactDualPeriodWidth: CGFloat = compact.dualPeriodWidth
+    public static let compactMaxPriceWidth: CGFloat = compact.maxPriceWidth
+    public static let compactButtonMinWidth: CGFloat = compact.buttonMinWidth
+    public static let compactButtonHorizontalPadding: CGFloat = compact.buttonHorizontalPadding
+
+    public static let actionLabelFontSize: CGFloat = 14
+    public static let actionButtonHeight: CGFloat = 31
+
+    public static func availableActionButtonWidth(
+        containerWidth: CGFloat,
+        periodWidth: CGFloat,
+        priceWidth: CGFloat,
+        usesCompactTier: Bool,
+        actionCount: Int = 3
+    ) -> CGFloat {
+        guard actionCount > 0 else { return 0 }
+        let tier = usesCompactTier ? compact : standard
+        let totalSpacing = tier.itemSpacing * CGFloat(actionCount + 1)
+        let remaining = containerWidth - (tier.horizontalPadding * 2) - totalSpacing - periodWidth - priceWidth
+        return max(0, remaining / CGFloat(actionCount))
+    }
+
+    public static func minRequiredButtonWidth(
+        labelTextWidth: CGFloat,
+        horizontalPadding: CGFloat
+    ) -> CGFloat {
+        max(0, labelTextWidth) + max(0, horizontalPadding) * 2
+    }
+
+    public static func fitsStandardTier(
+        containerWidth: CGFloat,
+        periodWidth: CGFloat = standardDualPeriodWidth,
+        priceWidth: CGFloat = standardMaxPriceWidth
+    ) -> Bool {
+        availableActionButtonWidth(
+            containerWidth: containerWidth,
+            periodWidth: periodWidth,
+            priceWidth: priceWidth,
+            usesCompactTier: false
+        ) >= standardButtonMinWidth
+    }
 }
 
 #if canImport(UIKit)
@@ -111,32 +199,62 @@ struct TradeActionBar: View {
     }
 
     private var portraitBody: some View {
-        // 单行：周期钮 + 小下单价 + 买/卖/持有 大按钮（controlSize 大=更高更大点击区）。
-        // 整条 ignoresSafeArea(.bottom) 下探进底部 home-indicator 空白 → 增加的高度来自那条 strip，
-        // 不从上方 K 线/顶栏借（保证图与顶栏高度不变）。横向内收 16pt 离开底部圆角两角。
-        HStack(spacing: 8) {
-            periodSelectorView
-            Text(content.priceLabel)
-                .font(.system(size: 10.5)).foregroundStyle(.secondary)
-                .lineLimit(1).fixedSize()
-            Button(sanitizer.buyTitle, action: onBuy).disabled(!buyEnabled).tint(buyTint)
-                .accessibilityLabel(sanitizer.buyTitle).frame(maxWidth: .infinity)
-            Button(sanitizer.sellTitle, action: onSell).disabled(!sellEnabled).tint(sellTint)
-                .accessibilityLabel(sanitizer.sellTitle).frame(maxWidth: .infinity)
-            Button(holdLabel, action: onHold)
-                .accessibilityLabel(holdLabel).frame(maxWidth: .infinity)
+        // 单行：自适应窄手机宽度的周期钮 + 下单价 + 买/卖/持有 紧凑胶囊按钮。
+        // 外层仍钉死 BottomBarMetrics.height(isCompactLandscape: false)，保持图区高度不变、切换零跳动。
+        ViewThatFits(in: .horizontal) {
+            portraitRow(tier: TradeActionBarPortraitLayout.standard)
+            portraitRow(tier: TradeActionBarPortraitLayout.compact)
         }
-        .buttonStyle(.bordered)
-        .controlSize(.regular)       // 默认大小：large 会让条体高过原始高度 → 盖住下图 MACD
-        .font(.system(size: 14).weight(.semibold))
-        .padding(.horizontal, 16)
-        .padding(.vertical, 6)        // ≈ 原始高度 → 图区不压缩、不盖 MACD
+        .padding(.vertical, 6)
         .frame(maxWidth: isSpaciousWidth ? 720 : .infinity)
         .frame(maxWidth: .infinity)
         // 与 DrawingBottomBar/ReviewControlBar 共享同一固定高度（1a-iii 切片1 Task1 fix）→ 切换零跳动。
         .frame(height: BottomBarMetrics.height(isCompactLandscape: false))
         // 仅**背景**下探到屏幕底与横屏两侧安全区（内容留在安全区内）
         .background(.bar, ignoresSafeAreaEdges: [.bottom, .horizontal])
+    }
+
+    private func portraitRow(tier: TradeActionBarPortraitLayout.TierMetrics) -> some View {
+        HStack(spacing: tier.itemSpacing) {
+            periodSelectorView(segmentedWidth: tier.dualPeriodWidth)
+            Text(content.priceLabel)
+                .font(.system(size: tier.priceFontSize))
+                .foregroundStyle(.secondary)
+                .lineLimit(tier.priceLineLimit)
+                .minimumScaleFactor(0.75)
+                .allowsTightening(true)
+                .frame(maxWidth: tier.maxPriceWidth, alignment: .leading)
+                .layoutPriority(1)
+            portraitActionButton(title: sanitizer.buyTitle, tint: buyTint, enabled: buyEnabled, tier: tier, action: onBuy)
+            portraitActionButton(title: sanitizer.sellTitle, tint: sellTint, enabled: sellEnabled, tier: tier, action: onSell)
+            portraitActionButton(title: holdLabel, tint: .accentColor, enabled: true, tier: tier, action: onHold)
+        }
+        .padding(.horizontal, tier.horizontalPadding)
+    }
+
+    private func portraitActionButton(
+        title: String,
+        tint: Color,
+        enabled: Bool,
+        tier: TradeActionBarPortraitLayout.TierMetrics,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: TradeActionBarPortraitLayout.actionLabelFontSize, weight: .semibold))
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+        }
+        .buttonStyle(
+            PortraitTradeActionButtonStyle(
+                tint: tint,
+                colorScheme: colorScheme,
+                horizontalPadding: tier.buttonHorizontalPadding
+            )
+        )
+        .frame(minWidth: tier.buttonMinWidth, maxWidth: .infinity)
+        .disabled(!enabled)
+        .accessibilityLabel(title)
     }
 
     private var landscapeBody: some View {
@@ -274,8 +392,12 @@ struct TradeActionBar: View {
         return period.shortLabel
     }
 
-    @ViewBuilder
     private var periodSelectorView: some View {
+        periodSelectorView(segmentedWidth: 104)
+    }
+
+    @ViewBuilder
+    private func periodSelectorView(segmentedWidth: CGFloat) -> some View {
         switch paneMode {
         case .dual:
             Picker("下单周期", selection: $activePanel) {
@@ -283,7 +405,7 @@ struct TradeActionBar: View {
                 Text(panelDisplayLabel(for: .lower, fallbackPeriod: lowerPeriod)).tag(PanelId.lower)
             }
             .pickerStyle(.segmented)
-            .frame(width: 104)
+            .frame(width: segmentedWidth)
             .accessibilityLabel("下单周期")
         case .single(let visiblePanel):
             let label = Self.resolvedSinglePeriodLabel(
@@ -296,51 +418,56 @@ struct TradeActionBar: View {
             )
             singlePeriodPill(label: label)
         case .multiGrid(let template):
-            let items = effectivePanelPeriods
-            if template.cellCount == 1 {
-                let first = items.first
-                let label = first.map { panelDisplayLabel(for: $0.panel, fallbackPeriod: $0.period) }
-                    ?? panelDisplayLabel(for: .upper, fallbackPeriod: upperPeriod)
-                singlePeriodPill(label: label)
-            } else if items.count == 2 {
-                Picker("下单周期", selection: $activePanel) {
-                    ForEach(items, id: \.panel) { item in
-                        Text(panelDisplayLabel(for: item.panel, fallbackPeriod: item.period)).tag(item.panel)
-                    }
+            multiGridPeriodSelectorView(template: template, segmentedWidth: segmentedWidth)
+        }
+    }
+
+    @ViewBuilder
+    private func multiGridPeriodSelectorView(template: MultiGridTemplate, segmentedWidth: CGFloat) -> some View {
+        let items = effectivePanelPeriods
+        if template.cellCount == 1 {
+            let first = items.first
+            let label = first.map { panelDisplayLabel(for: $0.panel, fallbackPeriod: $0.period) }
+                ?? panelDisplayLabel(for: .upper, fallbackPeriod: upperPeriod)
+            singlePeriodPill(label: label)
+        } else if items.count == 2 {
+            Picker("下单周期", selection: $activePanel) {
+                ForEach(items, id: \.panel) { item in
+                    Text(panelDisplayLabel(for: item.panel, fallbackPeriod: item.period)).tag(item.panel)
                 }
-                .pickerStyle(.segmented)
-                .frame(width: 104)
-                .accessibilityLabel("下单周期")
-            } else {
-                Menu {
-                    ForEach(items, id: \.panel) { item in
-                        Button {
-                            selectActivePanelAction(item.panel)
-                        } label: {
-                            let labelText = panelDisplayLabel(for: item.panel, fallbackPeriod: item.period)
-                            if item.panel == activePanel {
-                                Label(labelText, systemImage: "checkmark")
-                            } else {
-                                Text(labelText)
-                            }
+            }
+            .pickerStyle(.segmented)
+            .frame(width: segmentedWidth)
+            .accessibilityLabel("下单周期")
+        } else {
+            Menu {
+                ForEach(items, id: \.panel) { item in
+                    Button {
+                        selectActivePanelAction(item.panel)
+                    } label: {
+                        let labelText = panelDisplayLabel(for: item.panel, fallbackPeriod: item.period)
+                        if item.panel == activePanel {
+                            Label(labelText, systemImage: "checkmark")
+                        } else {
+                            Text(labelText)
                         }
                     }
-                } label: {
-                    HStack(spacing: 4) {
-                        Text(activePeriodLabel)
-                            .font(.system(size: 13, weight: .semibold))
-                        Image(systemName: "chevron.up.chevron.down")
-                            .font(.system(size: 10, weight: .semibold))
-                    }
-                    .foregroundStyle(panelAccent)
-                    .padding(.horizontal, 10)
-                    .frame(height: 28)
-                    .background(panelAccent.opacity(0.12), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(panelAccent.opacity(0.45), lineWidth: 1))
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("下单周期 \(activePeriodLabel)")
+            } label: {
+                HStack(spacing: 4) {
+                    Text(activePeriodLabel)
+                        .font(.system(size: 13, weight: .semibold))
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.system(size: 10, weight: .semibold))
+                }
+                .foregroundStyle(panelAccent)
+                .padding(.horizontal, 10)
+                .frame(height: 28)
+                .background(panelAccent.opacity(0.12), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(panelAccent.opacity(0.45), lineWidth: 1))
             }
+            .buttonStyle(.plain)
+            .accessibilityLabel("下单周期 \(activePeriodLabel)")
         }
     }
 
@@ -471,6 +598,32 @@ struct PadSymmetricBottomBar<SelectorContent: View, ActionContent: View>: View {
         .frame(maxWidth: .infinity)
         .frame(height: BottomBarMetrics.height(isCompactLandscape: false))
         .background(.bar, ignoresSafeAreaEdges: [.bottom, .horizontal])
+    }
+}
+
+private struct PortraitTradeActionButtonStyle: ButtonStyle {
+    let tint: Color
+    let colorScheme: ColorScheme
+    let horizontalPadding: CGFloat
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        let fg: Color = isEnabled ? tint : .secondary.opacity(0.65)
+        let bgOpacity: Double = isEnabled
+            ? (colorScheme == .dark ? 0.22 : 0.14)
+            : (colorScheme == .dark ? 0.16 : 0.10)
+        let bgColor: Color = (isEnabled ? tint : .secondary).opacity(bgOpacity)
+        return configuration.label
+            .foregroundStyle(fg)
+            .padding(.horizontal, horizontalPadding)
+            .frame(
+                maxWidth: .infinity,
+                minHeight: TradeActionBarPortraitLayout.actionButtonHeight,
+                maxHeight: TradeActionBarPortraitLayout.actionButtonHeight
+            )
+            .background(bgColor, in: Capsule())
+            .contentShape(Capsule())
+            .opacity(configuration.isPressed ? 0.72 : 1.0)
     }
 }
 #endif

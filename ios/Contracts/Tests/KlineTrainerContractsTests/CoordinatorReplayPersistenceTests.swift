@@ -29,7 +29,12 @@ struct CoordinatorTestHarness {
         let pending = InMemoryPendingTrainingRepository()
         let pendingReplay = InMemoryPendingReplayRepository()
         let port = InMemorySessionFinalizationPort(records: records, pending: pending)
-        let cache = InMemoryCacheManager()
+        let cache = InMemoryCacheManager(
+            pendingOwnerVerifier: RepositoryBackedPendingSlotVerifier(
+                pendingTraining: pending,
+                pendingReplay: pendingReplay
+            )
+        )
         let file = TrainingSetFile(id: 1, filename: "set.sqlite",
                                    localURL: URL(fileURLWithPath: "/tmp/set.sqlite"),
                                    schemaVersion: 2, lastAccessedAt: 1, downloadedAt: 1)
@@ -392,7 +397,12 @@ struct CoordinatorReplayPersistenceTests {
         try await hA.coordinator.saveProgress(engine: seedEngineA)
         await hA.coordinator.endSession()
 
-        let cacheA = InMemoryCacheManager()
+        let cacheA = InMemoryCacheManager(
+            pendingOwnerVerifier: RepositoryBackedPendingSlotVerifier(
+                pendingTraining: hA.pendingRepo,
+                pendingReplay: hA.pendingReplayRepo
+            )
+        )
         cacheA._seedForTesting([TrainingSetFile(id: 1, filename: "set.sqlite",
                                                 localURL: URL(fileURLWithPath: "/tmp/set.sqlite"),
                                                 schemaVersion: 2, lastAccessedAt: 1, downloadedAt: 1)])
@@ -427,7 +437,12 @@ struct CoordinatorReplayPersistenceTests {
         try await hB.coordinator.saveProgress(engine: seedEngineB)
         await hB.coordinator.endSession()
 
-        let cacheB = InMemoryCacheManager()
+        let cacheB = InMemoryCacheManager(
+            pendingOwnerVerifier: RepositoryBackedPendingSlotVerifier(
+                pendingTraining: hB.pendingRepo,
+                pendingReplay: hB.pendingReplayRepo
+            )
+        )
         cacheB._seedForTesting([TrainingSetFile(id: 1, filename: "set.sqlite",
                                                 localURL: URL(fileURLWithPath: "/tmp/set.sqlite"),
                                                 schemaVersion: 2, lastAccessedAt: 1, downloadedAt: 1)])

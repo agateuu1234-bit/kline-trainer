@@ -36,7 +36,7 @@ struct DrawingSessionGlobalDefaultsTests {
     }
 
     private func makeCoordinator(db appDB: DefaultAppDB, settings: SettingsStore) -> TrainingSessionCoordinator {
-        let cache = InMemoryCacheManager()
+        let cache = InMemoryCacheManager(pendingOwnerVerifier: appDB)
         cache._seedForTesting([TrainingSetFile(id: 1, filename: "set.sqlite",
             localURL: URL(fileURLWithPath: "/tmp/set.sqlite"),
             schemaVersion: 2, lastAccessedAt: 1, downloadedAt: 1)])

@@ -44,22 +44,14 @@ extension TrainingSessionCoordinator {
     /// Replay 模式（spec L1673）：record → 打开 reader → 从头构造 ReplayFlow 引擎（只继承原局
     /// feeSnapshot，不还原标记/绘线、不入账，D6）。起始本金 = record 原局起始本金。
     public func replay(recordId: Int64) async throws -> TrainingEngine {
-        let (record, file) = try loadFreshReplayTarget(recordId: recordId)
-        let (reader, payload) = try openAndReadForRecord(
-            file: file,
+        let (record, _, _) = try recordRepo.loadRecordBundle(id: recordId)
+        let (reader, file, payload) = try openAndReadForRecord(
+            filename: record.trainingSetFilename,
             expectedSchemaVersion: record.trainingSetSchemaVersion,
+            purpose: .freshReplay,
             read: readReplayPayload
         )
         return try makeAndActivateFreshReplay(reader: reader, file: file, record: record, payload: payload)
-    }
-
-    private func loadFreshReplayTarget(recordId: Int64) throws -> (record: TrainingRecord, file: TrainingSetFile) {
-        let (record, _, _) = try recordRepo.loadRecordBundle(id: recordId)
-        let file = try cachedFile(
-            filename: record.trainingSetFilename,
-            expectedSchemaVersion: record.trainingSetSchemaVersion
-        )
-        return (record, file)
     }
 
     /// 新需求10：续局 replay。元数据先判归属→本记录全量解码→校验记录/文件名→open reader→按存档 tick/状态重建。
@@ -68,15 +60,17 @@ extension TrainingSessionCoordinator {
     public func resumePendingReplay(recordId: Int64) async throws -> TrainingEngine? {
         guard let info = try pendingReplayRepo.loadReplaySlotInfo(), info.recordId == recordId else { return nil }
         guard let (pending, position) = try loadReplaySlotForResume() else { return nil }
-        guard let (record, file) = try loadVerifiedReplayTarget(for: pending) else { return nil }
+        guard let record = try loadVerifiedReplayTarget(for: pending) else { return nil }
         guard let loaded = try loadTrainingSetForResume(
-            file: file,
+            filename: pending.trainingSetFilename,
             expectedSchemaVersion: pending.trainingSetSchemaVersion,
+            purpose: .pendingResume(.replay(recordId: pending.recordId, startedAt: pending.startedAt)),
             errorModule: "E6b"
         ) else { return nil }
         guard isReplaySnapshotValid(pending, allCandles: loaded.allCandles, maxTick: loaded.maxTick) else {
             loaded.reader.close()
             try pendingReplayRepo.clearReplay()
+            try? (cache as? any CacheLeaseProviding)?.convergeInstalledCapacityIfNeeded()
             return nil
         }
         return try makeAndActivateResumedReplay(
@@ -129,6 +123,7 @@ extension TrainingSessionCoordinator {
         let meta = try reader.loadMeta()
         let record = buildSettlementRecord(engine: engine, file: file, meta: meta)
         try pendingReplayRepo.clearReplay(ifRecordId: recordId)
+        try? (cache as? any CacheLeaseProviding)?.convergeInstalledCapacityIfNeeded()
         return record
     }
 
@@ -154,6 +149,7 @@ extension TrainingSessionCoordinator {
         } catch let error as AppError {
             if case .persistence(.dbCorrupted) = error {
                 try pendingReplayRepo.clearReplay()
+                try? (cache as? any CacheLeaseProviding)?.convergeInstalledCapacityIfNeeded()
                 return nil
             }
             throw error
@@ -162,18 +158,15 @@ extension TrainingSessionCoordinator {
 
     private func loadVerifiedReplayTarget(
         for pending: PendingReplay
-    ) throws -> (record: TrainingRecord, file: TrainingSetFile)? {
+    ) throws -> TrainingRecord? {
         let (record, _, _) = try recordRepo.loadRecordBundle(id: pending.recordId)
         guard pending.trainingSetFilename == record.trainingSetFilename,
               pending.trainingSetSchemaVersion == record.trainingSetSchemaVersion else {
             try pendingReplayRepo.clearReplay()
+            try? (cache as? any CacheLeaseProviding)?.convergeInstalledCapacityIfNeeded()
             return nil
         }
-        let file = try cachedFile(
-            filename: pending.trainingSetFilename,
-            expectedSchemaVersion: pending.trainingSetSchemaVersion
-        )
-        return (record, file)
+        return record
     }
 
     private func readReplayPayload(from reader: any TrainingSetReader) throws -> ReplayTrainingPayload {

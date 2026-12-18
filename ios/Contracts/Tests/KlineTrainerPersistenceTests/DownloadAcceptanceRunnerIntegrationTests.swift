@@ -42,12 +42,13 @@ struct DownloadAcceptanceRunnerIntegrationTests {
         // 3) 真 cache root + 全真组件（dataVerifier 用 fake 放行——其规则由 DefaultTrainingSetDataVerifierTests 专测）
         let cacheRoot = CacheFixture.makeTempCacheRoot()
         defer { CacheFixture.cleanup(cacheRoot) }
-        let journal = InMemoryAcceptanceJournalDAO()
+        let (appDB, cleanupDB) = try CacheFixture.makeTempAppDB()
+        defer { cleanupDB() }
         let runner = DownloadAcceptanceRunner(
             api: FakeAPIClient(download: .success(zipURL), confirmError: nil),
-            cache: DefaultFileSystemCacheManager(cacheRoot: cacheRoot),
+            cache: try DefaultFileSystemCacheManager(cacheRoot: cacheRoot, manifestStore: appDB),
             dbFactory: DefaultTrainingSetDBFactory(),
-            journal: journal,
+            journal: appDB,
             integrity: DefaultZipIntegrityVerifier(),
             extractor: DefaultZipExtractor(),
             dataVerifier: FakeTrainingSetDataVerifier(),
@@ -66,7 +67,7 @@ struct DownloadAcceptanceRunnerIntegrationTests {
         #expect(file.id == 42)
         #expect(FileManager.default.fileExists(atPath: file.localURL.path))
         #expect(file.schemaVersion == 2)
-        #expect(try journal.listByState(.confirmed).count == 1)
+        #expect(try appDB.listByState(.confirmed).count == 1)
 
         // 真 cleaner 已清掉下载 zip（位于系统临时目录子树内）
         #expect(FileManager.default.fileExists(atPath: zipURL.path) == false)
@@ -86,12 +87,13 @@ struct DownloadAcceptanceRunnerIntegrationTests {
 
         let cacheRoot = CacheFixture.makeTempCacheRoot()
         defer { CacheFixture.cleanup(cacheRoot) }
-        let journal = InMemoryAcceptanceJournalDAO()
+        let (appDB, cleanupDB) = try CacheFixture.makeTempAppDB()
+        defer { cleanupDB() }
         let runner = DownloadAcceptanceRunner(
             api: FakeAPIClient(download: .success(zipURL), confirmError: nil),
-            cache: DefaultFileSystemCacheManager(cacheRoot: cacheRoot),
+            cache: try DefaultFileSystemCacheManager(cacheRoot: cacheRoot, manifestStore: appDB),
             dbFactory: DefaultTrainingSetDBFactory(),
-            journal: journal,
+            journal: appDB,
             integrity: DefaultZipIntegrityVerifier(),
             extractor: DefaultZipExtractor(),
             dataVerifier: FakeTrainingSetDataVerifier(),
@@ -192,13 +194,12 @@ struct DownloadAcceptanceRunnerIntegrationTests {
         defer { CacheFixture.cleanup(cacheRoot) }
         let appDBURL = workDir.appendingPathComponent("app.sqlite")
         let appDB = try DefaultAppDB(dbPath: appDBURL)
-        let cache = DefaultFileSystemCacheManager(cacheRoot: cacheRoot)
-        let journal = InMemoryAcceptanceJournalDAO()
+        let cache = try DefaultFileSystemCacheManager(cacheRoot: cacheRoot, manifestStore: appDB)
         let runner = DownloadAcceptanceRunner(
             api: FakeAPIClient(download: .success(zipURL), confirmError: nil),
             cache: cache,
             dbFactory: DefaultTrainingSetDBFactory(),
-            journal: journal,
+            journal: appDB,
             integrity: DefaultZipIntegrityVerifier(),
             extractor: DefaultZipExtractor(),
             dataVerifier: DefaultTrainingSetDataVerifier(),   // 真 verifier（非 fake）
@@ -213,7 +214,7 @@ struct DownloadAcceptanceRunnerIntegrationTests {
         }
         #expect(file.id == 88)
         #expect(file.schemaVersion == 2)
-        #expect(try journal.listByState(.confirmed).count == 1)
+        #expect(try appDB.listByState(.confirmed).count == 1)
 
         let reader = try DefaultTrainingSetDBFactory().openAndVerify(
             file: file.localURL, expectedSchemaVersion: 2)
@@ -257,13 +258,14 @@ struct DownloadAcceptanceRunnerIntegrationTests {
 
         let cacheRoot = CacheFixture.makeTempCacheRoot()
         defer { CacheFixture.cleanup(cacheRoot) }
-        let journal = InMemoryAcceptanceJournalDAO()
-        let cache = DefaultFileSystemCacheManager(cacheRoot: cacheRoot)
+        let (appDB, cleanupDB) = try CacheFixture.makeTempAppDB()
+        defer { cleanupDB() }
+        let cache = try DefaultFileSystemCacheManager(cacheRoot: cacheRoot, manifestStore: appDB)
         let runner = DownloadAcceptanceRunner(
             api: FakeAPIClient(download: .success(zipURL), confirmError: nil),
             cache: cache,
             dbFactory: DefaultTrainingSetDBFactory(),
-            journal: journal,
+            journal: appDB,
             integrity: DefaultZipIntegrityVerifier(),
             extractor: DefaultZipExtractor(),
             dataVerifier: DefaultTrainingSetDataVerifier(),   // 真 verifier
@@ -280,7 +282,7 @@ struct DownloadAcceptanceRunnerIntegrationTests {
         #expect(err == .trainingSet(.emptyData), "真 verifier 拒绝码应为 trainingSet(.emptyData)，实得 \(err)")
         // verifier 在 cache.store 前抛错 → cache 无该组 + 无 confirmed journal
         #expect(cache.listAvailable().contains(where: { $0.id == 99 }) == false)
-        #expect(try journal.listByState(.confirmed).isEmpty)
+        #expect(try appDB.listByState(.confirmed).isEmpty)
     }
 
     @Test func run_realPipeline_rejectsV2StaleFormulaPackage_acrossFactoryReaderAndRunner() async throws {
@@ -321,12 +323,14 @@ struct DownloadAcceptanceRunnerIntegrationTests {
 
         let cacheRoot = CacheFixture.makeTempCacheRoot()
         defer { CacheFixture.cleanup(cacheRoot) }
-        let cache = DefaultFileSystemCacheManager(cacheRoot: cacheRoot)
+        let (appDB, cleanupDB) = try CacheFixture.makeTempAppDB()
+        defer { cleanupDB() }
+        let cache = try DefaultFileSystemCacheManager(cacheRoot: cacheRoot, manifestStore: appDB)
         let runner = DownloadAcceptanceRunner(
             api: FakeAPIClient(download: .success(zipURL), confirmError: nil),
             cache: cache,
             dbFactory: factory,
-            journal: InMemoryAcceptanceJournalDAO(),
+            journal: appDB,
             integrity: DefaultZipIntegrityVerifier(),
             extractor: DefaultZipExtractor(),
             dataVerifier: DefaultTrainingSetDataVerifier(),
@@ -358,12 +362,13 @@ struct DownloadAcceptanceRunnerIntegrationTests {
 
         let cacheRoot = CacheFixture.makeTempCacheRoot()
         defer { CacheFixture.cleanup(cacheRoot) }
-        let journal = InMemoryAcceptanceJournalDAO()
+        let (appDB, cleanupDB) = try CacheFixture.makeTempAppDB()
+        defer { cleanupDB() }
         let runner = DownloadAcceptanceRunner(
             api: FakeAPIClient(download: .success(zipURL), confirmError: nil),
-            cache: DefaultFileSystemCacheManager(cacheRoot: cacheRoot),
+            cache: try DefaultFileSystemCacheManager(cacheRoot: cacheRoot, manifestStore: appDB),
             dbFactory: DefaultTrainingSetDBFactory(),
-            journal: journal,
+            journal: appDB,
             integrity: DefaultZipIntegrityVerifier(),
             extractor: DefaultZipExtractor(),
             dataVerifier: FakeTrainingSetDataVerifier(),
@@ -399,11 +404,13 @@ struct DownloadAcceptanceRunnerIntegrationTests {
 
             let cacheRoot = CacheFixture.makeTempCacheRoot()
             defer { CacheFixture.cleanup(cacheRoot) }
+            let (appDB, cleanupDB) = try CacheFixture.makeTempAppDB()
+            defer { cleanupDB() }
             let runner = DownloadAcceptanceRunner(
                 api: FakeAPIClient(download: .success(zipURL), confirmError: nil),
-                cache: DefaultFileSystemCacheManager(cacheRoot: cacheRoot),
+                cache: try DefaultFileSystemCacheManager(cacheRoot: cacheRoot, manifestStore: appDB),
                 dbFactory: DefaultTrainingSetDBFactory(),
-                journal: InMemoryAcceptanceJournalDAO(),
+                journal: appDB,
                 integrity: DefaultZipIntegrityVerifier(),
                 extractor: DefaultZipExtractor(),
                 dataVerifier: FakeTrainingSetDataVerifier(),

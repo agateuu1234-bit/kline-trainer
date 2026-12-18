@@ -233,5 +233,42 @@ struct AppContainerDebugSeedTests {
         #expect((byPeriod[.daily]?.count ?? 0) >= PinchZoomModel.maxVisibleCount,
                 "seeded .daily 须 ≥ maxVisibleCount(\(PinchZoomModel.maxVisibleCount))")
     }
+
+    @Test("legacy 缓存收编优先于 DEBUG seed（不混入 fixture），且空白首次 DebugSeed 跨重启幂等")
+    func appContainerInit_adoptsLegacyBeforeDebugSeed_andFreshDebugSeedIsIdempotent() async throws {
+        let (legacyCfg, legacyDir) = try makeConfig()
+        defer { try? FileManager.default.removeItem(at: legacyDir) }
+        try FileManager.default.createDirectory(at: legacyCfg.cacheRootDir, withIntermediateDirectories: true)
+        let (srcURL, cleanSrc) = try CacheDeletionTestSupport.makeHealthySqlite(stockCode: "600888", schemaVersion: 2)
+        defer { cleanSrc() }
+        let legacyFileURL = legacyCfg.cacheRootDir.appendingPathComponent("10__legacy_seed_guard.sqlite")
+        try FileManager.default.copyItem(at: srcURL, to: legacyFileURL)
+
+        let legacyContainer = try AppContainer(config: legacyCfg, debugSeedFixtures: true)
+        #expect(legacyContainer.cache.listAvailable().map(\.filename) == ["legacy_seed_guard.sqlite"])
+        #expect(try legacyContainer.db.listRecords(limit: nil).isEmpty)
+        #expect(try legacyContainer.db.loadPending() == nil)
+        await legacyContainer.router.loadHome()
+        #expect(legacyContainer.router.homeContent.availableCacheCount == 1)
+
+        let (freshCfg, freshDir) = try makeConfig()
+        defer { try? FileManager.default.removeItem(at: freshDir) }
+        let firstContainer = try AppContainer(config: freshCfg, debugSeedFixtures: true)
+        let firstCacheCount = firstContainer.cache.listAvailable().count
+        let firstRecordCount = try firstContainer.db.listRecords(limit: nil).count
+        let firstPendingFile = try firstContainer.db.loadPending()?.trainingSetFilename
+        #expect(firstCacheCount >= 1)
+        #expect(firstRecordCount >= 2)
+        #expect(firstPendingFile != nil)
+        await firstContainer.router.loadHome()
+        #expect(firstContainer.router.homeContent.availableCacheCount == firstCacheCount)
+
+        let restartedContainer = try AppContainer(config: freshCfg, debugSeedFixtures: true)
+        #expect(restartedContainer.cache.listAvailable().count == firstCacheCount)
+        #expect(try restartedContainer.db.listRecords(limit: nil).count == firstRecordCount)
+        #expect(try restartedContainer.db.loadPending()?.trainingSetFilename == firstPendingFile)
+        await restartedContainer.router.loadHome()
+        #expect(restartedContainer.router.homeContent.availableCacheCount == firstCacheCount)
+    }
 }
 #endif

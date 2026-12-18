@@ -164,7 +164,7 @@ class TestLossyDrawingArrayAndUnknownTopLevel:
 class TestSwiftDtoShapesAndByteDeterminism:
     def test_golden_fixture_validates_all_carriers(self):
         fx = _load_fixture()
-        assert fx["contractVersion"] == "1.24"
+        assert fx["contractVersion"] == "1.25"
 
         s_req = parse_settings_put_request(
             json.dumps({"expectedVersion": 0, "payload": fx["validSettingsPayload"]}).encode("utf-8")

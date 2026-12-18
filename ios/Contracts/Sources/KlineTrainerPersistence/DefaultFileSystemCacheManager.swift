@@ -1,412 +1,290 @@
 import Foundation
-@preconcurrency import GRDB
 import KlineTrainerContracts
 import os.log
 
-/// P5 缓存管理生产实现。
-/// Spec: kline_trainer_modules_v1.4.md §P5 (line 1950-1968)
+/// P5 不可变训练组缓存管理生产实现。
+/// Spec: docs/superpowers/specs/2026-12-18-wp-a10-immutable-cache-design.md
 ///
-/// 设计要点（plan §Design Decisions §1-§5 + R1-R6 codex review 修订）：
-/// - 元数据 filesystem-derived（mtime/ctime + filename `<id>__<filename>` 前缀），无 sidecar
-/// - serial DispatchQueue 串行 store/touch/delete，防并发写同一 path（spec L692）
-/// - stage→validate→atomic replace via FileManager.replaceItemAt / moveItem（rollback safe）
-/// - LRU by Date sub-second precision，maxCachedSets=20，evict 失败 log 不抛
-/// - param `downloadedZip` 实为已解压 + 已 verify 的 .sqlite URL（spec drift 详 plan §2）
+/// 架构约束：
+/// - `queue`（`kline.cache.serial`）作为唯一局部缓存协调边界（严格锁序 `cacheQueue -> DefaultAppDB.dbQueue`）。
+/// - 物理对象按已校验 SQLite 字节 SHA-256 寻址（新写 `objects/<sha256>.sqlite`，原地收编保留真实 `storage_rel_path`）。
+/// - 所有可用清单、随机选读、touch、发布与删除均经 `manifestStore` 单写事务协调。
 public final class DefaultFileSystemCacheManager: CacheManager, @unchecked Sendable {
 
     public static let maxCachedSets = 20
 
-    private let cacheRoot: URL
-    private let queue = DispatchQueue(label: "kline.cache.serial")
-    private let log = Logger(subsystem: "kline.trainer", category: "cache")
-
-    /// `cacheRoot` 应为 Application Support 子目录（生产）或 temp 子目录（测试）
-    public init(cacheRoot: URL) {
-        self.cacheRoot = cacheRoot
+    enum CrashPoint: Sendable {
+        case afterStagingBeforeObjectMove
+        case afterObjectMoveBeforeCommit
+        case afterCommitBeforeConfirm
+        case afterConfirmPendingBeforeRetract
+        case afterManifestDeleteBeforeUnlink
     }
 
-    /// R5 M-3: lazy 一次性清残留 .staging-* 文件（前次 process kill 留下的 orphan）
-    /// 由首次 store 调用触发（lazy one-shot，后续 store 不再 scan）
-    private var cleanStaleStagingDone = false
+    struct SimulatedCrashError: Error, Equatable {}
+
+    let cacheRoot: URL
+    let manifestStore: any CacheManifestDAO
+    let dbFactory: any TrainingSetDBFactory
+    let queue = DispatchQueue(label: "kline.cache.serial")
+    let log = Logger(subsystem: "kline.trainer", category: "cache")
+
+    var activeReaderCounts: [String: Int] = [:]
+    var crashHook: (@Sendable (CrashPoint) throws -> Void)?
+
+    /// `cacheRoot` 应为 Application Support 子目录（生产）或 temp 子目录（测试）。
+    public init(
+        cacheRoot: URL,
+        manifestStore: any CacheManifestDAO,
+        dbFactory: any TrainingSetDBFactory = DefaultTrainingSetDBFactory()
+    ) throws {
+        self.cacheRoot = cacheRoot
+        self.manifestStore = manifestStore
+        self.dbFactory = dbFactory
+        try queue.sync {
+            try ensureCacheRootExistsLocked()
+            cleanStaleStagingLocked()
+            try adoptLegacyCachesAndRunGCLocked()
+        }
+    }
+
+    // MARK: - CacheManager
 
     public func listAvailable() -> [TrainingSetFile] {
-        queue.sync { listAvailableLocked() }
+        queue.sync {
+            guard let entries = try? manifestStore.listInstalledBindings() else { return [] }
+            return entries.compactMap { entry in
+                makeTrainingSetFileLocked(binding: entry.binding, object: entry.object)
+            }
+        }
     }
 
     public func pickRandom() -> TrainingSetFile? {
-        queue.sync { listEntriesLocked().filter(\.isHeaderValid).map(\.file).randomElement() }
+        queue.sync {
+            guard let eligible = try? manifestStore.listFreshEligibleBindings(),
+                  !eligible.isEmpty else {
+                return nil
+            }
+            for entry in eligible.shuffled() {
+                guard let url = try? CacheSHA256.resolveSafeCacheChild(
+                    cacheRoot: cacheRoot,
+                    relPath: entry.object.storageRelPath
+                ) else {
+                    continue
+                }
+                guard verifyObjectOnDiskLocked(
+                    fileURL: url,
+                    expectedSchemaVersion: entry.binding.schemaVersion,
+                    expectedSha256: entry.object.contentSha256
+                ) else {
+                    continue
+                }
+                if let file = makeTrainingSetFileLocked(binding: entry.binding, object: entry.object) {
+                    return file
+                }
+            }
+            return nil
+        }
     }
 
     public func store(downloadedZip src: URL, meta: TrainingSetMetaItem) throws -> TrainingSetFile {
-        try queue.sync {
-            try ensureCacheRootExists()
-            // R5 M-3: 清前一次 store 进程崩溃残留的 .staging-* 文件（防 orphan 绕过 LRU cap）
-            cleanStaleStagingIfNeededLocked()
-            // codex post-impl R7: REST meta.filename 是 .zip（e.g. "600519_202001.zip"），
-            // cache 层规范化为 .sqlite（src 已是解压后的 sqlite）。.sqlite 直传则原样保留。
-            let cacheFilename = try normalizedCacheFilename(meta.filename)
-            var currentStaging = cacheRoot.appendingPathComponent(".staging-\(UUID().uuidString)__\(meta.id)__\(cacheFilename)")
-
-            // R1 H-1 fix: stage → validate → atomic replace；任意失败均不动 target
-            try stageFile(from: src, to: currentStaging)
-            var stagingCleanupNeeded = true
-            defer {
-                if stagingCleanupNeeded {
-                    try? FileManager.default.removeItem(at: currentStaging)
-                }
-            }
-
-            // R1 H-2 fix: 立即 touch staging，让新 store 的项 mtime = now
-            try touchFile(currentStaging)
-
-            // R1 H-1 fix: 验证 sqlite 可读 + 拿 schemaVersion；失败 → throw + defer 清 staging，target 不动
-            let schemaVersion = try readSchemaVersion(currentStaging)
-            let target = try cacheURL(forId: meta.id, filename: cacheFilename, schemaVersion: schemaVersion)
-            let targetDir = target.deletingLastPathComponent()
-            try ensureDirectoryExists(targetDir)
-            if targetDir.standardizedFileURL.path != cacheRoot.standardizedFileURL.path {
-                let movedStaging = targetDir.appendingPathComponent(currentStaging.lastPathComponent)
-                try moveFile(from: currentStaging, to: movedStaging)
-                currentStaging = movedStaging
-            }
-
-            // atomic replace（同目录 APFS 上 POSIX rename(2) 原子）
-            try replaceFile(at: target, with: currentStaging)
-            stagingCleanupNeeded = false  // staging 已被 replace 走 / swap 走
-
-            let attrs = try fileAttributes(target)
-            evictIfNeededLocked()
-            return TrainingSetFile(
-                id: meta.id,
-                filename: cacheFilename,
-                localURL: target,
-                schemaVersion: schemaVersion,
-                lastAccessedAt: attrs.mtime,
-                downloadedAt: attrs.ctime)
-        }
+        try publishCore(
+            src: src,
+            meta: meta,
+            expectedLeaseSchemaVersion: nil,
+            expectedContentSha256: nil,
+            isDownload: false,
+            leaseId: nil
+        )
     }
 
     public func touch(_ file: TrainingSetFile) {
         queue.sync {
-            // R3 H-2: 不信任 caller 传的 file.localURL；从 id+filename+schemaVersion 内部重新派生 cache 内 path
-            guard let url = try? cacheURL(forId: file.id, filename: file.filename, schemaVersion: file.schemaVersion) else { return }
-            // best-effort：失败不抛（spec hint：协议签名无 throws）
-            try? touchFile(url)
+            guard (try? CacheSHA256.validateFilenameSafety(file.filename)) != nil,
+                  let binding = try? manifestStore.fetchBinding(
+                      logicalFilename: file.filename,
+                      schemaVersion: file.schemaVersion
+                  ),
+                  binding.isInstalled,
+                  binding.bindingState == .bound,
+                  let sha = binding.boundSha256 else {
+                return
+            }
+            if let expectedSha = file.contentSha256, expectedSha != sha {
+                return
+            }
+            try? manifestStore.touchObject(sha256: sha, nowNs: nil)
         }
     }
 
     public func delete(_ file: TrainingSetFile) throws {
         try queue.sync {
-            // R3 H-2: 同上，从 id+filename+schemaVersion 重新派生
-            let url = try cacheURL(forId: file.id, filename: file.filename, schemaVersion: file.schemaVersion)
-            try removeFile(url)
-        }
-    }
-
-    // MARK: - Internal helpers (all FileManager / DatabaseQueue I/O wrapped here)
-    // M-4 gate 强制：public 方法零 raw `try FileManager.` / `try DatabaseQueue`，全部走以下 helpers。
-
-    /// R5 M-3: 清前次 process kill 残留的 `.staging-*` 文件（覆盖 root 与 `generations/v*/` 子目录）。
-    private func cleanStaleStagingIfNeededLocked() {
-        if cleanStaleStagingDone { return }
-        cleanStaleStagingDone = true
-        cleanStaleStaging(in: cacheRoot)
-        let generationsRoot = cacheRoot.appendingPathComponent("generations", isDirectory: true)
-        let genDirs = (try? FileManager.default.contentsOfDirectory(
-            at: generationsRoot, includingPropertiesForKeys: nil, options: [])) ?? []
-        for genDir in genDirs {
-            cleanStaleStaging(in: genDir)
-        }
-    }
-
-    private func cleanStaleStaging(in directory: URL) {
-        let entries = (try? FileManager.default.contentsOfDirectory(
-            at: directory, includingPropertiesForKeys: nil, options: [])) ?? []
-        for entry in entries where entry.lastPathComponent.hasPrefix(".staging-") {
-            do {
-                try removeFile(entry)
-                log.info("removed stale staging: \(entry.lastPathComponent, privacy: .public)")
-            } catch {
-                log.error("failed to remove stale staging \(entry.lastPathComponent, privacy: .public): \(String(describing: error), privacy: .public)")
+            try CacheSHA256.validateFilenameSafety(file.filename)
+            let outcome = try deleteCachedBindingLocked(
+                logicalFilename: file.filename,
+                schemaVersion: file.schemaVersion,
+                expectedSha256: file.contentSha256,
+                protectionFallback: .unknown
+            )
+            switch outcome {
+            case .deleted:
+                return
+            case .notFound:
+                throw AppError.trainingSet(.fileNotFound)
+            case .blockedByPending:
+                throw AppError.internalError(
+                    module: "P5-cache",
+                    detail: "delete blocked: blockedByPending"
+                )
+            case .blockedByProtectionUnknown:
+                throw AppError.internalError(
+                    module: "P5-cache",
+                    detail: "delete blocked: blockedByProtectionUnknown"
+                )
+            case .failed(let error):
+                throw CacheErrorMapping.translate(error)
             }
         }
     }
 
-    private func ensureCacheRootExists() throws {
-        try ensureDirectoryExists(cacheRoot)
+    // MARK: - Internal & Testing Helpers
+
+    func _setCrashHookForTesting(_ hook: (@Sendable (CrashPoint) throws -> Void)?) {
+        queue.sync {
+            crashHook = hook
+        }
     }
 
-    private func ensureDirectoryExists(_ directory: URL) throws {
+    func _setActiveReaderCountForTesting(sha256: String, count: Int) {
+        queue.sync {
+            if count <= 0 {
+                activeReaderCounts.removeValue(forKey: sha256)
+            } else {
+                activeReaderCounts[sha256] = count
+            }
+        }
+    }
+
+    func invokeCrashHookLocked(_ point: CrashPoint) throws {
+        try crashHook?(point)
+    }
+
+    func activeReaderShaSetLocked() -> Set<String> {
+        Set(activeReaderCounts.compactMap { $0.value > 0 ? $0.key : nil })
+    }
+
+    func unlinkRelPathsLocked(_ relPaths: [String], logContext: String) {
+        for relPath in relPaths {
+            do {
+                let url = try CacheSHA256.resolveSafeCacheChild(cacheRoot: cacheRoot, relPath: relPath)
+                _ = try CacheSHA256.unlinkIfExists(at: url)
+            } catch {
+                log.error("\(logContext, privacy: .public) unlink failed for \(relPath, privacy: .public): \(String(describing: error), privacy: .public)")
+            }
+        }
+    }
+
+    func convergeInstalledCapacityLocked() throws {
+        let unrefRelPaths = try manifestStore.convergeInstalledCapacity(
+            maxCachedSets: Self.maxCachedSets,
+            activeReaderSha256s: activeReaderShaSetLocked()
+        )
+        unlinkRelPathsLocked(unrefRelPaths, logContext: "converge")
+    }
+
+    func makeTrainingSetFileLocked(
+        binding: CacheBindingRecord,
+        object: CacheObjectRecord
+    ) -> TrainingSetFile? {
+        guard let url = try? CacheSHA256.resolveSafeCacheChild(
+            cacheRoot: cacheRoot,
+            relPath: object.storageRelPath
+        ) else {
+            return nil
+        }
+        return TrainingSetFile(
+            id: binding.trainingSetId ?? 0,
+            filename: binding.logicalFilename,
+            localURL: url,
+            schemaVersion: binding.schemaVersion,
+            lastAccessedAt: object.lastAccessedAtNs / 1_000_000_000,
+            downloadedAt: object.createdAt,
+            contentSha256: object.contentSha256
+        )
+    }
+
+    func verifyObjectOnDiskLocked(
+        fileURL: URL,
+        expectedSchemaVersion: Int,
+        expectedSha256: String
+    ) -> Bool {
+        guard FileManager.default.fileExists(atPath: fileURL.path) else {
+            return false
+        }
+        do {
+            let reader = try dbFactory.openAndVerify(
+                file: fileURL,
+                expectedSchemaVersion: expectedSchemaVersion
+            )
+            reader.close()
+            let (sha, _) = try CacheSHA256.sha256AndSize(of: fileURL)
+            return sha == expectedSha256
+        } catch {
+            return false
+        }
+    }
+
+    func objectsDirectoryURL() -> URL {
+        cacheRoot.appendingPathComponent("objects", isDirectory: true)
+    }
+
+    func ensureCacheRootExistsLocked() throws {
+        try ensureDirectoryExists(cacheRoot)
+        try ensureDirectoryExists(objectsDirectoryURL())
+    }
+
+    func ensureDirectoryExists(_ directory: URL) throws {
         if !FileManager.default.fileExists(atPath: directory.path) {
             do {
                 try FileManager.default.createDirectory(
-                    at: directory, withIntermediateDirectories: true)
+                    at: directory,
+                    withIntermediateDirectories: true
+                )
             } catch {
                 throw CacheErrorMapping.translate(error)
             }
         }
     }
 
-    /// R3 H-2: filename 安全检查（path / staging 前缀 / 空 / NULL）；不检查扩展名。
-    private func validateFilenameSafety(_ filename: String) throws {
-        if filename.isEmpty
-            || filename.contains("/")
-            || filename.contains("\\")
-            || filename.contains("..")
-            || filename.contains("\0")
-            || filename.hasPrefix(".staging-") {
-            throw AppError.internalError(module: "P5-cache",
-                detail: "invalid filename rejected by cache boundary")
-        }
-    }
-
-    /// codex post-impl R7: REST `TrainingSetMetaItem.filename` 是上游 zip 名（e.g. `600519_202001.zip`），
-    /// `downloadedZip` 入参实为已解压 .sqlite。Cache 把 `.zip` 规范化为 `.sqlite` 用于持久化与回报。
-    /// `.sqlite` 直传 → 原样返回。其他扩展名 → 拒。
-    private func normalizedCacheFilename(_ metaFilename: String) throws -> String {
-        try validateFilenameSafety(metaFilename)
-        let lower = metaFilename.lowercased()
-        if lower.hasSuffix(".sqlite") {
-            return metaFilename
-        }
-        if lower.hasSuffix(".zip") {
-            return String(metaFilename.dropLast(4)) + ".sqlite"
-        }
-        throw AppError.internalError(module: "P5-cache",
-            detail: "filename must end in .sqlite or .zip (case-insensitive)")
-    }
-
-    /// R3 H-2: cache 内 URL 的唯一构造路径。filename 必须已是 cache 内部 .sqlite 形式
-    /// （store 走 normalizedCacheFilename；touch / delete 收到的 TrainingSetFile.filename 也已是 .sqlite）。
-    private func cacheURL(forId id: Int, filename: String, schemaVersion: Int) throws -> URL {
-        try validateFilenameSafety(filename)
-        guard filename.lowercased().hasSuffix(".sqlite") else {
-            throw AppError.internalError(module: "P5-cache",
-                detail: "cache disk filename must end in .sqlite")
-        }
-        let candidate: URL
-        if schemaVersion <= 2 {
-            candidate = cacheRoot.appendingPathComponent("\(id)__\(filename)")
-        } else {
-            candidate = cacheRoot
-                .appendingPathComponent("generations", isDirectory: true)
-                .appendingPathComponent("v\(schemaVersion)", isDirectory: true)
-                .appendingPathComponent("\(id)__v\(schemaVersion)__\(filename)")
-        }
-        let stdCand = candidate.standardizedFileURL.path
-        let stdRoot = cacheRoot.standardizedFileURL.path
-        guard stdCand.hasPrefix(stdRoot + "/") else {
-            throw AppError.internalError(module: "P5-cache",
-                detail: "derived cache URL escaped cacheRoot")
-        }
-        return candidate
-    }
-
-    /// R6 M-2 fix: 用 copy 而非 move——src 保留给 caller retry
-    /// codex post-impl R8: copyItem 在 ENOSPC / 短写时可能在 throw 前部分写入 dest；
-    /// 清残留再上抛，否则 cleanStaleStagingDone=true 后同进程 retry 会累积 .staging-* orphans。
-    private func stageFile(from src: URL, to staging: URL) throws {
-        do {
-            try FileManager.default.copyItem(at: src, to: staging)
-        } catch {
-            try? FileManager.default.removeItem(at: staging)
-            throw CacheErrorMapping.translate(error)
-        }
-    }
-
-    private func moveFile(from src: URL, to destination: URL) throws {
-        do {
-            try FileManager.default.moveItem(at: src, to: destination)
-        } catch {
-            throw CacheErrorMapping.translate(error)
-        }
-    }
-
-    private func touchFile(_ url: URL) throws {
-        do {
-            try FileManager.default.setAttributes(
-                [.modificationDate: Date()],
-                ofItemAtPath: url.path)
-        } catch {
-            throw CacheErrorMapping.translate(error)
-        }
-    }
-
-    private func replaceFile(at target: URL, with staging: URL) throws {
-        // R2 H-1 fix: target 存在 → replaceItemAt（atomic swap）；不存在 → moveItem（atomic rename(2)）
-        do {
-            if FileManager.default.fileExists(atPath: target.path) {
-                _ = try FileManager.default.replaceItemAt(target, withItemAt: staging)
-            } else {
-                try FileManager.default.moveItem(at: staging, to: target)
-            }
-        } catch {
-            throw CacheErrorMapping.translate(error)
-        }
-    }
-
-    private func removeFile(_ url: URL) throws {
-        do {
-            try FileManager.default.removeItem(at: url)
-        } catch {
-            throw CacheErrorMapping.translate(error)
-        }
-    }
-
-    // MARK: - Internal listing (locked = caller already in queue.sync)
-
-    private struct CacheEntry {
-        let file: TrainingSetFile
-        let mtimeDate: Date
-        let ctimeDate: Date
-        let basename: String
-        let isHeaderValid: Bool
-    }
-
-    private func parseEntry(_ entry: URL, expectedGeneration: Int?) -> CacheEntry? {
-        let ext = entry.pathExtension
-        guard ext.lowercased() == "sqlite",
-              !entry.lastPathComponent.hasPrefix(".staging-") else {
-            return nil
-        }
-        let basename = entry.deletingPathExtension().lastPathComponent
-        let parts = basename.components(separatedBy: "__")
-        guard parts.count >= 2, let id = Int(parts[0]) else { return nil }
-        guard let dates = try? fileDateAttributes(entry) else { return nil }
-
-        let suffix = ".\(ext)"
-        let filename: String
-        let schemaVersion: Int
-        let isHeaderValid: Bool
-        if let dirGen = expectedGeneration {
-            guard dirGen >= 3,
-                  parts.count >= 3,
-                  parts[1] == "v\(dirGen)" else {
-                return nil
-            }
-            filename = parts.dropFirst(2).joined(separator: "__") + suffix
-            schemaVersion = dirGen
-            let headerVersion = try? readSchemaVersion(entry)
-            isHeaderValid = (headerVersion == dirGen)
-        } else {
-            guard let headerVersion = try? readSchemaVersion(entry),
-                  headerVersion <= 2 else { return nil }
-            filename = parts.dropFirst().joined(separator: "__") + suffix
-            schemaVersion = headerVersion
-            isHeaderValid = true
-        }
-
-        guard let expectedURL = try? cacheURL(forId: id, filename: filename, schemaVersion: schemaVersion),
-              expectedURL.standardizedFileURL.path == entry.standardizedFileURL.path else {
-            return nil
-        }
-        let file = TrainingSetFile(
-            id: id, filename: filename, localURL: entry,
-            schemaVersion: schemaVersion,
-            lastAccessedAt: Int64(dates.mtime.timeIntervalSince1970),
-            downloadedAt: Int64(dates.ctime.timeIntervalSince1970))
-        return CacheEntry(
-            file: file,
-            mtimeDate: dates.mtime,
-            ctimeDate: dates.ctime,
-            basename: basename,
-            isHeaderValid: isHeaderValid
-        )
-    }
-
-    private func listAvailableLocked() -> [TrainingSetFile] {
-        listEntriesLocked().map(\.file)
-    }
-
-    private func listEntriesLocked() -> [CacheEntry] {
-        var staged: [CacheEntry] = []
-
-        if let rootEntries = try? FileManager.default.contentsOfDirectory(
-            at: cacheRoot,
-            includingPropertiesForKeys: [.contentModificationDateKey, .creationDateKey],
-            options: [.skipsHiddenFiles]
-        ) {
-            for entry in rootEntries {
-                if let parsed = parseEntry(entry, expectedGeneration: nil) {
-                    staged.append(parsed)
-                }
-            }
-        }
-
+    func cleanStaleStagingLocked(excludingFilename: String? = nil) {
+        cleanStaleStaging(in: cacheRoot, excludingFilename: excludingFilename)
+        cleanStaleStaging(in: objectsDirectoryURL(), excludingFilename: excludingFilename)
         let generationsRoot = cacheRoot.appendingPathComponent("generations", isDirectory: true)
-        if let genDirs = try? FileManager.default.contentsOfDirectory(
+        let genDirs = (try? FileManager.default.contentsOfDirectory(
             at: generationsRoot,
-            includingPropertiesForKeys: [.isDirectoryKey],
-            options: [.skipsHiddenFiles]
-        ) {
-            for genDir in genDirs {
-                let dirName = genDir.lastPathComponent
-                guard dirName.hasPrefix("v"),
-                      let dirGen = Int(dirName.dropFirst()),
-                      dirGen >= 3,
-                      dirName == "v\(dirGen)" else { continue }
-                guard let genEntries = try? FileManager.default.contentsOfDirectory(
-                    at: genDir,
-                    includingPropertiesForKeys: [.contentModificationDateKey, .creationDateKey],
-                    options: [.skipsHiddenFiles]
-                ) else { continue }
-                for entry in genEntries {
-                    if let parsed = parseEntry(entry, expectedGeneration: dirGen) {
-                        staged.append(parsed)
-                    }
-                }
-            }
+            includingPropertiesForKeys: nil,
+            options: []
+        )) ?? []
+        for genDir in genDirs {
+            cleanStaleStaging(in: genDir, excludingFilename: excludingFilename)
         }
-
-        // R2 H-2 fix: sort 用 Date（APFS 纳秒）+ tiebreaker（ctime/basename/path）
-        staged.sort { lhs, rhs in
-            if lhs.mtimeDate != rhs.mtimeDate { return lhs.mtimeDate > rhs.mtimeDate }
-            if lhs.ctimeDate != rhs.ctimeDate { return lhs.ctimeDate > rhs.ctimeDate }
-            if lhs.basename != rhs.basename { return lhs.basename > rhs.basename }
-            return lhs.file.localURL.path > rhs.file.localURL.path
-        }
-        return staged
     }
 
-    private func evictIfNeededLocked() {
-        let all = listAvailableLocked()
-        guard all.count > Self.maxCachedSets else { return }
-        let toEvict = all.suffix(all.count - Self.maxCachedSets)
-        for f in toEvict {
+    private func cleanStaleStaging(in directory: URL, excludingFilename: String?) {
+        let entries = (try? FileManager.default.contentsOfDirectory(
+            at: directory,
+            includingPropertiesForKeys: nil,
+            options: []
+        )) ?? []
+        for entry in entries where entry.lastPathComponent.hasPrefix(".staging-") {
+            if let excludingFilename, entry.lastPathComponent == excludingFilename {
+                continue
+            }
             do {
-                try removeFile(f.localURL)
+                _ = try CacheSHA256.unlinkIfExists(at: entry)
             } catch {
-                log.error("cache evict failed for \(f.localURL.lastPathComponent, privacy: .public): \(String(describing: error), privacy: .public)")
+                log.error("failed to remove stale staging \(entry.lastPathComponent, privacy: .public): \(String(describing: error), privacy: .public)")
             }
-        }
-    }
-
-    private func fileAttributes(_ url: URL) throws -> (mtime: Int64, ctime: Int64) {
-        let dates = try fileDateAttributes(url)
-        return (Int64(dates.mtime.timeIntervalSince1970), Int64(dates.ctime.timeIntervalSince1970))
-    }
-
-    private func fileDateAttributes(_ url: URL) throws -> (mtime: Date, ctime: Date) {
-        let raw: [FileAttributeKey: Any]
-        do {
-            raw = try FileManager.default.attributesOfItem(atPath: url.path)
-        } catch {
-            throw CacheErrorMapping.translate(error)
-        }
-        let mtime = (raw[.modificationDate] as? Date) ?? Date()
-        let ctime = (raw[.creationDate] as? Date) ?? mtime
-        return (mtime, ctime)
-    }
-
-    private func readSchemaVersion(_ url: URL) throws -> Int {
-        do {
-            let q = try DatabaseQueue(path: url.path)
-            return try q.read { db in
-                let row = try Row.fetchOne(db, sql: "PRAGMA user_version")
-                return row.map { ($0[0] as Int64?) ?? 0 }.map(Int.init) ?? 0
-            }
-        } catch {
-            throw CacheErrorMapping.translate(error)
         }
     }
 }

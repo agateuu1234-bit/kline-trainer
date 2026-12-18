@@ -71,4 +71,46 @@ struct TradeActionBarContentTests {
         #expect(Period.m5.shortLabel == "5分")
         #expect(Period.m30.shortLabel == "30分")
     }
+
+    @Test("TradeActionBarPortraitLayout：iPhone SE 375pt 与窄屏 320pt 下 3 个中文操作按钮均保有完整标签宽度且不截断")
+    func portraitLayoutGuaranteesFullActionLabelWidthOnNarrowPhones() {
+        let normalLabels = ["买入", "卖出", "观察"]
+        let stealthLabels = ["增配", "减配", "观测"]
+        let maxTwoCharWidth: CGFloat = 30 // 2 CJK chars @ 14pt semibold (~28pt) + safety margin
+
+        // iPhone SE (2nd/3rd gen, 375pt): standard tier fits normal & stealth with normal/large price labels
+        let seStandardWidth = TradeActionBarPortraitLayout.availableActionButtonWidth(
+            containerWidth: 375,
+            periodWidth: TradeActionBarPortraitLayout.standardDualPeriodWidth,
+            priceWidth: TradeActionBarPortraitLayout.standardMaxPriceWidth,
+            usesCompactTier: false
+        )
+        #expect(seStandardWidth >= TradeActionBarPortraitLayout.standardButtonMinWidth)
+        let standardRequired = TradeActionBarPortraitLayout.minRequiredButtonWidth(
+            labelTextWidth: maxTwoCharWidth,
+            horizontalPadding: TradeActionBarPortraitLayout.standardButtonHorizontalPadding
+        )
+        #expect(seStandardWidth >= standardRequired)
+        #expect(TradeActionBarPortraitLayout.fitsStandardTier(
+            containerWidth: 375,
+            periodWidth: TradeActionBarPortraitLayout.standardDualPeriodWidth,
+            priceWidth: TradeActionBarPortraitLayout.standardMaxPriceWidth
+        ))
+
+        // Extreme narrow phone (320pt): compact tier still leaves full label width + >=42pt touch width
+        let seFirstGenWidth = TradeActionBarPortraitLayout.availableActionButtonWidth(
+            containerWidth: 320,
+            periodWidth: TradeActionBarPortraitLayout.compactDualPeriodWidth,
+            priceWidth: TradeActionBarPortraitLayout.compactMaxPriceWidth,
+            usesCompactTier: true
+        )
+        let compactRequired = TradeActionBarPortraitLayout.minRequiredButtonWidth(
+            labelTextWidth: maxTwoCharWidth,
+            horizontalPadding: TradeActionBarPortraitLayout.compactButtonHorizontalPadding
+        )
+        #expect(seFirstGenWidth >= TradeActionBarPortraitLayout.compactButtonMinWidth)
+        #expect(seFirstGenWidth >= compactRequired)
+        #expect(normalLabels.allSatisfy { $0.count == 2 })
+        #expect(stealthLabels.allSatisfy { $0.count == 2 })
+    }
 }
