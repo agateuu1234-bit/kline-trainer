@@ -8,13 +8,32 @@ import SwiftUI
 
 public struct HistoryActionSheet: View {
     private let content: HistoryActionContent
-    private let hasResumableReplay: Bool
+    private let replayState: HistoryReplayActionState
     private let hasReviewInProgress: Bool
     private let onReview: () -> Void
     private let onReplay: () -> Void
     private let onRestartReplay: (() -> Void)?
+    private let onDiscardCorruptReplay: ((PendingSlotCASToken) -> Void)?
     private let onCancel: () -> Void
     @Environment(\.colorScheme) private var colorScheme
+
+    public init(record: TrainingRecord,
+                replayState: HistoryReplayActionState,
+                hasReviewInProgress: Bool,
+                onReview: @escaping () -> Void,
+                onReplay: @escaping () -> Void,
+                onRestartReplay: (() -> Void)? = nil,
+                onDiscardCorruptReplay: ((PendingSlotCASToken) -> Void)? = nil,
+                onCancel: @escaping () -> Void) {
+        self.content = HistoryActionContent(record: record)
+        self.replayState = replayState
+        self.hasReviewInProgress = hasReviewInProgress
+        self.onReview = onReview
+        self.onReplay = onReplay
+        self.onRestartReplay = onRestartReplay
+        self.onDiscardCorruptReplay = onDiscardCorruptReplay
+        self.onCancel = onCancel
+    }
 
     public init(record: TrainingRecord,
                 hasResumableReplay: Bool,
@@ -23,13 +42,16 @@ public struct HistoryActionSheet: View {
                 onReplay: @escaping () -> Void,
                 onRestartReplay: (() -> Void)? = nil,
                 onCancel: @escaping () -> Void) {
-        self.content = HistoryActionContent(record: record)
-        self.hasResumableReplay = hasResumableReplay
-        self.hasReviewInProgress = hasReviewInProgress
-        self.onReview = onReview
-        self.onReplay = onReplay
-        self.onRestartReplay = onRestartReplay
-        self.onCancel = onCancel
+        self.init(
+            record: record,
+            replayState: hasResumableReplay ? .resumable : .cleanRestart,
+            hasReviewInProgress: hasReviewInProgress,
+            onReview: onReview,
+            onReplay: onReplay,
+            onRestartReplay: onRestartReplay,
+            onDiscardCorruptReplay: nil,
+            onCancel: onCancel
+        )
     }
 
     public nonisolated static func replayButtonTitle(hasResumableReplay: Bool) -> String {
@@ -38,6 +60,53 @@ public struct HistoryActionSheet: View {
 
     public nonisolated static func reviewButtonTitle(inProgress: Bool) -> String {
         inProgress ? "返回复盘" : "复盘"
+    }
+
+    public nonisolated static func presentation(
+        for replayState: HistoryReplayActionState,
+        hasReviewInProgress: Bool,
+        canDiscardCorruptReplay: Bool
+    ) -> HistoryReplaySheetPresentation {
+        let reviewTitle = reviewButtonTitle(inProgress: hasReviewInProgress)
+        switch replayState {
+        case .cleanRestart:
+            return HistoryReplaySheetPresentation(
+                reviewTitle: reviewTitle,
+                showsDiagnosticCard: false,
+                diagnosticTitle: nil,
+                diagnosticReason: nil,
+                casPrefix: nil,
+                allowsResumeReplay: false,
+                allowsCleanReplay: true,
+                allowsRestartReplay: false,
+                allowsDiscardCorruptReplay: false
+            )
+        case .resumable:
+            return HistoryReplaySheetPresentation(
+                reviewTitle: reviewTitle,
+                showsDiagnosticCard: false,
+                diagnosticTitle: nil,
+                diagnosticReason: nil,
+                casPrefix: nil,
+                allowsResumeReplay: true,
+                allowsCleanReplay: false,
+                allowsRestartReplay: true,
+                allowsDiscardCorruptReplay: false
+            )
+        case .corrupt(let reason, let casToken):
+            let cleanReason = DisplayTextSanitizer.sanitize(reason)
+            return HistoryReplaySheetPresentation(
+                reviewTitle: reviewTitle,
+                showsDiagnosticCard: true,
+                diagnosticTitle: "未完成重投恢复异常",
+                diagnosticReason: cleanReason,
+                casPrefix: String(casToken.sha256.prefix(10)),
+                allowsResumeReplay: false,
+                allowsCleanReplay: false,
+                allowsRestartReplay: false,
+                allowsDiscardCorruptReplay: canDiscardCorruptReplay
+            )
+        }
     }
 
     public var body: some View {
@@ -124,28 +193,112 @@ public struct HistoryActionSheet: View {
     }
 
     private var actionButtons: some View {
-        VStack(spacing: 10) {
+        let model = Self.presentation(
+            for: replayState,
+            hasReviewInProgress: hasReviewInProgress,
+            canDiscardCorruptReplay: onDiscardCorruptReplay != nil
+        )
+        return VStack(spacing: 10) {
             actionButton(
-                title: Self.reviewButtonTitle(inProgress: hasReviewInProgress),
+                title: model.reviewTitle,
                 systemImage: "chart.line.uptrend.xyaxis",
                 isPrimary: true,
                 action: onReview
             )
-            actionButton(
-                title: Self.replayButtonTitle(hasResumableReplay: hasResumableReplay),
-                systemImage: "arrow.counterclockwise",
-                isPrimary: false,
-                action: onReplay
-            )
-            if hasResumableReplay, let onRestartReplay {
+            .accessibilityIdentifier("historyActionReviewButton")
+
+            if model.allowsCleanReplay {
+                actionButton(
+                    title: Self.replayButtonTitle(hasResumableReplay: false),
+                    systemImage: "arrow.counterclockwise",
+                    isPrimary: false,
+                    action: onReplay
+                )
+                .accessibilityIdentifier("historyActionReplayButton")
+            }
+
+            if model.allowsResumeReplay {
+                actionButton(
+                    title: Self.replayButtonTitle(hasResumableReplay: true),
+                    systemImage: "arrow.counterclockwise",
+                    isPrimary: false,
+                    action: onReplay
+                )
+                .accessibilityIdentifier("historyActionReplayButton")
+            }
+
+            if model.allowsRestartReplay, let onRestartReplay {
                 actionButton(
                     title: "从头重新开始重投",
                     systemImage: "arrow.uturn.backward.circle",
                     isPrimary: false,
                     action: onRestartReplay
                 )
+                .accessibilityIdentifier("historyActionRestartReplayButton")
+            }
+
+            if case .corrupt(let reason, let casToken) = replayState {
+                corruptReplaySection(reason: reason, casToken: casToken)
+                Button(action: onCancel) {
+                    Text("关闭")
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(HomeSurfaceTheme.secondaryText(for: colorScheme))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 9)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("historyActionCloseButton")
             }
         }
+    }
+
+    private func corruptReplaySection(reason: String, casToken: PendingSlotCASToken) -> some View {
+        let casPrefix = String(casToken.sha256.prefix(10))
+        let sanitizedReason = DisplayTextSanitizer.sanitize(reason)
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .foregroundStyle(HomeSurfaceTheme.profitColor(for: colorScheme))
+                Text("未完成重投恢复异常")
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(HomeSurfaceTheme.primaryText(for: colorScheme))
+                Spacer(minLength: 6)
+                Text("CAS \(casPrefix)")
+                    .font(.system(size: 10, weight: .medium, design: .monospaced))
+                    .foregroundStyle(HomeSurfaceTheme.secondaryText(for: colorScheme))
+            }
+            Text(sanitizedReason)
+                .font(.system(size: 12))
+                .foregroundStyle(HomeSurfaceTheme.secondaryText(for: colorScheme))
+                .fixedSize(horizontal: false, vertical: true)
+            if let onDiscardCorruptReplay {
+                Button(role: .destructive) {
+                    onDiscardCorruptReplay(casToken)
+                } label: {
+                    Text("显式丢弃损坏的重投存档")
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 9)
+                        .background(HomeSurfaceTheme.profitColor(for: colorScheme), in: RoundedRectangle(cornerRadius: 10))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("historyActionDiscardCorruptReplayButton")
+            }
+        }
+        .padding(12)
+        .background(
+            HomeSurfaceTheme.profitSoftBackground(for: colorScheme),
+            in: RoundedRectangle(cornerRadius: 13, style: .continuous)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 13, style: .continuous)
+                .stroke(HomeSurfaceTheme.profitColor(for: colorScheme).opacity(0.32), lineWidth: 1)
+        )
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("historyActionCorruptReplayDiagnostic")
     }
 
     private func actionButton(

@@ -81,6 +81,119 @@ struct PriceTicksTests {
         #expect(Set(labels.map(\.text)).count == labels.count)   // 子分步长不得塌缩成重复标签
     }
 
+    @Test("低价 0.01 平盘（±8% 与直传浮点噪声）刻度有界可读，不输出 18 位小数或重复零串")
+    func flatLowPriceTicksBoundedAndSensible() {
+        let flatCandles = [
+            KLineCandle(period: .daily, datetime: 1_735_689_600,
+                        open: 0.01, high: 0.01, low: 0.01, close: 0.01,
+                        volume: 100, amount: nil, ma66: 0.009999999999999998,
+                        bollUpper: nil, bollMid: nil, bollLower: nil,
+                        macdDiff: nil, macdDea: nil, macdBar: nil,
+                        globalIndex: nil, endGlobalIndex: 0)
+        ]
+        let flatRange = PriceRange.calculate(
+            from: flatCandles[...],
+            overlayValues: [0.009999999999999998, 0.010000000000000002],
+            maxOverlayExpansionRatio: PriceRange.defaultMainOverlayExpansionRatio
+        )
+        let flatMapper = makeMapper(priceMin: flatRange.min, priceMax: flatRange.max, frameWidth: 375, frameHeight: 200)
+        let (flatLabels, _) = AxisGridLayout.priceTicks(mapper: flatMapper)
+        #expect(flatLabels.map(\.text) == ["0.0095", "0.0100", "0.0105"])
+        for l in flatLabels {
+            #expect(l.text.count <= 8)
+        }
+
+        // 若外部直接传入 ULP 噪声区间，也不得输出超长 0.009999999999999998 或重复相同刻度
+        let ulpMapper = makeMapper(
+            priceMin: 0.009999999999999998,
+            priceMax: 0.010000000000000002,
+            frameWidth: 375,
+            frameHeight: 200
+        )
+        let (ulpLabels, ulpLines) = AxisGridLayout.priceTicks(mapper: ulpMapper)
+        #expect(ulpLabels.map(\.text) == ["0.01"])
+        #expect(ulpLines.count == 1)
+
+        // 极端有效高价（如 1e306）也必须有界且有限，不输出 300 位数字
+        let extremeMapper = makeMapper(priceMin: 0, priceMax: 1.14e306, frameWidth: 375, frameHeight: 200)
+        let (extremeLabels, _) = AxisGridLayout.priceTicks(mapper: extremeMapper)
+        #expect(!extremeLabels.isEmpty)
+        for l in extremeLabels {
+            #expect(l.text.count <= 12)
+        }
+    }
+
+    @Test("极大有限 1e308 / greatestFiniteMagnitude 与极微非零价 0.0001 / 1e-8 / 1e-20 刻度有限可读且不退化为 0.00")
+    func giant1e308AndTinyNonZeroPriceTicksAreFiniteAndNonZero() {
+        // 1) 1e308 平盘经 PriceRange.calculate 展开后可正常生成有限刻度
+        let hugeRange = PriceRange.calculate(from: [mc(0, datetime: 1_735_689_600, close: 1e308, period: .m1)][...].map {
+            KLineCandle(period: .m1, datetime: $0.datetime, open: 1e308, high: 1e308, low: 1e308, close: 1e308,
+                        volume: 100, amount: nil, ma66: nil, bollUpper: nil, bollMid: nil, bollLower: nil,
+                        macdDiff: nil, macdDea: nil, macdBar: nil, globalIndex: 0, endGlobalIndex: 0)
+        }[...])
+        let hugeMapper = makeMapper(priceMin: hugeRange.min, priceMax: hugeRange.max, frameWidth: 375, frameHeight: 200)
+        let (hugeLabels, _) = AxisGridLayout.priceTicks(mapper: hugeMapper)
+        #expect(!hugeLabels.isEmpty)
+        for l in hugeLabels {
+            #expect(l.text.contains("e+"))
+            #expect(!l.text.lowercased().contains("inf"))
+            #expect(!l.text.lowercased().contains("nan"))
+        }
+
+        // 2) 直传 1e308 相邻窄区间（无 overflow）
+        let adjHugeMapper = makeMapper(priceMin: 1e308, priceMax: (1e308 as Double).nextUp, frameWidth: 375, frameHeight: 200)
+        let (adjLabels, adjLines) = AxisGridLayout.priceTicks(mapper: adjHugeMapper)
+        #expect(adjLabels.count == 1 && adjLines.count == 1)
+        #expect(adjLabels[0].text.contains("e+"))
+        #expect(!adjLabels[0].text.lowercased().contains("inf"))
+
+        // 3) Double.greatestFiniteMagnitude 展开与直传大跨越不无限循环也不返回 inf
+        let maxFiniteRange = PriceRange.calculate(from: [
+            KLineCandle(period: .m1, datetime: 1_735_689_600,
+                        open: Double.greatestFiniteMagnitude, high: Double.greatestFiniteMagnitude,
+                        low: Double.greatestFiniteMagnitude, close: Double.greatestFiniteMagnitude,
+                        volume: 100, amount: nil, ma66: nil, bollUpper: nil, bollMid: nil, bollLower: nil,
+                        macdDiff: nil, macdDea: nil, macdBar: nil, globalIndex: 0, endGlobalIndex: 0)
+        ][...])
+        let maxFiniteMapper = makeMapper(priceMin: maxFiniteRange.min, priceMax: maxFiniteRange.max, frameWidth: 375, frameHeight: 200)
+        let (maxLabels, _) = AxisGridLayout.priceTicks(mapper: maxFiniteMapper)
+        #expect(!maxLabels.isEmpty)
+        for l in maxLabels {
+            #expect(!l.text.lowercased().contains("inf"))
+        }
+
+        let spanOverflowMapper = makeMapper(
+            priceMin: -Double.greatestFiniteMagnitude,
+            priceMax: Double.greatestFiniteMagnitude,
+            frameWidth: 375,
+            frameHeight: 200
+        )
+        let (spanOverflowLabels, spanOverflowLines) = AxisGridLayout.priceTicks(mapper: spanOverflowMapper)
+        #expect(spanOverflowLabels.isEmpty && spanOverflowLines.isEmpty)
+
+        // 4) 极微非零价 0.0001 / 1e-8 / 1e-20 不得失真显示为 "0.00"
+        let tiny0001Range = PriceRange.calculate(from: [
+            KLineCandle(period: .m1, datetime: 1_735_689_600, open: 0.0001, high: 0.0001, low: 0.0001, close: 0.0001,
+                        volume: 100, amount: nil, ma66: nil, bollUpper: nil, bollMid: nil, bollLower: nil,
+                        macdDiff: nil, macdDea: nil, macdBar: nil, globalIndex: 0, endGlobalIndex: 0)
+        ][...])
+        let tiny0001Mapper = makeMapper(priceMin: tiny0001Range.min, priceMax: tiny0001Range.max, frameWidth: 375, frameHeight: 200)
+        let (tiny0001Labels, _) = AxisGridLayout.priceTicks(mapper: tiny0001Mapper)
+        #expect(!tiny0001Labels.isEmpty)
+        #expect(tiny0001Labels.allSatisfy { $0.text != "0.00" && $0.text.contains("e-") })
+        #expect(Set(tiny0001Labels.map(\.text)).count == tiny0001Labels.count)
+
+        let nanoMapper = makeMapper(priceMin: 9.0e-9, priceMax: 1.1e-8, frameWidth: 375, frameHeight: 200)
+        let (nanoLabels, _) = AxisGridLayout.priceTicks(mapper: nanoMapper)
+        #expect(!nanoLabels.isEmpty)
+        #expect(nanoLabels.allSatisfy { $0.text != "0.00" && $0.text.contains("e-") })
+
+        let subPicoMapper = makeMapper(priceMin: 1.0e-20, priceMax: 1.0e-20.nextUp, frameWidth: 375, frameHeight: 200)
+        let (subPicoLabels, _) = AxisGridLayout.priceTicks(mapper: subPicoMapper)
+        #expect(subPicoLabels.count == 1)
+        #expect(subPicoLabels[0].text != "0.00" && subPicoLabels[0].text.contains("e-"))
+    }
+
     @Test("D1.6.1: Compact 91pt landscape main chart emits non-overlapping price ticks while >= 136pt keeps up to 6")
     func compactLandscapeMainChartPriceTicksAvoidOverlap() {
         for (lo, hi) in [(10.0, 11.2), (99.1, 104.8), (123.0, 135.0)] {
@@ -180,6 +293,38 @@ struct TimeTicksTests {
             #expect(line.from.x >= mapper.indexToX(0) - 1e-6)
             #expect(line.from.x >= minAllowed - 1e-6)
             #expect(line.from.x <= maxAllowed + halfPixel + 1e-6)
+        }
+    }
+
+    @Test("SE 窄屏时间刻度绘制过滤按实测文字宽度跳过重叠并保持安全间距")
+    func narrowSETimeLabelOverlapFilteringMaintainsSpacing() {
+        let cs = makeCandles(count: 25, period: .daily)
+        let slice = cs[0..<25]
+        let bounds = CGRect(x: 0, y: 0, width: 375, height: 240)
+        let f = ChartPanelFrames.split(in: bounds)
+        let ps = PanelViewState(period: .daily, interactionMode: .autoTracking,
+                                visibleCount: 80, offset: 0, revision: 0)
+        let vp = RenderStateBuilder.makeViewport(panelState: ps, candles: cs, tick: 24, bounds: bounds)
+        let mapper = CoordinateMapper(viewport: vp, displayScale: 2)
+        let (labels, _) = AxisGridLayout.timeTicks(mapper: mapper, candles: slice, period: .daily, frames: f)
+        #expect(labels.count == 4)
+
+        let measuredWidths = Array(repeating: CGFloat(64), count: labels.count)
+        let filtered = AxisGridLayout.filterDrawnTimeLabels(
+            labels,
+            measuredWidths: measuredWidths,
+            boundsMinX: bounds.minX,
+            boundsMaxX: bounds.maxX,
+            minSpacing: 8
+        )
+        #expect(!filtered.isEmpty)
+        #expect(filtered.count < labels.count)
+        for pair in zip(filtered, filtered.dropFirst()) {
+            #expect(pair.1.rect.minX - pair.0.rect.maxX >= 8 - 1e-6)
+        }
+        for label in filtered {
+            #expect(label.rect.minX >= bounds.minX - 1e-6)
+            #expect(label.rect.maxX <= bounds.maxX + 1e-6)
         }
     }
 }

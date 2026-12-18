@@ -80,7 +80,7 @@ extension TrainingSessionCoordinator {
             guard let replay = diag.decodedReplay else {
                 lastPendingReplayDiagnostic = diag
                 return .corrupt(
-                    reason: "未完成重投存档数据结构已损坏，请核实后显式丢弃",
+                    reason: DisplayTextSanitizer.sanitize("未完成重投存档数据结构已损坏，请核实后显式丢弃"),
                     casToken: diag.casToken
                 )
             }
@@ -236,17 +236,19 @@ extension TrainingSessionCoordinator {
     }
 
     private static func replayCorruptDiagnostic(for error: Error) -> String {
+        let base: String
         switch error as? AppError {
         case .trainingSet(.fileNotFound), .trainingSet(.emptyData), .trainingSet(.versionMismatch):
-            return "未完成重投关联的训练组不可用（缺失或已损坏）"
+            base = "未完成重投关联的训练组不可用（缺失或已损坏）"
         case .internalError(_, let detail) where detail.contains("replaySessionKey"):
-            return "未完成重投存档缺少或失配会话所有权键（replaySessionKey）"
+            base = "未完成重投存档缺少或失配会话所有权键（replaySessionKey）"
         case .internalError:
-            return "未完成重投存档与来源历史记录校验不一致"
+            base = "未完成重投存档与来源历史记录校验不一致"
         case .persistence:
-            return "未完成重投存档数据结构已损坏，无法继续"
+            base = "未完成重投存档数据结构已损坏，无法继续"
         default:
-            return "未完成重投校验失败，请核实后显式丢弃"
+            base = "未完成重投校验失败，请核实后显式丢弃"
         }
+        return DisplayTextSanitizer.sanitize(base)
     }
 }

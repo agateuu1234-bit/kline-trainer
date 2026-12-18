@@ -63,15 +63,21 @@ public final class AppContainer {
             dbFactory: dbFactory
         )
         #if DEBUG
+        let activeScenario = debugSeedFixtures
+            ? debugLedgerScenarioRaw.flatMap(DebugFixtureData.LedgerScenario.init(rawValue:))
+            : nil
         // §C debug fixture provisioning：须在 SettingsStore 构造**前** seed（让其 eager-load 到 seeded
         // settings，解 codex-13b-R3 stale settings）。幂等 + 全空 guard（仅 cache+history+pending 全空才
         // seed，解 codex-13b-R1：iOS 可单独清 Caches 但留 app.sqlite → cache 空 ≠ fresh install，不破坏真实数据）。
         if debugSeedFixtures {
-            let scenario = debugLedgerScenarioRaw.flatMap(DebugFixtureData.LedgerScenario.init(rawValue:))
-            try Self.seedDebugFixtures(db: db, cache: cache, scenario: scenario)
+            try Self.seedDebugFixtures(db: db, cache: cache, scenario: activeScenario)
         }
+        let finalizationPort: any SessionFinalizationPort = (activeScenario == .v1BlockedReceiptRecheck)
+            ? DebugBlockedReceiptFinalizationPort(wrapping: db)
+            : db
         #else
         _ = debugLedgerScenarioRaw
+        let finalizationPort: any SessionFinalizationPort = db
         #endif
         let settings = SettingsStore(settingsDAO: db, resetPort: db)     // db 同时是 SettingsDAO + TrainingResetPort（seed 后 load 到 fixture settings）
         let defaultEndpoint = BackendURLConfig.defaultEndpoint(for: config.backendBaseURL)
@@ -97,7 +103,7 @@ public final class AppContainer {
             dbFactory: dbFactory, recordRepo: db, pendingRepo: db,
             pendingReplayRepo: db,
             reviewArchiveRepo: db,
-            finalization: db,
+            finalization: finalizationPort,
             settingsDAO: db, cache: cache, settings: settings)
         let router = AppRouter(coordinator: coordinator, settings: settings, acceptance: acceptance,
                                recordRepo: db, pendingRepo: db, cache: cache)

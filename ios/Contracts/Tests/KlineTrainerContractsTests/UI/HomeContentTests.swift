@@ -355,6 +355,24 @@ extension HomeContentTests {
         #expect(infCap.capitalDeltaSign == .zero)
         #expect(HomeContent.formatInitialCapitalWanShort(123_400) == "12.34 万")
         #expect(HomeContent.formatInitialCapitalWanShort(-50_000) == "0 万")
+        #expect(HomeContent.formatInitialCapitalWanShort(.infinity) == "0 万")
+    }
+
+    @Test("资产卡初始资金：小于 1 万元正数按人民币元精确展示，不失真显示 0 万")
+    func smallPositiveInitialCapitalDisplaysYuanPrecision() {
+        #expect(HomeContent.formatInitialCapitalWanShort(8) == "¥ 8.00")
+        #expect(HomeContent.formatInitialCapitalWanShort(0.01) == "¥ 0.01")
+        #expect(HomeContent.formatInitialCapitalWanShort(9_999.99) == "¥ 9,999.99")
+        #expect(HomeContent.formatInitialCapitalWanShort(10_000) == "1 万")
+        #expect(HomeContent.formatInitialCapitalWanShort(100_000) == "10 万")
+
+        let eightYuan = makeUpgradeContent(
+            configuredCapital: 8.0,
+            options: HomeContentOptions(initialCapital: 8.0)
+        )
+        #expect(eightYuan.totalCapital == "¥ 8.00")
+        #expect(eightYuan.initialCapitalShort == "¥ 8.00")
+        #expect(eightYuan.capitalDeltaText == "¥ 0.00")
     }
 
     @Test("匿名继续训练副标题、缓存胶囊与空缓存引导")

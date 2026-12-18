@@ -100,9 +100,21 @@ public extension AppRouter {
         }
     }
 
-    /// A7: 透传谓词，避免在 AppRootView 中暴露 private coordinator。
+    /// 类型化重投弹窗状态：严格区分损坏诊断 / 可恢复同记录 / 干净从头重投。
+    func replayActionState(id: Int64) -> HistoryReplayActionState {
+        switch coordinator.probePendingReplayForHome() {
+        case .corrupt(let reason, let casToken):
+            return .corrupt(reason: DisplayTextSanitizer.sanitize(reason), casToken: casToken)
+        case .resumable(let slotId):
+            return slotId == id ? .resumable : .cleanRestart
+        case .empty:
+            return .cleanRestart
+        }
+    }
+
+    /// A7: 透传谓词，避免在 AppRootView 中暴露 private coordinator（损坏重投槽恒返回 false）。
     func hasResumableReplay(id: Int64) -> Bool {
-        coordinator.hasResumableReplay(recordId: id)
+        replayActionState(id: id) == .resumable
     }
 
     /// Task 12: 镜像 hasResumableReplay，供 HistoryActionSheet 复盘钮文案切换。
@@ -160,7 +172,9 @@ extension AppRouter {
 
         let replayState: PendingSlotDisplayState
         let replayRecordId: Int64?
-        switch coordinator.probePendingReplayForHome() {
+        let replayProbe = coordinator.probePendingReplayForHome()
+        activeReplayProbe = replayProbe
+        switch replayProbe {
         case .empty:
             replayState = .empty
             replayRecordId = fallbackReplayId

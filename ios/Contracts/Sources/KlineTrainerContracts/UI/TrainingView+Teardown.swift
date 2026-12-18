@@ -133,7 +133,9 @@ extension TrainingView {
                 await teardownHooks.handleSessionEnded(id, token)
             } catch {
                 teardownHooks.cancelTeardown(token)
-                finalizeFailed = true
+                if !lifecycle.isFinalizeBlockedPendingReconciliation {
+                    finalizeFailed = true
+                }
             }
         }
     }

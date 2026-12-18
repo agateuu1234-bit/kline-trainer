@@ -367,10 +367,14 @@ public struct HomeContent: Equatable, Sendable {
         return String(format: "%.2f%%", abs(ratio) * 100)
     }
 
-    /// §4.1.1：轻量 POSIX 万元缩写（maxFractionDigits = 2，去尾零；非法/负值 → "0 万"）。
+    /// §4.1.1：初始资金紧凑显示：≥1 万元走 POSIX 万元缩写（maxFractionDigits = 2，去尾零）；
+    /// < 1 万元正数按人民币元精确展示（如 ¥ 8.00）；<=0 或非有限值维持 `"0 万"`。
     public static func formatInitialCapitalWanShort(_ yuan: Double) -> String {
-        guard yuan.isFinite, yuan >= 0 else { return "0 万" }
-        let wan = yuan == 0 ? 0 : yuan / 10_000
+        guard yuan.isFinite, yuan > 0 else { return "0 万" }
+        if yuan < AppSettings.minInitialCapital {
+            return formatCapital(yuan)
+        }
+        let wan = yuan / 10_000
         let fmt = NumberFormatter()
         fmt.locale = Locale(identifier: "en_US_POSIX")
         fmt.numberStyle = .decimal

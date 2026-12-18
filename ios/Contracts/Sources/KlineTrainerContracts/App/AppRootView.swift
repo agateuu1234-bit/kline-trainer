@@ -83,20 +83,19 @@ public struct AppRootView: View {
         }
         .overlay {
             if case .history(let record) = router.activeModal {
+                let _ = router.activeReplayProbe
+                let _ = router.homeContent.pendingReplayState
+                let recId = record.id ?? -1
                 HistoryActionSheet(
                     record: record,
-                    hasResumableReplay: router.hasResumableReplay(id: record.id ?? -1),
-                    hasReviewInProgress: router.hasReviewInProgress(id: record.id ?? -1),
-                    onReview: { Task { await router.review(id: record.id ?? -1) } },
-                    onReplay: {
-                        let recId = record.id ?? -1
-                        if router.hasResumableReplay(id: recId) {
-                            Task { await router.resumeReplay(id: recId) }
-                        } else {
-                            Task { await router.replay(id: recId) }
-                        }
+                    replayState: router.replayActionState(id: recId),
+                    hasReviewInProgress: router.hasReviewInProgress(id: recId),
+                    onReview: { Task { await router.review(id: recId) } },
+                    onReplay: { Task { await router.replay(id: recId) } },
+                    onRestartReplay: { Task { await router.restartReplay(id: recId) } },
+                    onDiscardCorruptReplay: { token in
+                        Task { await router.discardCorruptPendingReplay(casToken: token) }
                     },
-                    onRestartReplay: { Task { await router.restartReplay(id: record.id ?? -1) } },
                     onCancel: { router.activeModal = nil }
                 )
                 .transition(.opacity)

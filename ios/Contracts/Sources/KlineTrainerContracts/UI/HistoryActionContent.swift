@@ -12,6 +12,24 @@
 
 import Foundation
 
+public enum HistoryReplayActionState: Equatable, Sendable {
+    case cleanRestart
+    case resumable
+    case corrupt(reason: String, casToken: PendingSlotCASToken)
+}
+
+public struct HistoryReplaySheetPresentation: Equatable, Sendable {
+    public let reviewTitle: String
+    public let showsDiagnosticCard: Bool
+    public let diagnosticTitle: String?
+    public let diagnosticReason: String?
+    public let casPrefix: String?
+    public let allowsResumeReplay: Bool
+    public let allowsCleanReplay: Bool
+    public let allowsRestartReplay: Bool
+    public let allowsDiscardCorruptReplay: Bool
+}
+
 public struct HistoryActionContent: Equatable, Sendable {
     public let title: String             // "贵州茅台（600519）"
     public let stockName: String         // "贵州茅台"

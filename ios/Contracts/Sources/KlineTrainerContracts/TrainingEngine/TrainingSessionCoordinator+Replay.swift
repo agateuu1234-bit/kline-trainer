@@ -153,9 +153,12 @@ extension TrainingSessionCoordinator {
         }
     }
 
-    /// 新需求10：该记录是否有可续局 replay 暂存（轻量元数据判归属，display-only）。
+    /// 新需求10：该记录是否有可续局 replay 暂存（严格排除已损坏的 schema3 重投槽）。
     public func hasResumableReplay(recordId: Int64) -> Bool {
-        ((try? pendingReplayRepo.loadReplaySlotInfo()) ?? nil)?.recordId == recordId
+        if case .resumable(let slotRecordId) = probePendingReplayForHome() {
+            return slotRecordId == recordId
+        }
+        return false
     }
 
     /// review-redesign Task 11：当前 replay 续局单槽归属的 recordId。

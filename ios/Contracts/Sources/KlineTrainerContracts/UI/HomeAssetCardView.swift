@@ -198,6 +198,8 @@ public struct HomeAssetCardView: View {
                             .font(.system(size: 15, weight: .bold))
                             .monospacedDigit()
                             .foregroundStyle(HomeSurfaceTheme.primaryText(for: colorScheme))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.leading, 8)

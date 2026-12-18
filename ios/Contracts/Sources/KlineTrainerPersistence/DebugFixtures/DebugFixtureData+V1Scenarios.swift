@@ -11,6 +11,8 @@ extension DebugFixtureData {
         case v1HealthyResume
         case v1CorruptDualSlots
         case v1UnableToForceClose
+        case v1BlockedReceiptRecheck
+        case v1DisplayOverflow
     }
 
     public static func makeV1Scenario(_ scenario: LedgerScenario) -> Seed {
@@ -27,6 +29,7 @@ extension DebugFixtureData {
         m1Rows.reserveCapacity(totalMonths * m1PerMonth)
         m1Dts.reserveCapacity(totalMonths * m1PerMonth)
 
+        let overflowTick = beforeMonths * m1PerMonth + 5
         let uniformPrice = (scenario == .v1UnableToForceClose) ? 0.01 : nil
         for monthOffset in 0..<totalMonths {
             var baseComps = DateComponents(year: 2021, month: 1, day: 4, hour: 9, minute: 31, second: 0)
@@ -43,13 +46,16 @@ extension DebugFixtureData {
             for m in 0..<m1PerMonth {
                 let gi = m1Rows.count
                 let dt = dayStartTS + Int64(m) * 60
-                let price = uniformPrice ?? (10.0 + Double((gi % 20)) * 0.05)
+                let isOverflowCandle = (scenario == .v1DisplayOverflow && gi == overflowTick)
+                let price = isOverflowCandle ? 1e306 : (uniformPrice ?? (10.0 + Double((gi % 20)) * 0.05))
+                let low = isOverflowCandle ? 10.0 : (uniformPrice != nil ? price : max(0.01, price - 0.04))
+                let high = isOverflowCandle ? 1e306 : (uniformPrice != nil ? price : price + 0.04)
                 m1Dts.append(dt)
                 m1Rows.append(CandleRow(
                     datetime: dt,
                     open: price,
-                    high: uniformPrice != nil ? price : price + 0.04,
-                    low: uniformPrice != nil ? price : max(0.01, price - 0.04),
+                    high: high,
+                    low: low,
                     close: price,
                     volume: 1_000,
                     ma66: nil, bollUpper: nil, bollMid: nil, bollLower: nil,
@@ -186,7 +192,62 @@ extension DebugFixtureData {
                 records: [], recordOps: [], pending: pending, settings: settings
             )
 
-        case .v1HealthyResume, .v1CorruptDualSlots:
+        case .v1DisplayOverflow:
+            let fees = FeeSnapshot(commissionRate: 0.0001, minCommissionEnabled: true)
+            let openingCapital = 10_000.0
+            let buyTick = startIndex + 2
+            let buyPrice = m1Rows[buyTick].close
+            let shares = 200
+            let buyNotional = Double(shares) * buyPrice
+            let buyComm = fees.minCommissionEnabled
+                ? max(buyNotional * fees.commissionRate, TradeCalculator.minCommissionAmount)
+                : buyNotional * fees.commissionRate
+            let buyTotal = buyNotional + buyComm
+            let cashAfterBuy = openingCapital - buyTotal
+            let pos = PositionManager(shares: shares, averageCost: buyTotal / Double(shares), totalInvested: buyTotal)
+            let buyOp = TradeOperation(
+                globalTick: buyTick, period: .m1, direction: .buy,
+                price: buyPrice, shares: shares, positionTier: .tier1,
+                commission: buyComm, stampDuty: 0, totalCost: buyTotal, createdAt: baseEpoch
+            )
+            var drawdown = DrawdownAccumulator(peakCapital: openingCapital, maxDrawdown: 0)
+            drawdown.update(currentCapital: openingCapital - buyComm)
+            for tau in (buyTick + 1)...overflowTick {
+                if case .finite(let equity) = LedgerKernel.valuation(
+                    cash: cashAfterBuy,
+                    shares: shares,
+                    markPrice: m1Rows[tau].close
+                ) {
+                    drawdown.update(currentCapital: equity)
+                }
+            }
+            let pending = PendingTraining(
+                trainingSetFilename: filename,
+                trainingSetSchemaVersion: 3,
+                globalTickIndex: overflowTick,
+                upperPeriod: .m60,
+                lowerPeriod: .daily,
+                positionData: (try? JSONEncoder().encode(pos)) ?? Data(),
+                cashBalance: cashAfterBuy,
+                feeSnapshot: fees,
+                tradeOperations: [buyOp],
+                lossy: LossyDrawingArray(elements: []),
+                startedAt: baseEpoch,
+                accumulatedCapital: openingCapital,
+                drawdown: drawdown,
+                sessionKey: "debug-v1-v1DisplayOverflow",
+                writerVersion: LedgerWriterVersion.v1ExactCash
+            )
+            let settings = AppSettings(
+                commissionRate: 0.0001, minCommissionEnabled: true,
+                totalCapital: openingCapital, displayMode: .system, initialCapital: openingCapital
+            )
+            return Seed(
+                trainingSetFilename: filename, schemaVersion: 3, meta: meta, candles: candles,
+                records: [], recordOps: [], pending: pending, settings: settings
+            )
+
+        case .v1HealthyResume, .v1CorruptDualSlots, .v1BlockedReceiptRecheck:
             let fees = FeeSnapshot(commissionRate: 0.0001, minCommissionEnabled: false)
             let buyTick = startIndex + 2
             let sellTick = startIndex + 10

@@ -270,5 +270,78 @@ struct AppContainerDebugSeedTests {
         await restartedContainer.router.loadHome()
         #expect(restartedContainer.router.homeContent.availableCacheCount == firstCacheCount)
     }
+
+    @Test("v1BlockedReceiptRecheck：首个 finalize 命中回执读取故障并进入只读阻塞态，随后 recheck 核对真库已入账记录并解锁")
+    func v1BlockedReceiptRecheck_blocksAndRecoversViaRealReceipt() async throws {
+        let (cfg, dir) = try makeConfig()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let c = try AppContainer(
+            config: cfg,
+            debugSeedFixtures: true,
+            debugLedgerScenario: .v1BlockedReceiptRecheck
+        )
+        await c.router.loadHome()
+        #expect(c.router.homeContent.isResuming == true)
+
+        await c.router.continueTraining()
+        let training = try #require(c.router.activeTraining)
+        #expect(training.lifecycle.canMutateActiveSession == true)
+
+        do {
+            _ = try await training.lifecycle.finalizeForSettlement()
+            Issue.record("首次 finalize 应抛出注入的回执不确定故障并进入阻塞态")
+        } catch {
+            // Expected injected fault on first attempt
+        }
+
+        #expect(training.lifecycle.isFinalizeBlockedPendingReconciliation == true)
+        #expect(training.lifecycle.canMutateActiveSession == false)
+
+        let matchedId = try #require(try await training.lifecycle.recheckPendingFinalizeReceipt())
+        #expect(matchedId > 0)
+        #expect(training.lifecycle.isFinalizeBlockedPendingReconciliation == false)
+        let persisted = try c.db.listRecords(limit: nil)
+        #expect(persisted.contains(where: { $0.id == matchedId }))
+    }
+
+    @Test("v1DisplayOverflow：有效 .m1 极端盯市价触发真实 unavailable 与百分比溢出展示 — ，推进后恢复有限值")
+    func v1DisplayOverflow_rendersRealDashAndRecoversOnNextTick() async throws {
+        let (cfg, dir) = try makeConfig()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let c = try AppContainer(
+            config: cfg,
+            debugSeedFixtures: true,
+            debugLedgerScenario: .v1DisplayOverflow
+        )
+        await c.router.loadHome()
+        #expect(c.router.homeContent.isResuming == true)
+
+        await c.router.continueTraining()
+        let training = try #require(c.router.activeTraining)
+        let engine = training.lifecycle.engine
+        #expect(engine.currentEquityValuation == .unavailable)
+
+        let overflowTopBar = TrainingTopBarContent(
+            totalCapital: engine.currentTotalCapital,
+            initialCapital: engine.initialCapital,
+            averageCost: engine.holdingCost,
+            shares: engine.position.shares,
+            returnRate: engine.returnRate,
+            positionTier: engine.currentPositionTier,
+            stockName: "合成测试标",
+            stockCode: "900001"
+        )
+        #expect(overflowTopBar.totalCapital == "—")
+        #expect(overflowTopBar.sessionPnLAmount == "—")
+        #expect(overflowTopBar.sessionPnLPercent == "—")
+        #expect(overflowTopBar.returnRate == "—")
+
+        engine.holdOrObserve(panel: .upper)
+        guard case .finite(let recoveredTotal) = engine.currentEquityValuation else {
+            Issue.record("推进到正常 K 线后估值应恢复为 .finite")
+            return
+        }
+        #expect(recoveredTotal.isFinite && recoveredTotal > 0)
+    }
 }
 #endif

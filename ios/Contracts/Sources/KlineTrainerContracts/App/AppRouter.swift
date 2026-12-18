@@ -58,6 +58,7 @@ public final class AppRouter {
     public internal(set) var errorMessage: String?
 
     public internal(set) var operationPhase: OperationPhase = .idle
+    public internal(set) var activeReplayProbe: PendingReplayHomeProbe = .empty
     public internal(set) var hasEpochCorruption: Bool = false
     public internal(set) var epochs: [TrainingEpoch] = []
     public internal(set) var activeEpoch: TrainingEpoch?
@@ -173,6 +174,7 @@ public final class AppRouter {
     public func selectRecord(id: Int64) {
         guard operationPhase == .idle else { return }
         if let r = allRecords.first(where: { $0.id == id }) ?? records.first(where: { $0.id == id }) {
+            activeReplayProbe = coordinator.probePendingReplayForHome()
             activeModal = .history(r)
         }
     }

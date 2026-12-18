@@ -275,6 +275,46 @@ struct PriceRangeTests {
         #expect(mapper.priceToY(0.0).isFinite)
     }
 
+    @Test("低价 0.01 平盘含浮点舍入微差叠加值 → 视作平盘并按 ±8% 展开为 0.0092...0.0108")
+    func degenerateFlatPennyPriceWithFloatNoiseOverlays() {
+        let candles = [makeCandle(low: 0.01, high: 0.01), makeCandle(low: 0.01, high: 0.01)]
+        let ulpNoisyOverlays = [0.009999999999999998, 0.010000000000000002]
+        let r = PriceRange.calculate(
+            from: candles[...],
+            overlayValues: ulpNoisyOverlays,
+            maxOverlayExpansionRatio: PriceRange.defaultMainOverlayExpansionRatio
+        )
+        #expect(abs(r.min - 0.0092) < 1e-9)
+        #expect(abs(r.max - 0.0108) < 1e-9)
+    }
+
+    @Test("极大有限值 1e308 / greatestFiniteMagnitude / 相邻窄跨度不会因 mid 溢出产生 inf，且端点有界非退化")
+    func giantFiniteFlatAndAdjacentRangesStayBoundedAndFinite() {
+        let hugeFlat = [makeCandle(low: 1e308, high: 1e308)]
+        let rHuge = PriceRange.calculate(from: hugeFlat[...])
+        #expect(rHuge.min.isFinite && rHuge.max.isFinite)
+        #expect(rHuge.min < 1e308 && rHuge.max > 1e308)
+        #expect(rHuge.max - rHuge.min > 0)
+
+        let hugeAdj = [makeCandle(low: 1e308, high: (1e308 as Double).nextUp)]
+        let rAdj = PriceRange.calculate(from: hugeAdj[...])
+        #expect(rAdj.min.isFinite && rAdj.max.isFinite)
+        #expect(rAdj.min < rAdj.max)
+
+        let maxFinite = Double.greatestFiniteMagnitude
+        let rMax = PriceRange.calculate(from: [makeCandle(low: maxFinite, high: maxFinite)][...])
+        #expect(rMax.min.isFinite && rMax.max.isFinite)
+        #expect(rMax.min < rMax.max)
+        #expect(rMax.max == maxFinite)
+        #expect((rMax.max - rMax.min).isFinite)
+
+        let rNegMax = PriceRange.calculate(from: [makeCandle(low: -maxFinite, high: -maxFinite)][...])
+        #expect(rNegMax.min.isFinite && rNegMax.max.isFinite)
+        #expect(rNegMax.min < rNegMax.max)
+        #expect(rNegMax.min == -maxFinite)
+        #expect((rNegMax.max - rNegMax.min).isFinite)
+    }
+
     @MainActor
     @Test("日内小振幅下 CoordinateMapper 往返精度与 DrawingNodeDrag.anchorDelta 映射正常")
     func intradayCoordinateMapperAndDrawingNodeDrag() {

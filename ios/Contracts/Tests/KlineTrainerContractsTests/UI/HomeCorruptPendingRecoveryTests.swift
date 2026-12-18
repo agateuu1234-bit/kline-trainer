@@ -754,4 +754,64 @@ struct HomeCorruptPendingRecoveryTests {
         #expect(discardedReplay == rToken)
     }
     #endif
+
+    @Test("AppRouter.replayActionState 精确区分损坏/可续局/干净重投；陈旧 CAS 拒绝并刷新且不误伤训练槽")
+    func appRouter_replayActionState_distinguishesCorruptAndHandlesStaleCAS() async throws {
+        let pendingStub = StubPendingTrainingSlot()
+        let replayStub = StubPendingReplaySlot()
+        let f = Self.makeRouterFixture(trainingStub: pendingStub, replayStub: replayStub)
+        let source = TrainingRecord(
+            id: nil,
+            trainingSetFilename: "000001_202501_m1.sqlite",
+            trainingSetSchemaVersion: 3,
+            createdAt: 1_735_689_600,
+            stockCode: "000001",
+            stockName: "平安银行",
+            startYear: 2025,
+            startMonth: 1,
+            totalCapital: 100_000,
+            profit: 0,
+            returnRate: 0,
+            maxDrawdown: 0,
+            buyCount: 0,
+            sellCount: 0,
+            feeSnapshot: FeeSnapshot(commissionRate: 0.0003, minCommissionEnabled: true),
+            finalTick: 10,
+            closingCash: 100_000,
+            writerVersion: 1
+        ).withEpoch(id: f.ledger.activeEpoch().id, revision: f.ledger.activeEpoch().revision)
+        let (recId, _) = try f.ledger.finalizeSession(
+            record: source, ops: [], drawings: [], sessionKey: "src-cas",
+            pending: InMemoryPendingTrainingRepository()
+        )
+        pendingStub.setCorrupt(casSHA: "other-slot-training-cas")
+        replayStub.setCorrupt(recordId: recId, casSHA: "corrupt-replay-cas-1", schemaVersion: 3, replaySessionKey: nil)
+        await f.router.loadHome()
+        f.router.selectRecord(id: recId)
+
+        guard case .corrupt(let reason, let cas1) = f.router.replayActionState(id: recId) else {
+            Issue.record("损坏重投槽命中同 recordId 时也必须返回 .corrupt")
+            return
+        }
+        #expect(cas1.sha256 == "corrupt-replay-cas-1")
+        #expect(!reason.contains("平安银行") && !reason.contains("000001") && !reason.contains(".sqlite"))
+        #expect(f.router.hasResumableReplay(id: recId) == false)
+
+        // 若陈旧 CAS（磁盘已变更为 cas-2），拒绝清除并刷新诊断，且不误伤 pending_training
+        replayStub.setCorrupt(recordId: recId, casSHA: "corrupt-replay-cas-2", schemaVersion: 3, replaySessionKey: nil)
+        await f.router.discardCorruptPendingReplay(casToken: cas1)
+        #expect(f.router.errorMessage != nil)
+        f.router.clearError()
+        guard case .corrupt(_, let refreshedCas) = f.router.replayActionState(id: recId) else {
+            Issue.record("陈旧 CAS 拒绝后应刷新为最新损坏 CAS")
+            return
+        }
+        #expect(refreshedCas.sha256 == "corrupt-replay-cas-2")
+        #expect((try pendingStub.inspectPendingTrainingDiagnostic()?.casToken.sha256) == "other-slot-training-cas")
+
+        // 使用精确最新 CAS 丢弃后，状态收敛为 .cleanRestart，训练槽仍完好
+        await f.router.discardCorruptPendingReplay(casToken: refreshedCas)
+        #expect(f.router.replayActionState(id: recId) == .cleanRestart)
+        #expect((try pendingStub.inspectPendingTrainingDiagnostic()?.casToken.sha256) == "other-slot-training-cas")
+    }
 }
