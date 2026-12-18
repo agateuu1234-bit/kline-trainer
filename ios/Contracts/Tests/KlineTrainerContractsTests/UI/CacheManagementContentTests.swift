@@ -5,12 +5,12 @@ import Testing
 @Suite("CacheManagementContent & SettingsRoute")
 struct CacheManagementContentTests {
 
-    private func sampleFile(id: Int, filename: String = "set.sqlite") -> TrainingSetFile {
+    private func sampleFile(id: Int, filename: String = "set.sqlite", schemaVersion: Int = 2) -> TrainingSetFile {
         TrainingSetFile(
             id: id,
             filename: filename,
             localURL: URL(fileURLWithPath: "/tmp/\(filename)"),
-            schemaVersion: 2,
+            schemaVersion: schemaVersion,
             lastAccessedAt: 1_700_000_000,
             downloadedAt: 1_700_000_000
         )
@@ -130,7 +130,22 @@ struct CacheManagementContentTests {
         #expect(allProtected.toastMessage == "当前缓存均被进行中对局占用，未清理")
 
         let partial = CacheClearOutcome(deletedCount: 4, skippedProtectedCount: 2, failedCount: 0, freedBytes: 4_194_304)
-        #expect(partial.toastMessage == "已清空 4 组（保留 2 组进行中对局占用）")
+        #expect(partial.toastMessage == "已清空 4 组，释放 4.0 MB（保留 2 组进行中对局占用）")
+
+        let partialV3Bytes = CacheClearOutcome(deletedCount: 1, skippedProtectedCount: 1, failedCount: 0, freedBytes: 36_864)
+        #expect(partialV3Bytes.toastMessage == "已清空 1 组，释放 36 KB（保留 1 组进行中对局占用）")
+
+        let partialZeroBytesShared = CacheClearOutcome(deletedCount: 1, skippedProtectedCount: 1, failedCount: 0, freedBytes: 0)
+        #expect(partialZeroBytesShared.toastMessage == "已清空 1 组，释放 0 B（保留 1 组进行中对局占用）")
+
+        let partialWithFailures = CacheClearOutcome(deletedCount: 2, skippedProtectedCount: 0, failedCount: 1, freedBytes: 2_048)
+        #expect(partialWithFailures.toastMessage == "已清理 2 组，释放 2 KB，1 组清理失败")
+
+        let mixedZeroBytes = CacheClearOutcome(deletedCount: 2, skippedProtectedCount: 1, failedCount: 1, freedBytes: 0)
+        #expect(mixedZeroBytes.toastMessage == "已清理 2 组，释放 0 B（保留 1 组进行中对局占用，1 组失败）")
+
+        let failedOnlyWithProtected = CacheClearOutcome(deletedCount: 0, skippedProtectedCount: 1, failedCount: 2, freedBytes: 0)
+        #expect(failedOnlyWithProtected.toastMessage == "清理失败 2 组，已保留 1 组进行中对局占用")
 
         let allCleared = CacheClearOutcome(deletedCount: 3, skippedProtectedCount: 0, failedCount: 0, freedBytes: 3_145_728)
         #expect(allCleared.toastMessage == "已清空 3 组缓存，释放 3.0 MB")
@@ -188,5 +203,28 @@ struct CacheManagementContentTests {
         #expect(itemV2.id != itemV3.id)
         #expect(itemV2.id == "42:v2:dup.sqlite")
         #expect(itemV3.id == "42:v3:dup.sqlite")
+    }
+
+    @Test("inventorySchemaLabel：按实际展示库存代次呈现 v2 / v3 / 共存 / 空库存中性文案")
+    func inventorySchemaLabelReflectsActualGenerations() {
+        let meta = CachedSetDisplayMetadata(
+            stockName: "示例训练股",
+            stockCode: "600001",
+            dateRangeText: "2023-07-31 → 2023-12-01",
+            isReadable: true
+        )
+        let itemV2 = CachedSetDisplayItem(
+            file: sampleFile(id: 1, filename: "a.sqlite", schemaVersion: 2),
+            metadata: meta, sizeBytes: 1024, isProtectedByPending: false
+        )
+        let itemV3 = CachedSetDisplayItem(
+            file: sampleFile(id: 2, filename: "b.sqlite", schemaVersion: 3),
+            metadata: meta, sizeBytes: 2048, isProtectedByPending: false
+        )
+
+        #expect(CacheManagementContent.inventorySchemaLabel(for: []) == ".sqlite")
+        #expect(CacheManagementContent.inventorySchemaLabel(for: [itemV2]) == "v2 · .sqlite")
+        #expect(CacheManagementContent.inventorySchemaLabel(for: [itemV3]) == "v3 · .sqlite")
+        #expect(CacheManagementContent.inventorySchemaLabel(for: [itemV3, itemV2, itemV3]) == "v2 / v3 · .sqlite")
     }
 }

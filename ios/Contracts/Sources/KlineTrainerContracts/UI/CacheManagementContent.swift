@@ -208,11 +208,11 @@ public struct CacheClearOutcome: Equatable, Sendable {
         case (false, false):
             return "已清空 \(deletedCount) 组缓存，释放 \(freedText)"
         case (true, false):
-            return "已清空 \(deletedCount) 组（保留 \(skippedProtectedCount) 组进行中对局占用）"
+            return "已清空 \(deletedCount) 组，释放 \(freedText)（保留 \(skippedProtectedCount) 组进行中对局占用）"
         case (false, true):
-            return "已清理 \(deletedCount) 组，\(failedCount) 组清理失败"
+            return "已清理 \(deletedCount) 组，释放 \(freedText)，\(failedCount) 组清理失败"
         case (true, true):
-            return "已清理 \(deletedCount) 组（保留 \(skippedProtectedCount) 组进行中对局占用，\(failedCount) 组失败）"
+            return "已清理 \(deletedCount) 组，释放 \(freedText)（保留 \(skippedProtectedCount) 组进行中对局占用，\(failedCount) 组失败）"
         }
     }
 }
@@ -278,5 +278,14 @@ public enum CacheManagementContent {
             protectedCount: protectedCount,
             deletableCount: max(0, items.count - protectedCount)
         )
+    }
+
+    public static func inventorySchemaLabel(for items: [CachedSetDisplayItem]) -> String {
+        let versions = Array(Set(items.map(\.file.schemaVersion).filter { $0 > 0 })).sorted()
+        guard !versions.isEmpty else {
+            return ".sqlite"
+        }
+        let versionText = versions.map { "v\($0)" }.joined(separator: " / ")
+        return "\(versionText) · .sqlite"
     }
 }

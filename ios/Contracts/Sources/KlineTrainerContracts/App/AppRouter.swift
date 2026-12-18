@@ -129,7 +129,7 @@ public final class AppRouter {
             activeTraining = ActiveTraining(lifecycle: TrainingSessionLifecycle(engine: engine, coordinator: coordinator))
             operationPhase = .activeSession
         } catch {
-            setError(error)
+            setLaunchError(error, route: .startNew)
             transitionToIdleAndRefreshAnalyticsIfNeeded()
         }
     }
@@ -146,7 +146,7 @@ public final class AppRouter {
                 transitionToIdleAndRefreshAnalyticsIfNeeded()
             }
         } catch {
-            setError(error)
+            setLaunchError(error, route: .resumePending)
             transitionToIdleAndRefreshAnalyticsIfNeeded()
         }
     }
@@ -174,7 +174,7 @@ public final class AppRouter {
             operationPhase = .activeSession
         } catch {
             refreshHomePreservingSnapshotOnError()
-            setError(error)
+            setLaunchError(error, route: .recordAction)
             transitionToIdleAndRefreshAnalyticsIfNeeded()
         }
     }
@@ -196,7 +196,7 @@ public final class AppRouter {
             operationPhase = .activeSession
         } catch {
             refreshHomePreservingSnapshotOnError()
-            setError(error)
+            setLaunchError(error, route: .recordAction)
             transitionToIdleAndRefreshAnalyticsIfNeeded()
         }
     }
@@ -320,10 +320,31 @@ public final class AppRouter {
         }
     }
 
+    private enum MissingTrainingSetRoute {
+        case startNew
+        case resumePending
+        case recordAction
+    }
+
     public func clearError() { errorMessage = nil }
 
     func setError(_ error: Error) {
         errorMessage = (error as? AppError)?.userMessage ?? "操作失败"
+    }
+
+    private func setLaunchError(_ error: Error, route: MissingTrainingSetRoute) {
+        if let appError = error as? AppError, appError == .trainingSet(.fileNotFound) {
+            switch route {
+            case .startNew:
+                errorMessage = "本地暂无可用训练组文件，请前往离线缓存管理下载后再试"
+            case .resumePending:
+                errorMessage = "训练组文件缺失且原对局已保留，请前往离线缓存管理，取得匹配训练组后再试（批量下载为随机分配，不保证取回指定原文件）"
+            case .recordAction:
+                errorMessage = "训练组文件缺失且原记录已保留，请前往离线缓存管理，取得匹配训练组后再试（批量下载为随机分配，不保证取回指定原文件）"
+            }
+            return
+        }
+        setError(error)
     }
 }
 

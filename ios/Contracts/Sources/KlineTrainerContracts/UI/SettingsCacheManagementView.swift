@@ -249,7 +249,7 @@ private extension SettingsCacheManagementView {
                     .font(.system(size: 14, weight: .bold))
                     .foregroundStyle(HomeSurfaceTheme.primaryText(for: colorScheme))
                 Spacer()
-                Text("v\(TRAINING_SET_SCHEMA_VERSION) · .sqlite")
+                Text(CacheManagementContent.inventorySchemaLabel(for: items))
                     .font(.system(size: 11.5))
                     .monospacedDigit()
                     .foregroundStyle(HomeSurfaceTheme.secondaryText(for: colorScheme))
