@@ -33,9 +33,9 @@
 以下 5 类高风险边界与故障场景在规格中容易遗漏，已在对应任务中绑定专项验证测试：
 
 1. **头文件与 SHA 完好但 `klines` 为空（或重验前已自愈/换绑）的 `PendingSlotCleaner` 二次校验边界** → **Task 4**（`PendingSlotCleaner` 进入 `cacheQueue.sync` 后必须完整重跑 `openAndVerify + loadMeta + loadAllCandles + SHA-256`：确认真坏才清槽退护；已健康或 `bound_sha256` 换绑则保槽并抛可恢复/可重试错，绝不走 fresh path）。
-2. **同 SHA 被已删别名（曾有 `.confirmed` journal）与存活/待续别名共享时的误删与幽灵重现** → **Task 5**（删 `B1` 仅置 `is_installed = 0, has_local_owner = 0` 并计 `freedBytes == 0`，`B2` 保持可读；后续重启收编与 `retryPendingConfirmations` 不得凭旧 `.confirmed` 行复活 `B1`）。
+2. **同 SHA 被已删别名（曾有 `.confirmed` journal）与存活/待续别名共享时的误删、幽灵重现与物理去重** → **Task 3 & Task 5**（删 `B1` 置 tombstone `bound + bound_sha256 != nil + is_installed = 0, has_local_owner = 0` 并计 `freedBytes == 0`，`B2` 保持可读；后续重启收编明确识别 tombstone 绝不复活 `B1`，且直接 Replay/Review `B1` 必拒开，仅新合法 publish 可重新激活；同时多旧路径同 SHA 收编在提交后同队列 `unlink` 非 canonical 冗余路径，遗留 `unlink` 失败重启仅按真实 hash + 无引用安全 GC）。
 3. **`PendingTraining`-only 规范命名含交易所后缀（`000001.SZ_1756656000.sqlite`）与近似伪造命名（如 `600519_202001.sqlite` 或错 `stockCode`/错 `startDatetime`）的边界判定** → **Task 3**（严格按最右 `_` 拆分并拒绝 `YYYYMM` 非完整 epoch；不匹配或非规范名严禁凭候选 `meta` 认证绑定，必须保持 `'legacy_unbound'` 且不命中 `isCorruptTrainingSet`，保留给可信 lease 重下恢复）。
-4. **同 SHA 已登记 `cache_objects` 物理文件外部缺失/损坏时，存在并发 `activeReaderCounts[sha] > 0` 与同 SHA 重发布的冲突** → **Task 2**（`activeReaderCounts[sha] > 0` 时必须 fail-closed 拒写，既不覆盖原路径也不误删新内容；仅当 `activeReaderCounts[sha] == 0` 且无保护时才 retire 失效对象并切换至 canonical `objects/<sha>.sqlite`）。
+4. **同 SHA 已登记 `cache_objects` 物理文件外部缺失/损坏时，并发 `activeReaderCounts[sha] > 0` 与 `.confirmPending` 409/404 单事务撤回冲突** → **Task 2**（`activeReaderCounts[sha] > 0` 时必须 fail-closed 拒写；`CachePublicationPort` 路径 409/404 严禁先写 `.rejected` 再撤回，须由 `retractRejectedLease` 在单写事务内原子写 `.rejected` + 撤回绑定/对象）。
 5. **`LeasedTrainingSetReader` 未显式 `close()` 触发 `deinit` 异步减计数，与同 SHA 先删后立即重发布交错** → **Task 4**（`deinit` 仅通过 `queue.async` 释放计数，且释放减至 0 时必须重新核查 DB 中是否已无 `cache_objects(sha)` 归属，防止 `unlink` 误删刚重发布的同路径新对象）。
 
 ---
@@ -44,12 +44,12 @@
 
 | 阶段 / 任务 | 职责边界 | 核心新建 / 修改文件 |
 |---|---|---|
-| **Task 1** | M0.1 `1.25`、`0013` Schema、Contracts 协议与 `CacheManifestDAO` 纯事务 | `Models.swift`、`AppSettings.swift`、`AcceptanceJournalDAO.swift`、`CacheManifestDAO.swift`(新)、`AppDBMigrations.swift`、`AppDBMigrations+0013.swift`(新)、`CacheManifestDAOImpl.swift`(新)、`DefaultAppDB+CacheManifest.swift`(新)、`AcceptanceJournalDAOImpl.swift`、`InMemoryFakes.swift`、`M01` 矩阵与守卫 |
-| **Task 2** | 不可变物理存储、单一 `cacheQueue` 发布、`.rejected` 撤回与 5 崩溃点 | `DefaultFileSystemCacheManager.swift`、`DefaultFileSystemCacheManager+Publish.swift`(新)、`DownloadAcceptanceRunner.swift`、`CacheSHA256.swift`(新) |
-| **Task 3** | 旧档溯源收编（Adoption）与统一全引用兼容性守卫 | `DefaultFileSystemCacheManager+Adoption.swift`(新)、`DefaultFileSystemCacheManager+Compatibility.swift`(新) |
-| **Task 4** | 选读一体租约（`LeasedTrainingSetReader`）、全入口收敛与 `PendingSlotCleaner` | `LeasedTrainingSetReader.swift`(新)、`PendingSlotCleaner.swift`、`TrainingSessionCoordinator*.swift`、`CacheManagementService.swift` |
-| **Task 5** | 队列内逻辑单删/全清/共享别名 `freedBytes` 精确记账、`AppRouter` 与 GC | `DefaultFileSystemCacheManager+Delete.swift`(新)、`AppRouter.swift`、`InMemoryFakes.swift` |
-| **Task 6** | 组合根、DebugSeed、存量测试与夹具对齐、Catalyst 基线与全门禁验收 | `AppContainer.swift`、`AppContainer+DebugSeed.swift`、`CacheFixture.swift`、存量测试更新、`.github/scripts/catalyst-*-baseline.txt` |
+| **Task 1** | M0.1 `1.25`、`0013` Schema、Contracts 公共协议/DTO 与 `CacheManifestDAO` 纯事务 | `Models.swift`、`AppSettings.swift`、`CacheManagementContent.swift`、`AcceptanceJournalDAO.swift`、`CacheManifestDAO.swift`(新)、`AppDBMigrations.swift`、`AppDBMigrations+0013.swift`(新)、`CacheManifestDAOImpl.swift`(新)、`DefaultAppDB+CacheManifest.swift`(新)、`AcceptanceJournalDAOImpl.swift`、`InMemoryFakes.swift`、`M01` 矩阵与守卫 |
+| **Task 2** | 不可变物理存储、单一 `cacheQueue` 发布、单事务 `.rejected` 撤回与 5 崩溃点 | `DefaultFileSystemCacheManager.swift`、`DefaultFileSystemCacheManager+Publish.swift`(新)、`DownloadAcceptanceRunner.swift`、`CacheSHA256.swift`(新)、`InMemoryFakes.swift` |
+| **Task 3** | 旧档溯源收编（含 tombstone 禁复活与多路径同 SHA 物理去重）及兼容性守卫 | `DefaultFileSystemCacheManager+Adoption.swift`(新)、`DefaultFileSystemCacheManager+Compatibility.swift`(新)、`DefaultFileSystemCacheManager.swift`、`DefaultFileSystemCacheManager+Publish.swift` |
+| **Task 4** | 选读一体租约（保留调用方注入 `dbFactory`）、旧 `CacheManager` manifest 映射、`PendingSlotCleaner` 与超容退护收敛 | `LeasedTrainingSetReader.swift`(新)、`DefaultFileSystemCacheManager.swift`、`PendingSlotCleaner.swift`、`TrainingSessionCoordinator*.swift`、`CacheManagementService.swift`、`InMemoryFakes.swift` |
+| **Task 5** | 队列内逻辑单删/全清/tombstone/共享别名 `freedBytes` 精确记账、`AppRouter` 收敛与 legacy `unlink` 失败 GC | `DefaultFileSystemCacheManager+Delete.swift`(新)、`DefaultFileSystemCacheManager+Adoption.swift`、`AppRouter.swift`、`AppRouter+Epochs.swift`、`InMemoryFakes.swift` |
+| **Task 6** | 组合根、DebugSeed 幂等、存量测试与夹具对齐、Catalyst 基线与全门禁验收 | `AppContainer.swift`、`AppContainer+DebugSeed.swift`、`CacheFixture.swift`、存量测试更新、`.github/scripts/catalyst-*-baseline.txt` |
 
 ---
 
@@ -60,14 +60,14 @@
 | `0013_v1.25_immutable_cache_manifest` + `user_version = 11` + 无 512 上限 + 回滚/升级保留历史 | Task 1 (`Migration0013Tests`, `CacheManifestDAOTests`, `UserVersionAssertionGuardTests`) |
 | M0.1 `1.24 -> 1.25` 三方一致 + `test_frozen_contract_texts.py` + `test_prod_ops_hardening.py` | Task 1 (`M01MatrixSyncGuardTests`, `test_frozen_contract_texts.py`, `backend pytest`) |
 | 流式 `CryptoKit.SHA256` + `objects/<sha>.sqlite` + 复用已有 `storage_rel_path` + orphan 采用/清理 | Task 2 (`CachePublicationAndCrashTests`) |
-| 20 逻辑组容量 + 全受保护拒超容 + `.rejected` 撤回（受保护留盘禁 fresh vs 无保护即清） | Task 2 (`CachePublicationAndCrashTests`, `DownloadAcceptanceRunnerIntegrationTests`) |
-| 5 个崩溃注入点（staging 前、落盘后事务前、`.stored` 后 confirm 前、`.confirmPending` 后、`unlink` 前） | Task 2 (`CachePublicationAndCrashTests`) |
-| 旧档溯源收编（`.stored/.confirmPending/.confirmed`、`rejected-only`、pre-`.stored` 孤儿、真 `direct/legacy`、同 bytes 多旧路径 alias、冲突 `'conflicted'`、损坏留盘、>20 组收敛、幂等） | Task 3 (`CacheLegacyAdoptionTests`) |
+| 20 逻辑组容量 + 全受保护拒超容 + 409/404 单事务 `.rejected` 撤回（禁止预先分拆 upsert） | Task 2 (`CachePublicationAndCrashTests`, `DownloadAcceptanceRunnerIntegrationTests`) |
+| 5 个崩溃注入点（staging 前、落盘后事务前、`.stored` 后 confirm 前、`.confirmPending` 后/409 撤回失败、`unlink` 前） | Task 2 (`CachePublicationAndCrashTests`) |
+| 旧档溯源收编（`.stored/.confirmPending/.confirmed`、`rejected-only`、pre-`.stored` 孤儿、真 `direct/legacy`、deletion tombstone 禁复活、同 SHA 多旧路径物理去重至 1 份文件、冲突 `'conflicted'`、损坏留盘、>20 组收敛、幂等） | Task 3 (`CacheLegacyAdoptionTests`) |
 | 全引用兼容性守卫（`TrainingRecord`、`PendingTraining`/`PendingReplay`、`PendingTraining`-only 严格规范名含 `.SZ`/`.SH` vs 非规范名、可信 `LeaseResponse` 重下恢复、known digest rebinding fail-closed、ref-less v2/v3） | Task 3 (`CacheLegacyAdoptionTests`) |
-| `acquirePublishedReader` + `LeasedTrainingSetReader`（`close` + `deinit` async 释放）+ 全入口收敛（Normal/Replay/Review/Resume/Checkpoint/`CacheSetMetadataReader`）+ 盲测零泄露 + 未发布裸盘拒选 | Task 4 (`CacheReadLeaseConcurrencyTests`, `CacheTouchOnUseTests`, `HomeViewTests` / `DisplayTextSanitizerTests`) |
+| `CacheLeaseProviding`（公开 DTO + `any TrainingSetReader` + 注入 `dbFactory`）+ 类型化 `CacheReadPurpose`（`freshNormal`/`freshReplay`/`review` 同等 fresh ownership 禁 `rejected-only`；`pendingResume`/`checkpointValidation` 按 `CachePendingSlotOwner` 核验）+ 旧 `CacheManager` 五方法全映射 manifest + 退护非重启容量收敛 | Task 4 (`CacheReadLeaseConcurrencyTests`, `CacheTouchOnUseTests`, `HomeViewTests` / `DisplayTextSanitizerTests`, 完整 `KlineTrainerContractsTests`) |
 | `PendingSlotCleaner` 带 `expectedSha256` 入 `cacheQueue` 二次实盘重验（真坏才清；健康或换绑保旧槽不回退 fresh） | Task 4 (`CacheReadLeaseConcurrencyTests`, `CoordinatorDiskEvictionRedlineTests`) |
 | 并发交错与 TSan（`select->new bytes/open`、`acquire->evict`、`release->republish`、`same digest GC race`） | Task 4 (`CacheReadLeaseConcurrencyTests` under `-sanitize=thread`) |
-| 逻辑单删 / 全清 / 共享别名（`freedBytes == 0` 且他别名存活、旧 `.confirmed` 不幽灵重现、受保护准确拦截、`unknown` fail-closed、`AppRouter` 队列原子） | Task 5 (`CacheDeletionAndSharedAliasTests`, `AppRouterCacheManagementTests`) |
+| 逻辑单删 / 全清 / tombstone（删 `B1` 后 `B2` 存续、重启/直接 Replay/Review 禁开 `B1`、重发布再激活、legacy `unlink` 失败隐身及重启 GC 实际文件数核验、受保护准确拦截、`unknown` fail-closed） | Task 5 (`CacheDeletionAndSharedAliasTests`, `AppRouterCacheManagementTests`, 完整 `KlineTrainerContractsTests`) |
 | `AppContainer` 初始化顺序（`DefaultAppDB` -> `DefaultFileSystemCacheManager` 早于 `seedDebugFixtures`）+ 存量测试 & Catalyst 基线更新 + 全门禁/UI 体验 | Task 6 (`AppContainerDebugSeedTests`, `AppRouterSQLiteIntegrationTests`, Catalyst/Sim/Quality gates) |
 
 ---
@@ -77,6 +77,7 @@
 **Files:**
 - Modify: `ios/Contracts/Sources/KlineTrainerContracts/Models/Models.swift:7`
 - Modify: `ios/Contracts/Sources/KlineTrainerContracts/AppSettings.swift:8-27`
+- Modify: `ios/Contracts/Sources/KlineTrainerContracts/UI/CacheManagementContent.swift:17-41`（将 `CacheProtectedTarget` 与 `CacheTargetProtectionState` 提升为 `public` 并补齐 `public init(filename:schemaVersion:)` 及 `public` 成员，供跨模块 `CacheLeaseProviding` 使用）
 - Modify: `ios/Contracts/Sources/KlineTrainerContracts/Persistence/AcceptanceJournalDAO.swift:22-46`
 - Create: `ios/Contracts/Sources/KlineTrainerContracts/Persistence/CacheManifestDAO.swift`
 - Modify: `ios/Contracts/Sources/KlineTrainerPersistence/Internal/AppDBMigrations.swift:300-305`
@@ -124,10 +125,25 @@
   - `public struct TrainingSetFile`（追加 `public let contentSha256: String?`，`init(..., contentSha256: String? = nil)`）
   - `public struct AcceptanceJournalRow`（追加 `contentSha256: String?`、`logicalFilename: String?`、`schemaVersion: Int?`，均有默认 `nil`）
   - `public enum CacheBindingState: String, Codable, Equatable, Sendable { case bound, legacyUnbound = "legacy_unbound", conflicted }`
-  - `public struct CacheObjectRecord: Equatable, Sendable`、`public struct CacheBindingRecord: Equatable, Sendable`、`public struct CacheBindingReferences: Sendable`、`public enum CacheInstallSource: Sendable`、`public struct CachePublishCandidate: Sendable`、`public struct CachePublishCommitResult: Equatable, Sendable`、`public struct CacheDeleteBindingResult: Equatable, Sendable`
-  - `public protocol CacheManifestDAO: Sendable`（纯 DB 读/写事务原语，绝不回调 `CacheManager`）
-  - `public protocol CachePublicationPort: Sendable`（`publishDownload(sqliteURL:meta:leaseId:contentSha256:) throws -> TrainingSetFile` 与 `retractRejectedLease(trainingSetId:leaseId:logicalFilename:schemaVersion:expectedSha256:) throws`）
-  - `public protocol CacheLeaseProviding: Sendable`（`acquirePublishedReader(filename:expectedSchemaVersion:)`、`acquireRandomPublishedReader()`、`acquireMetadataReader(for:)`、`deleteCachedBinding(logicalFilename:schemaVersion:expectedSha256:)`、`clearDeletableCachedBindings()`、`inspectInventoryWithProtection()`）
+  - `public enum CachePendingSlotOwner: Hashable, Sendable { case normal(sessionKey: String); case replay(recordId: Int64, startedAt: Int64) }`
+  - `public enum CacheReadPurpose: Hashable, Sendable { case freshNormal, freshReplay, review, pendingResume(CachePendingSlotOwner), checkpointValidation(sessionKey: String), metadataInspection }`
+  - `public struct CacheProtectedTarget: Hashable, Sendable`（`CacheManagementContent.swift:17-20` 提升为 `public`，新增 `public let filename: String`、`public let schemaVersion: Int`、`public init(filename: String, schemaVersion: Int)`）
+  - `public enum CacheTargetProtectionState: Equatable, Sendable`（`CacheManagementContent.swift:22-41` 提升为 `public`，成员 `isProtected(filename:schemaVersion:)` 与 `filenameState` 同步提升为 `public`）
+  - `public struct CacheObjectRecord: Equatable, Sendable`、`public struct CacheBindingRecord: Equatable, Sendable`（删除 tombstone 不变量：`bindingState == .bound && boundSha256 != nil && !isInstalled` 且 `!hasLocalOwner`）、`public struct CacheBindingReferences: Sendable`、`public enum CacheInstallSource: Sendable`、`public struct CachePublishCandidate: Sendable`、`public struct CachePublishCommitResult: Equatable, Sendable`、`public struct CacheDeleteBindingResult: Equatable, Sendable`
+  - `public protocol CacheManifestDAO: Sendable`（纯 DB 读/写事务原语，含 `verifyPendingSlotOwner(_ owner: CachePendingSlotOwner, logicalFilename: String, schemaVersion: Int) throws -> Bool`，绝不回调 `CacheManager`）
+  - `public protocol CachePublicationPort: Sendable`：
+    - `func publishDownload(sqliteURL: URL, meta: TrainingSetMetaItem, leaseId: String, contentSha256: String) throws -> TrainingSetFile`
+    - `func retractRejectedLease(trainingSetId: Int, leaseId: String, logicalFilename: String, schemaVersion: Int, expectedSha256: String?, lastError: String) throws`（在单次 DB 写事务内同步把 `download_acceptance_journal` 置 `.rejected` 并撤回绑定归属/对象）
+  - `public protocol CacheLeaseProviding: Sendable`（定义在 `KlineTrainerContracts`，统一返回 `any TrainingSetReader`，**绝不暴露** `KlineTrainerPersistence` 具体类 `LeasedTrainingSetReader`，并接受调用方注入的 `dbFactory: any TrainingSetDBFactory`；Task 4 完整实现）：
+    - `func acquirePublishedReader(filename: String, expectedSchemaVersion: Int, purpose: CacheReadPurpose, dbFactory: any TrainingSetDBFactory) throws -> (file: TrainingSetFile, reader: any TrainingSetReader)`
+    - `func acquireRandomPublishedReader(dbFactory: any TrainingSetDBFactory) throws -> (file: TrainingSetFile, reader: any TrainingSetReader)`
+    - `func acquireMetadataReader(for file: TrainingSetFile, dbFactory: any TrainingSetDBFactory) throws -> (file: TrainingSetFile, reader: any TrainingSetReader)`
+    - `func evictCorruptBoundSlot(filename: String, schemaVersion: Int, expectedSha256: String?, dbFactory: any TrainingSetDBFactory) throws -> Bool`
+    - `func convergeInstalledCapacityIfNeeded() throws`
+  - `public protocol CacheDeletionPort: Sendable`（定义在 `KlineTrainerContracts`，仅引用 `public` DTO；Task 5 完整实现）：
+    - `func inspectInventoryWithProtection(protectionFallback: CacheTargetProtectionState) throws -> (items: [TrainingSetFile], protection: CacheTargetProtectionState)`
+    - `func deleteCachedBinding(logicalFilename: String, schemaVersion: Int, expectedSha256: String?, protectionFallback: CacheTargetProtectionState) throws -> CacheDeleteOutcome`
+    - `func clearDeletableCachedBindings(protectionFallback: CacheTargetProtectionState) throws -> CacheClearOutcome`
   - `DefaultAppDB: CacheManifestDAO`
 
 > **重要兼容性说明（供实施者与评审核对）**：`backend/tests/test_prod_ops_hardening.py:344` 在每次 `backend-tests.yml` 全量 pytest 中强制断言 `qmt_pilot_db.CONTRACT_VERSION` 出现在 `backend/DEPLOY_CLOUD.md` 与 `docs/runbooks/2026-08-24-qmt-nas-deployment.md` 中。因此 bump `CONTRACT_VERSION` 至 `"1.25"` 时，必须在该两份文档补充一条 WP-A10 兼容性注释（声明 `PG 0011 / OpenAPI 1.9 / P6b 332` 均不变），否则 CI `backend pytest` 会因版本字面量断言失败。若不希望改动运维文档，须在实施前请示调整 `test_prod_ops_hardening.py` 语义；按当前最小不破坏规则，推荐追加 WP-A10 `"1.25"` 兼容注记而不修改任何 PG/NAS 运维指令。
@@ -171,8 +187,8 @@ Expected: FAIL（Swift 编译失败：缺少 `CacheManifestDAO` / `0013`；Pytho
 
 - [ ] **Step 3: 实现 Contracts 模型/协议与 `0013` Migration + `CacheManifestDAOImpl`**
 
-1. 在 `Models.swift` 更新 `public let CONTRACT_VERSION = "1.25"`；在 `AppSettings.swift` 为 `TrainingSetFile` 追加 `public let contentSha256: String?`（默认 `nil`）；在 `AcceptanceJournalDAO.swift` 为 `AcceptanceJournalRow` 追加 `contentSha256: String? = nil`、`logicalFilename: String? = nil`、`schemaVersion: Int? = nil`。
-2. 创建 `CacheManifestDAO.swift` 定义上述枚举、结构体及 `CacheManifestDAO`、`CachePublicationPort`、`CacheLeaseProviding` 协议。
+1. 在 `Models.swift` 更新 `public let CONTRACT_VERSION = "1.25"`；在 `AppSettings.swift` 为 `TrainingSetFile` 追加 `public let contentSha256: String?`（默认 `nil`）；在 `CacheManagementContent.swift` 将 `CacheProtectedTarget`（含 `public init(filename: String, schemaVersion: Int)` 与 `public` 存储属性）及 `CacheTargetProtectionState` 提升为 `public`；在 `AcceptanceJournalDAO.swift` 为 `AcceptanceJournalRow` 追加 `contentSha256: String? = nil`、`logicalFilename: String? = nil`、`schemaVersion: Int? = nil`。
+2. 创建 `CacheManifestDAO.swift` 定义上述枚举、结构体（含 `CachePendingSlotOwner` 与类型化 `CacheReadPurpose`）及 `CacheManifestDAO`、`CachePublicationPort`、`CacheLeaseProviding`、`CacheDeletionPort` 公共协议（接口签名完全仅依赖 `KlineTrainerContracts` 公共类型，返回 `any TrainingSetReader` 并接收调用方 `dbFactory: any TrainingSetDBFactory`；读租约与删除能力分立，保障 Task 4 与 Task 5 每步独立可编译）。
 3. 创建 `AppDBMigrations+0013.swift` 并在 `AppDBMigrations.swift` 末尾注册 `0013_v1.25_immutable_cache_manifest`：
    - 建 `cache_objects`（`content_sha256 TEXT PRIMARY KEY CHECK(length(content_sha256) = 64)`、`storage_rel_path TEXT NOT NULL UNIQUE`、`schema_version INTEGER NOT NULL CHECK(schema_version >= 2)`、`byte_size INTEGER NOT NULL CHECK(byte_size > 0)`、`stock_code`、`stock_name`、`start_datetime`、`end_datetime`、`last_accessed_at_ns`、`created_at`）。
    - 建 `cache_bindings`（`PRIMARY KEY (logical_filename, schema_version)`、`bound_sha256 TEXT`、`training_set_id INTEGER`、`binding_state TEXT NOT NULL CHECK(binding_state IN ('bound', 'legacy_unbound', 'conflicted'))`、`is_installed INTEGER NOT NULL DEFAULT 0 CHECK(is_installed IN (0, 1))`、`has_local_owner INTEGER NOT NULL DEFAULT 0 CHECK(has_local_owner IN (0, 1))`）与索引 `idx_cache_bindings_sha_installed`。
@@ -225,7 +241,8 @@ git commit -m "feat(persistence): add 0013 immutable cache manifest schema, DAO 
   - `DefaultFileSystemCacheManager.init(cacheRoot: URL, manifestStore: any CacheManifestDAO, dbFactory: any TrainingSetDBFactory = DefaultTrainingSetDBFactory()) throws`
   - `DefaultFileSystemCacheManager: CacheManager, CachePublicationPort`
   - `func publishDownload(sqliteURL: URL, meta: TrainingSetMetaItem, leaseId: String, contentSha256: String) throws -> TrainingSetFile`
-  - `func retractRejectedLease(trainingSetId: Int, leaseId: String, logicalFilename: String, schemaVersion: Int, expectedSha256: String?) throws`
+  - `func retractRejectedLease(trainingSetId: Int, leaseId: String, logicalFilename: String, schemaVersion: Int, expectedSha256: String?, lastError: String) throws`
+  - `DefaultFileSystemCacheManager.store(downloadedZip:meta:) throws -> TrainingSetFile`（同步接入 `cacheQueue` + `manifestStore`：锁外 `openAndVerify` 并计算真实流式 SHA-256——忽略如 `DebugSeed` 传入的占位 `contentHash`——写 canonical `objects/<sha>.sqlite` 并置 `is_installed = 1, has_local_owner = 1`，遵循 20 组 LRU 驱逐）
   - 内部测试注入钩子（`#if DEBUG` 或 `internal`）：`CrashPoint` 注入点（5 处崩溃边界，供确定性单测复现重启恢复）
 
 - [ ] **Step 1: 编写失败测试（`CachePublicationAndCrashTests.swift`）**
@@ -248,10 +265,10 @@ func publish_missingOrCorruptExistingObject_respectsActiveReadersAndProtection()
 @Test("20 组全受保护时拒绝超容写入，未受保护时按 (last_accessed_at_ns, content_sha256) 驱逐并安全处理共享物理文件")
 func publish_20Cap_rejectsWhenAllProtected_evictsOldestUnprotected() throws
 
-@Test("409/404 .rejected 撤回：有其它 fresh 归属者保活；rejected-only 无保护立即删 object 与文件；有 pending/activeReader 保护则留盘供续局但禁 fresh")
-func retractRejectedLease_respectsRemainingOwnersAndPendingProtection() async throws
+@Test("409/404 .rejected 撤回：有其它 fresh 归属者保活；rejected-only 无保护立即删 object 与文件；有 pending/activeReader 保护则留盘供续局但禁 fresh；confirmPending->409 撤回事务回滚不留半态")
+func retractRejectedLease_respectsRemainingOwnersPendingProtectionAndSingleTxRollback() async throws
 
-@Test("5 崩溃注入点恢复：1.staging 后 2.objects 落盘事务前 3..stored 提交 confirm 前 4..confirmPending 后 5.DB 删除后 unlink 前")
+@Test("5 崩溃注入点恢复：1.staging 后 2.objects 落盘事务前 3..stored 提交 confirm 前 4..confirmPending 后/409 撤回前 5.DB 删除后 unlink 前")
 func crashInjection_allFiveBoundaries_recoverDeterministicallyOnRestart() async throws
 ```
 
@@ -281,8 +298,9 @@ Expected: FAIL（`DefaultFileSystemCacheManager` 尚无 `manifestStore` 构造�
      - 置 `is_installed = 1`，按 `CacheInstallSource` 设 `has_local_owner`（`download` 不覆盖已有的 `has_local_owner = 1`；并在同事务写 `.stored` journal，填入 `content_sha256`/`logical_filename`/`schema_version`）。
    - DB 事务外、`cacheQueue` 内仅对 `unreferencedRelPaths` 且 `activeReaderCounts[sha] == 0` 的物理文件 `unlink`。
 3. **`DownloadAcceptanceRunner.swift`**：
-   - 在 `run` 与 `runDetailed` 中继续调用 `openAndVerifyForLease(sqliteURL: sqliteURL, meta: meta)`；Step 6 若 `cache` 遵守 `CachePublicationPort`，先计算验证过的 `contentSha256` 再调 `publishDownload(...)`，否则保留原有 `cacheOwnershipLock` 兼容 mock 测试。
-   - `.rejected`（409/404）分支通过 `retractRejectedLease` 在 `cacheQueue` 单写事务内处理；`retryPendingConfirmations()` 同样走 `retractRejectedLease`（带 `row.logicalFilename`、`row.schemaVersion`、`row.contentSha256`）。
+   - 在 `run` 与 `runDetailed` 中继续调用 `openAndVerifyForLease(sqliteURL: sqliteURL, meta: meta)`；Step 6 若 `cache` 遵守 `CachePublicationPort`，先计算验证过的 `contentSha256` 再调 `publishDownload(...)`，否则仅对纯 mock `CacheManager` 测试替身保留原有 `cacheOwnershipLock` 分支。
+   - **单一原子 `.rejected` 撤回（消除双事务分裂）**：在 `attemptConfirm(...)`（现 line 278-298）中，当 `cache is any CachePublicationPort` 时，遇 `.network(.leaseExpired)` / `.network(.leaseNotFound)`（409/404）**禁止预先调用 `journal.upsert(..., state: .rejected)`**，必须保持 `.confirmPending` 直接返回 `.rejected(e)`，交由所有调用方（`run`、`runDetailed`、`retryPendingConfirmations`）统一进入 `cache.retractRejectedLease(..., lastError: e.userMessage)` 在 `cacheQueue.sync` 单一 DB 写事务内原子将 journal 置为 `.rejected` 并撤回绑定/对象；仅纯 mock `CacheManager`（非 `CachePublicationPort`）分支保留原有 `journal.upsert(.rejected)`（或按需在纯测试 fixture 提供轻量 `FakePublicationPort`）。
+   - 专项验证：在 `CachePublicationAndCrashTests` / `DownloadAcceptanceRunnerIntegrationTests` 注入 `confirmPending` -> 网络 409/404 -> `retractRejectedLease` 事务异常回滚（模拟写前崩溃）→ 验证重启前 journal 仍停留 `.confirmPending` 且缓存文件/绑定无撕裂 → 重启调 `retryPendingConfirmations()` 后原子落盘 `.rejected` 与撤回。
 4. **`InMemoryFakes.swift`**：同步补齐 `InMemoryCacheManager` 的 `bound_sha256`（由文件 URL/内容确定性派生）与不可变重绑拒绝、受保护全满拒写镜像。
 
 - [ ] **Step 4: 运行测试验证通过（Green）并提交**
@@ -331,8 +349,11 @@ func adoption_reconcilesLiveJournalVsLocalOwner_andBackfillsJournalSha() throws
 @Test("已知仅 .rejected 旧路径：补齐 .rejected SHA，严禁 has_local_owner=1 且禁 fresh；有 pending 留 object 供续局，无保护即清；pre-.stored 孤儿安全回收")
 func adoption_rejectedOnly_neverPromotesLocalOwnerOrFresh_andReclaimsPreStoredOrphan() throws
 
-@Test("同 bytes 多旧路径 alias：各自保留独立 cache_bindings，共享单一 cache_objects(S) 与原路径；同键多不同 bytes/ID 置 conflicted 且留盘")
-func adoption_sameBytesMultiAliasSharesObject_differentBytesMarksConflicted() throws
+@Test("同 bytes 多旧路径 alias 物理去重：保留唯一 canonical storage_rel_path，多别名共享 cache_objects(S) 且事务后 unlink 非 canonical 冗余旧文件（实盘仅剩 1 份）；同键多不同 bytes/ID 置 conflicted 且留盘")
+func adoption_sameBytesMultiAliasSharesObjectAndDedupsPhysicalFiles_differentBytesMarksConflicted() throws
+
+@Test("deletion tombstone 与 legacy unlink 失败重启 GC：bound+boundSha+is_installed=0 不因同 SHA 他别名或旧 .confirmed 复活；遗留同名同 SHA 文件确认无引用后安全 unlink，未知/错 hash 保留不误删")
+func adoption_respectsDeletionTombstone_andGCsStaleFailedUnlinkLegacyFileSafely() throws
 
 @Test("损坏旧档留盘不入 cache_objects；未知/模糊归属 fail-safe 不虚构 lease；重启二次收编完全幂等")
 func adoption_corruptFileKeptOnDisk_ambiguousFailSafe_andRestartIdempotent() throws
@@ -369,9 +390,10 @@ Expected: FAIL（`CacheLegacyAdoptionTests` 尚无法编译或断言不通过）
 2. **`DefaultFileSystemCacheManager+Adoption.swift`**：
    - 在 `init` 中进入 `queue.sync` 扫描 `cacheRoot`（`<id>__<filename>`）与 `generations/v<N>/<id>__v<N>__<filename>`（含大小写混合 `.SQLITE`）。
    - 按规范 `(logicalFilename, schemaVersion)` 分组扫描结果；若同一键出现多个不同 `content_sha256`（或不同 ID 冲突字节），原子标记 `'conflicted'` 并留盘。
+   - **Deletion tombstone 明确分流（先于兼容晋升执行）**：若 manifest 中目标 `(logicalFilename, schemaVersion)` 已处于 deletion tombstone（`binding_state == 'bound' && bound_sha256 != nil && is_installed == 0`），**绝不**置回 `is_installed = 1` 或 `has_local_owner = 1`，即使盘上存在原旧路径、历史 `.confirmed` journal 或同 SHA 他别名存活的 `cache_objects(S)` 亦禁止复活（仅新的合法 `publishDownload`/`store` 可重新激活）；对于遗留在该 tombstone 旧路径的物理文件 `P`，若 `cache_objects(bound_sha256)?.storageRelPath != P` 且实盘验证 SHA == `bound_sha256`、`activeReaderCounts[bound_sha256] == 0` 且无 `pending_*`/在途租约保护，则安全 `unlink(P)`；若 SHA 不符/未知/损坏则 fail-safe 留盘（存在冲突时标 `'conflicted'`），不删未知用户数据。
    - 按 `download_acceptance_journal` 精确匹配 `(normalized sqlite_local_path, training_set_id, schema_version)` 分流：live 租约（`.stored`/`.confirmPending`/`.confirmed`）vs `.rejected`-only vs pre-`.stored` 未发布孤儿 vs 无 journal 本地持有（`has_local_owner = 1`）。
-   - 若同字节 SHA 存在多个旧路径（如别名复用），`cache_objects(S)` 只登记 1 份物理相对路径，各合法别名拥有独立 `cache_bindings` 行指向同一 `S`。
-   - 最后执行启动 GC（仅回收无 `cache_objects` 归属且非兼容留盘旧档的 `objects/` 物理孤儿与无引用非 `'bound'` 绑定）。
+   - **同 SHA 多旧路径 alias 物理去重**：若同字节 SHA 存在多个兼容旧路径（`P1, P2, ...`），`cache_objects(S)` 只保留唯一 canonical `storage_rel_path`（已有 `cache_objects(S)` 则延续其 `storage_rel_path`，否则取首个 canonical/兼容旧路径），各合法别名写入独立 `cache_bindings` 行指向同一 `S`。**DB 事务提交后，在同一次 `cacheQueue.sync` 内**遍历所有非 canonical 冗余同 SHA 旧路径 `P_dup != cache_objects(S).storage_rel_path`，逐一复核：(a) `P_dup` 实盘 SHA 仍等于 `S`，(b) `P_dup` 非任何 `cache_objects.storage_rel_path`，(c) `activeReaderCounts[S] == 0` 且无 `pending_*`/在途租约依赖该特定路径，全部满足才 `unlink(P_dup)`；若某 `unlink` 失败仅记录日志且绝不纳入可用清单，待后续启动 GC 依 manifest canonical 路径与 SHA 复核后安全回收。
+   - 最后执行启动 GC（覆盖 `objects/` 物理孤儿、无 `cache_objects` 归属的遗留 `unlink` 失败旧路径——须经 manifest tombstone/SHA 匹配与零引用确认——及无引用非 `'bound'` 绑定，对未知坏档保持留盘不删）。
 3. 将 `Compatibility` 接回 `DefaultFileSystemCacheManager+Publish.swift` 处理 `'legacy_unbound'` 重下晋升。
 
 - [ ] **Step 4: 运行测试验证通过（Green）并提交**
@@ -391,34 +413,42 @@ git commit -m "feat(cache): implement journal-provenance legacy adoption and ful
 
 ---
 
-### Task 4: 选读一体租约（`LeasedTrainingSetReader`）、全入口收敛、`PendingSlotCleaner` 与并发验证
+### Task 4: 选读一体租约（`LeasedTrainingSetReader`）、旧 `CacheManager` 映射、`PendingSlotCleaner` 与并发验证
 
 **Files:**
 - Create: `ios/Contracts/Sources/KlineTrainerPersistence/LeasedTrainingSetReader.swift`
-- Modify: `ios/Contracts/Sources/KlineTrainerPersistence/DefaultFileSystemCacheManager.swift`（实现 `CacheLeaseProviding`：`acquirePublishedReader`、`acquireRandomPublishedReader`、`acquireMetadataReader`、`releaseReaderLease`、`evictCorruptBoundSlot`）
-- Modify: `ios/Contracts/Sources/KlineTrainerContracts/TrainingEngine/PendingSlotCleaner.swift`（支持带 `expectedSha256` 经 `cacheQueue` 二次实盘重验清理；保留纯 mock `CacheManager` 退路供旧 Contracts 单元测试使用）
-- Modify: `ios/Contracts/Sources/KlineTrainerContracts/TrainingEngine/TrainingSessionCoordinator.swift`（`startNewNormalSession`、`resumePending`、`pendingCheckpointStatus`、`inspectCachedItems` 切到 `acquirePublishedReader`）
-- Modify: `ios/Contracts/Sources/KlineTrainerContracts/TrainingEngine/TrainingSessionCoordinator+Replay.swift`（`replay`、`resumePendingReplay` 切到 `acquirePublishedReader`）
-- Modify: `ios/Contracts/Sources/KlineTrainerContracts/TrainingEngine/TrainingSessionCoordinator+Review.swift`（`review`、`resumePendingReview` 切到 `acquirePublishedReader`）
+- Modify: `ios/Contracts/Sources/KlineTrainerPersistence/DefaultFileSystemCacheManager.swift`（实现 `CacheLeaseProviding`：`acquirePublishedReader`、`acquireRandomPublishedReader`、`acquireMetadataReader`、`releaseReaderLease`、`evictCorruptBoundSlot`、`convergeInstalledCapacityIfNeeded`；并将 `listAvailable`、`pickRandom`、`touch`、`store`、`delete` 全部显式映射至 manifest/`cacheQueue`）
+- Modify: `ios/Contracts/Sources/KlineTrainerContracts/TrainingEngine/PendingSlotCleaner.swift`（支持带 `expectedSha256` + `dbFactory` 经 `cacheQueue` 二次实盘重验清理；保留纯 mock `CacheManager` 退路供旧 Contracts 单元测试使用）
+- Modify: `ios/Contracts/Sources/KlineTrainerContracts/TrainingEngine/TrainingSessionCoordinator.swift`（`loadNextValidNormalTrainingSet`、`resumePending`、`pendingCheckpointStatus`、`inspectCachedItems` 切到 `acquirePublishedReader` 并按 `CacheReadPurpose` 传参；在 `finalize`、`discardSession`、损坏清槽与 `endSession` 事务提交后调用 `convergeInstalledCapacityIfNeeded()`）
+- Modify: `ios/Contracts/Sources/KlineTrainerContracts/TrainingEngine/TrainingSessionCoordinator+Replay.swift`（`replay` 传 `.freshReplay`、`resumePendingReplay` 传 `.pendingResume`，并在 `replaySettlementPayload` / 损坏清槽事务提交后触发 `convergeInstalledCapacityIfNeeded()`）
+- Modify: `ios/Contracts/Sources/KlineTrainerContracts/TrainingEngine/TrainingSessionCoordinator+Review.swift`（`review` 与 `resumePendingReview` 经 `openAndVerifyReviewSession` 统一传 `.review`）
 - Modify: `ios/Contracts/Sources/KlineTrainerContracts/TrainingEngine/TrainingSessionCoordinator+Epochs.swift`（保持 `makeAndActivateNormalEngine` / `setActiveSessionCore` 在构造成功后释放或移交租约并正确 `close()`）
 - Modify: `ios/Contracts/Sources/KlineTrainerContracts/UI/CacheManagementService.swift`（`CacheSetMetadataReader` 优先走 `CacheLeaseProviding.acquireMetadataReader`，加锁读取受租约保护）
+- Modify: `ios/Contracts/Sources/KlineTrainerContracts/PreviewFakes/InMemoryFakes.swift`（在 `InMemoryCacheManager` 先行实现读租约/用途门禁/共享调用方 `dbFactory`/`convergeInstalledCapacityIfNeeded` 镜像，使现有 Contracts 夹具如 `PIFixtures`、`AppRouterCacheManagementTests`、`CacheTouchOnUseTests`、`TrainingSessionPersistenceTests` 与 Preview 无缝沿用原注入 `PreviewTrainingSetDBFactory` 的 candles/meta/错误注入）
 - Test: Create `ios/Contracts/Tests/KlineTrainerPersistenceTests/CacheReadLeaseConcurrencyTests.swift`
 
 **Interfaces:**
-- Consumes: `CacheManifestDAO`、`CacheLeaseProviding`、`TrainingSetDBFactory`
+- Consumes: `CacheManifestDAO`、`CacheLeaseProviding`、`TrainingSetDBFactory`、`CachePendingSlotOwner`、`CacheReadPurpose`
 - Produces:
-  - `final class LeasedTrainingSetReader: TrainingSetReader, @unchecked Sendable`（持 `contentSha256`、`file: TrainingSetFile`、原子 `released` 标志；`close()` 关底层 reader 后同步入 `cacheQueue` 减计数并在无归属且归 0 时 `unlink`；`deinit` 关底层 reader 并用 `queue.async` 安全减计数+条件 `unlink`，绝不在 `cacheQueue` 死锁）
-  - `PendingSlotCleaner.evictCorruptSlot(file: TrainingSetFile, reasonError: Error) throws -> Bool`（真坏清槽返 `true`；已健康或换绑保旧槽并抛可重试错）
+  - `internal final class LeasedTrainingSetReader: TrainingSetReader, @unchecked Sendable`（仅保留在 `KlineTrainerPersistence` 模块内部实现，`CacheLeaseProviding` 签名对外返回 `any TrainingSetReader`；持 `contentSha256`、`file: TrainingSetFile`、原子 `released` 标志；`close()` 关底层 reader 后同步入 `cacheQueue` 减计数并在无归属且归 0 时 `unlink` + 调 `convergeInstalledCapacityIfNeeded()`；`deinit` 关底层 reader 并用 `queue.async` 安全减计数+条件 `unlink`+容量收敛，绝不在 `cacheQueue` 死锁）
+  - `DefaultFileSystemCacheManager.acquirePublishedReader(filename:expectedSchemaVersion:purpose:dbFactory:) throws -> (file: TrainingSetFile, reader: any TrainingSetReader)`（`freshNormal`/`freshReplay`/`review` 同等要求 `isInstalled && freshOwnership`；`pendingResume`/`checkpointValidation` 按 `CachePendingSlotOwner`/`sessionKey` 精确核验当次槽归属；`metadataInspection` 仅设置页只读保留项、禁 tombstone、无新局权限且保持盲测脱敏）
+  - `PendingSlotCleaner.evictCorruptSlot(file: TrainingSetFile, reasonError: Error) throws -> Bool`（真坏清槽返 `true` 并触发容量收敛；已健康或换绑保旧槽并抛可重试错）
 
 - [ ] **Step 1: 编写失败测试（`CacheReadLeaseConcurrencyTests.swift`）**
 
 ```swift
 // CacheReadLeaseConcurrencyTests.swift
-@Test("全入口统一走 acquirePublishedReader：Normal/Replay/Review/Resume/pendingCheckpointStatus/CacheSetMetadataReader；未发布裸盘文件永不被选；legacy_unbound/conflicted 保槽返 fileNotFound")
-func allEntrypoints_useAcquirePublishedReader_ignoreBareFiles_preserveLegacyUnboundOnFileNotFound() async throws
+@Test("fresh 资格同等性：freshNormal、freshReplay 与普通 review 均要求 is_installed == 1 且真实 fresh ownership，均拒绝 rejected-only 保护残留；metadataInspection 仅设置页只读、禁 tombstone、无开局权限且盲测脱敏")
+func freshEntrypoints_normalReplayAndReview_requireInstalledAndFreshOwnership_forbiddingRejectedOnlyAndTombstone() async throws
 
-@Test("LeasedTrainingSetReader 生命周期：活跃读取期间保护不被删/淘汰；close() 后减至 0 触发延迟 unlink；未显式 close 的 deinit 通过 async 兜底释放且不死锁")
-func readerLeaseLifecycle_protectsWhileActive_releasesOnCloseAndDeinit() async throws
+@Test("pending 精确所有者门禁：同文件/同 SHA 下 Normal 与 Replay 持有匹配槽 vs foreign/错 sessionKey/错 (recordId, startedAt) 槽时，真实自身 resume/checkpoint 可读，foreign 槽与未发布裸盘一律拒读 (.fileNotFound)")
+func pendingResumeAndCheckpoint_requireExactSlotOwnerIdentity_rejectingForeignSlotWithSameFileOrSha() async throws
+
+@Test("LeasedTrainingSetReader 生命周期与原已持 reader：活跃读取期间保护不被删/淘汰；close() 与 async deinit 减至 0 后触发延迟 unlink 与非重启 >20 容量收敛")
+func readerLeaseLifecycle_protectsWhileActive_releasesAndConvergesOver20WithoutRestart() async throws
+
+@Test("CacheManager 五方法 manifest 映射：listAvailable/pickRandom/touch/store/delete 全经 cacheQueue+DAO，不扫裸盘目录或 mtime 猜身份")
+func legacyCacheManagerSurface_mapsExplicitlyToManifestAndCacheQueue() async throws
 
 @Test("PendingSlotCleaner 队列内实盘重验：空 klines 或真损坏 + SHA 一致时清槽退护；外部已健康或已换绑时保旧槽并抛错，绝不走 fresh path")
 func pendingSlotCleaner_revalidatesDiskInsideCacheQueue_preservesSlotIfHealthyOrRebound() async throws
@@ -432,27 +462,41 @@ func concurrencyRaces_selectOpen_acquireEvict_releaseRepublish_sameDigestGC_safe
 Run（从仓库根目录执行）: `swift test --package-path ios/Contracts --filter "CacheReadLeaseConcurrencyTests"`
 Expected: FAIL（`LeasedTrainingSetReader` 与 `acquirePublishedReader` 尚未实现）。
 
-- [ ] **Step 3: 实现 `LeasedTrainingSetReader`、全入口收敛与 `PendingSlotCleaner` 二次校验**
+- [ ] **Step 3: 实现 `LeasedTrainingSetReader`、全入口收敛、旧 `CacheManager` 映射与 `InMemoryCacheManager` 统一注入对齐**
 
-1. **实现 `LeasedTrainingSetReader.swift` 与 `DefaultFileSystemCacheManager` 的 `CacheLeaseProviding`**：
-   - `acquirePublishedReader(filename:expectedSchemaVersion:)`：在 `cacheQueue.sync` 内查询 `'bound'` 绑定（`legacy_unbound` / `conflicted` 直接抛 `.trainingSet(.fileNotFound)` 不清槽）；核验 `storageRelPath` 存在、通过 `dbFactory.openAndVerify` 且流式 SHA-256 == `bound_sha256`（不符或损坏则抛 `.persistence(.dbCorrupted)` 供 `PendingSlotCleaner` 介入）；`activeReaderCounts[sha] += 1`；更新 `last_accessed_at_ns`；返回 `(file, LeasedTrainingSetReader)`。
-   - `acquireRandomPublishedReader()`：仅筛选 `is_installed == 1 && binding_state == 'bound'` 且满足 fresh 资格（`has_local_owner == 1` 或存在关联的 `.stored`/`.confirmPending`/`.confirmed` journal 行），逐项实盘校验后租借返回（遇损坏则抛错交由 `loadNextValidNormalTrainingSet` 的 `PendingSlotCleaner` 处理）。
-   - `acquireMetadataReader(for file:)`：同上按 `(file.filename, file.schemaVersion)` 通过 `acquirePublishedReader` 取带租约 reader（保障设置页检视不被并发淘汰/删除）。
-   - `releaseReaderLease(sha256: String, synchronous: Bool)`：`synchronous` 用 `queue.sync`（`close()` 调用），否则用 `queue.async`（`deinit` 兜底）；计数减至 0 后检查 `manifestStore.fetchObject(sha256:)` 是否为 `nil`（及文件是否为延迟删除目标），仅确实无归属才 `unlink`（绝不误删刚刚同 SHA 重发布的有效文件）。
+1. **实现 `LeasedTrainingSetReader.swift` 与 `DefaultFileSystemCacheManager` 读租约及旧 `CacheManager` 显式映射**：
+   - **`acquirePublishedReader(filename:expectedSchemaVersion:purpose:dbFactory:)`**：在 `cacheQueue.sync` 内查询 `cache_bindings`（`legacy_unbound` / `conflicted` / 无行直接抛 `.trainingSet(.fileNotFound)` 不清槽）：
+     - 若 `purpose ∈ {.freshNormal, .freshReplay, .review}`（**Normal、History Replay 与 Review 严格同等资格**）：**必须要求 `binding_state == .bound && isInstalled == true && (hasLocalOwner == true || liveJournal != nil)`**（仅认 `.stored`/`.confirmPending`/`.confirmed` 真实 fresh 归属）；`rejected`-only（哪怕因 `pending_*` 护盘而磁盘存在 `cache_objects`）与 deletion tombstone（`isInstalled == false`）一律抛 `.trainingSet(.fileNotFound)`，严禁借同 SHA 他别名或 `rejected-only` 残留开启；
+     - 若 `purpose == .metadataInspection`：仅用于设置管理页展示保留对象的只读元数据检视（`CacheSetMetadataReader`），要求 `binding_state == .bound && isInstalled == true`（严格禁止 deleted tombstone），**不授予**任何 Normal/Replay/Review 新局权限，且维持 `HomeContent.anonymousResumeSubtitle` 与 `DisplayTextSanitizer` 盲测脱敏隔离；
+     - 若 `purpose == .pendingResume(owner)` 或 `purpose == .checkpointValidation(sessionKey)`：要求 `binding_state == .bound`、`boundSha256 != nil`、存在 `cache_objects(boundSha256)`，**且**必须在同一 `cacheQueue` 事务内通过 `manifestStore.verifyPendingSlotOwner(resolvedOwner, logicalFilename: filename, schemaVersion: expectedSchemaVersion)` 严格核验调用方本次捕获的精确槽身份——`.normal(sessionKey)` / `.checkpointValidation(sessionKey)` 匹配 `pending_training(session_key, training_set_filename, training_set_schema_version)`，`.replay(recordId, startedAt)` 匹配 `pending_replay(record_id, started_at, training_set_filename, training_set_schema_version)`（可合法读取受保护的 `.rejected`-only bytes 续局；**严禁**只查“是否存在任一匹配该文件名的 `pending_*`”，防止 foreign `sessionKey` / 错 `recordId`+`startedAt` / 跨模式串槽借同 SHA 伪续局）。
+     - 用调用方传入的 `dbFactory.openAndVerify` 验证 `storageRelPath` 与流式 SHA-256 == `bound_sha256`（不符或损坏抛 `.persistence(.dbCorrupted)` 交 `PendingSlotCleaner`）；`activeReaderCounts[sha] += 1`；更新 `last_accessed_at_ns`；返回 `(file, LeasedTrainingSetReader(...) as any TrainingSetReader)`。
+   - **`acquireRandomPublishedReader(dbFactory:)`**：仅筛选 `is_installed == 1 && binding_state == 'bound'` 且满足 fresh 资格（`has_local_owner == 1` 或 live 非 `.rejected` journal），逐项实盘校验后用传入 `dbFactory` 返回 `(file, reader)`。
+   - **`acquireMetadataReader(for file:dbFactory:)`**：内部转调 `acquirePublishedReader(filename: file.filename, expectedSchemaVersion: file.schemaVersion, purpose: .metadataInspection, dbFactory: dbFactory)`。
+   - **`releaseReaderLease(sha256:synchronous:)`**：`synchronous` 走 `queue.sync`（`close()` 调用），否则走 `queue.async`（`deinit` 兜底）；计数减至 0 后检查 `manifestStore.fetchObject(sha256:)` 是否已无归属才 `unlink` 精确路径，并调用 `convergeInstalledCapacityLocked()`（确保未持锁 DB 回调）。
+   - **显式映射旧 `CacheManager` 五个接口（全部经 `cacheQueue` + `manifestStore`，彻底废除裸目录扫描与 `mtime` 猜身份）**：
+     - `listAvailable()`：直接读取 manifest 中 `is_installed == 1 && binding_state == 'bound'` 条目（按 `last_accessed_at_ns DESC` 排序，填充 `contentSha256` 与真实 `storage_rel_path` URL，保障 `AppRouter+Epochs` 四处可用计数与 `AppContainer+DebugSeed.swift:29` 幂等检查准确工作）；
+     - `pickRandom()`：仅从 manifest 中 `is_installed == 1 && binding_state == 'bound' && (has_local_owner == 1 || liveJournal)` 候选集抽取并在盘实盘验证；
+     - `touch(_:)`（`TrainingSessionCoordinator.swift:89` `setActiveSessionCore`）：在 `cacheQueue.sync` 内仅更新对应已绑定 `cache_objects.last_accessed_at_ns`；
+     - `store(downloadedZip:meta:)`：Task 2 已切至 `cacheQueue` + manifest 发布；
+     - `delete(_:)`：在 `cacheQueue.sync` 内走 manifest 物理+绑定删除检查（不绕过 manifest/activeReader 保护直接删盘；Task 5 `CacheDeletionPort` 落位后统一收口至 `deleteCachedBinding(..., protectionFallback: .unknown)`）。
+   - **退护超容非重启收敛 `convergeInstalledCapacityIfNeeded()`**：在 `cacheQueue.sync` 内执行单写事务，当 `is_installed == 1` 数 `> maxCachedSets (20)` 时按 `(last_accessed_at_ns, content_sha256)` 逐一淘汰未受 `pending_*`/在途租约/`activeReaderCounts` 保护的最旧安装绑定，并在事务提交后于 `cacheQueue` 内安全 `unlink` 失去全部引用的物理文件（绝不在 DB 事务内回调 cache，也不持锁跨 `await`）。
 2. **修改 `PendingSlotCleaner.swift` 与 `TrainingSessionCoordinator*.swift`**：
-   - `TrainingSessionCoordinator` 在 `startNewNormalSession`、`resumePending`、`pendingCheckpointStatus`、`replay`、`resumePendingReplay`、`review`、`resumePendingReview` 中：当 `cache` 遵守 `CacheLeaseProviding` 时，全部走 `acquirePublishedReader` / `acquireRandomPublishedReader`（保持 `HomeContent.anonymousResumeSubtitle` 与 `DisplayTextSanitizer` 零剧透；保持 `CacheTouchOnUseTests` 中引擎构造成功后才调 `cache.touch(file)` 的行为）。
-   - `PendingSlotCleaner` 捕获 `isCorruptTrainingSet` 或 SHA 失配时，若 `cache` 遵守 `CacheLeaseProviding`，带 `(file.filename, file.schemaVersion, expectedSha256: file.contentSha256)` 调用 `evictCorruptBoundSlot`：在 `cacheQueue.sync` 内重核绑定、`expectedSha256`，并**重新实盘执行 `openAndVerify` + `loadMeta` + `loadAllCandles` + 流式 SHA-256**：只有确认该绑定仍对应同一 `expectedSha256` 且盘上文件**确已损坏或 SHA 失配**时，才在单写事务中清理 `pending_*` 槽位、退护并移除绑定/`cache_objects`（若 `activeReaderCounts == 0` 则 `unlink`）；若重验发现健康或已换绑，保留槽位并向上抛出可恢复/可重试错（绝不返回 `nil` 回退 fresh path）。
-3. **修改 `CacheManagementService.swift`**：
-   - `CacheSetMetadataReader.read` 保留 `SUPPORTED_TRAINING_SET_SCHEMA_VERSIONS` 引用；当注入 `CacheLeaseProviding` 时通过 `acquireMetadataReader` 读元数据并自动 `close()` 释放租约。
+   - `TrainingSessionCoordinator` 全入口显式传入自身注入的 `dbFactory` 与精确类型化 `CacheReadPurpose`：`loadNextValidNormalTrainingSet`（`acquireRandomPublishedReader`）、`resumePending`（`.pendingResume(.normal(sessionKey: pending.sessionKey))`）、`pendingCheckpointStatus`（`.checkpointValidation(sessionKey: key)`，读取验证后 `defer { reader.close() }`）、`replay`（`.freshReplay`）、`resumePendingReplay`（`.pendingResume(.replay(recordId: pending.recordId, startedAt: pending.startedAt))`）、`review` / `resumePendingReview`（经 `openAndVerifyReviewSession` 传 `.review`）；已有会话持有的 `activeReader` 保持不变直至 `endSession()` 关租约。
+   - 在 DB 事务提交返回之后（严格遵循 `cacheQueue -> dbQueue` 单向边界，DB 事务完成后再独立调用 `cacheQueue`），于 `finalize`、`discardSession`、`replaySettlementPayload`、`resumePending`/`resumePendingReplay` 损坏清槽分支与 `endSession` 调 `try? (cache as? any CacheLeaseProviding)?.convergeInstalledCapacityIfNeeded()`。
+   - `PendingSlotCleaner` 捕获 `isCorruptTrainingSet` 或 SHA 失配时，若 `cache` 遵守 `CacheLeaseProviding`，带 `(file.filename, file.schemaVersion, expectedSha256: file.contentSha256, dbFactory: dbFactory)` 调用 `evictCorruptBoundSlot`：在 `cacheQueue.sync` 内重核绑定、`expectedSha256` 并重跑 `openAndVerify + loadMeta + loadAllCandles + 流式 SHA-256`：真坏才清槽、移除绑定/`cache_objects` 并在释放保护后触发 `convergeInstalledCapacityIfNeeded()`；健康或换绑保槽并抛可重试错。
+3. **修改 `CacheManagementService.swift` 与 `InMemoryFakes.swift`（保留全部夹具注入的 `dbFactory`）**：
+   - `CacheSetMetadataReader.read` 保留 `SUPPORTED_TRAINING_SET_SCHEMA_VERSIONS` 引用；当注入 `CacheLeaseProviding` 时通过 `acquireMetadataReader(for: file, dbFactory: dbFactory)` 读元数据并 `defer { reader.close() }`。
+   - **`InMemoryCacheManager`（`InMemoryFakes.swift`）遵循 `CacheLeaseProviding`**：在 `InMemoryCacheManager` 镜像内存版 `tombstones`、`activeReaderCounts`、fresh ownership（区分 `hasLocalOwner || liveJournal` 与 `rejectedOnly`）及待续 `CachePendingSlotOwner` 注册表（`_seedForTesting` 默认标 `isInstalled = true, hasLocalOwner = true` 保既有旧测不变；测试可按需注册 `rejectedOnly` 或指定 `.normal(sessionKey:)` / `.replay(recordId:startedAt:)` 槽身份校验 foreign/跨模式拒读），**所有读租约方法直接使用调用方传入的 `dbFactory.openAndVerify(...)` 打开 reader**（并在包装/释放后减 `activeReaderCounts`），从而使 `PIFixtures`、`AppRouterCacheManagementTests`、`TrainingSessionPersistenceTests`、`CacheTouchOnUseTests`、`CoordinatorDiskEvictionRedlineTests`、`DownloadAcceptanceRunnerDetailedTests`、`InMemoryCacheManagerTests` 与 SwiftUI Preview 100% 沿用既有注入的 `PreviewTrainingSetDBFactory`（自定义 candles、meta、`corruptFilenames`、`openErrorAll`），零测试语义偏移或默认假 reader 分裂；Task 4 即保证全协议无桩可编译！
 
-- [ ] **Step 4: 运行测试验证通过（Green，含 TSan）**
+- [ ] **Step 4: 运行目标及完整 Contracts 测试验证通过（Green，含 TSan）**
 
-Run（从仓库根目录执行；`swift test --help` 已核实支持 `--sanitize thread`）:
+Run（从仓库根目录执行；`swift test --help` 已核实支持 `--sanitize thread`，且完成 `InMemoryCacheManager` 协议对齐后必须立即跑完整个 `swift test --package-path ios/Contracts` 验证旧测试覆盖无退化）:
 ```bash
 swift test --package-path ios/Contracts --filter "CacheReadLeaseConcurrencyTests|CacheTouchOnUseTests|CoordinatorReplayPersistenceTests|TrainingSessionPersistenceTests"
+swift test --package-path ios/Contracts
 swift test --package-path ios/Contracts --sanitize=thread --filter "CacheReadLeaseConcurrencyTests"
 ```
-Expected: PASS（`Sources/` 0 编译警告，TSan 0 data races；若宿主工具链/沙箱下 `--sanitize=thread` 无法执行，须明确记录实际限制并由 `CacheReadLeaseConcurrencyTests` 确定性并发/屏障/高频竞态压测全量覆盖）。
+Expected: PASS（`Sources/` 0 编译警告，全量 Contracts & Persistence 测试全绿，TSan 0 data races；若宿主工具链/沙箱下 `--sanitize=thread` 无法执行，须明确记录实际限制并由 `CacheReadLeaseConcurrencyTests` 确定性并发/屏障/高频竞态压测全量覆盖）。
 
 Commit（仅暂存本任务精确路径）:
 ```bash
@@ -464,42 +508,46 @@ git add ios/Contracts/Sources/KlineTrainerPersistence/LeasedTrainingSetReader.sw
   ios/Contracts/Sources/KlineTrainerContracts/TrainingEngine/TrainingSessionCoordinator+Review.swift \
   ios/Contracts/Sources/KlineTrainerContracts/TrainingEngine/TrainingSessionCoordinator+Epochs.swift \
   ios/Contracts/Sources/KlineTrainerContracts/UI/CacheManagementService.swift \
+  ios/Contracts/Sources/KlineTrainerContracts/PreviewFakes/InMemoryFakes.swift \
   ios/Contracts/Tests/KlineTrainerPersistenceTests/CacheReadLeaseConcurrencyTests.swift
-git commit -m "feat(coordinator): unify all session and metadata entrypoints on leased published readers and revalidated cleaner"
+git commit -m "feat(coordinator): unify all session and metadata entrypoints on leased published readers and manifest CacheManager"
 ```
 
 ---
 
-### Task 5: 队列内逻辑单删/全清/共享别名 `freedBytes` 精确记账、`AppRouter` 收敛与启动 GC
+### Task 5: 队列内逻辑单删/全清/tombstone/共享别名、`AppRouter` 收敛与启动 GC
 
 **Files:**
 - Create: `ios/Contracts/Sources/KlineTrainerPersistence/DefaultFileSystemCacheManager+Delete.swift`
-- Modify: `ios/Contracts/Sources/KlineTrainerContracts/App/AppRouter.swift:330-445`（`deleteCachedSet`、`clearDeletableCachedSets`、`loadCacheInventory` 收敛至 `CacheLeaseProviding` 队列原子原语）
-- Modify: `ios/Contracts/Sources/KlineTrainerContracts/PreviewFakes/InMemoryFakes.swift`（`InMemoryCacheManager` 实现 `CacheLeaseProviding` 共享别名、`expectedSha256` 校验与精确 `freedBytes` 镜像）
+- Modify: `ios/Contracts/Sources/KlineTrainerPersistence/DefaultFileSystemCacheManager+Adoption.swift`（联调核对 deletion tombstone + legacy `unlink` 失败遗留文件的启动安全 GC）
+- Modify: `ios/Contracts/Sources/KlineTrainerContracts/App/AppRouter.swift:330-445`（`deleteCachedSet`、`clearDeletableCachedSets`、`loadCacheInventory` 收敛至 `CacheDeletionPort` 队列原子原语，传入 `coordinator.inspectCacheTargetProtection()` 作 fallback，配合 `CacheSetMetadataReader` 受租约保护读取元数据）
+- Modify: `ios/Contracts/Sources/KlineTrainerContracts/App/AppRouter+Epochs.swift:104-228`（`deleteArchivedEpoch`、`resetAllProgressAndReload`、`updateInitialCapitalAndResetAndReload`、`forceResetSettingsAndReload` 在账本重置/epoch 清理 DB 提交成功后调用 `convergeInstalledCapacityIfNeeded()` 再 `performLoadHome()`，使首页计数即时收敛 `<= 20` 无需重启）
+- Modify: `ios/Contracts/Sources/KlineTrainerContracts/PreviewFakes/InMemoryFakes.swift`（`InMemoryCacheManager` 完整实现 `CacheDeletionPort` 共享别名、`expectedSha256` 校验与精确 `freedBytes` 镜像）
 - Test: Create `ios/Contracts/Tests/KlineTrainerPersistenceTests/CacheDeletionAndSharedAliasTests.swift`
 
 **Interfaces:**
-- Consumes: `CacheManifestDAO`、`CacheLeaseProviding`、`TrainingSessionCoordinator`
+- Consumes: `CacheManifestDAO`、`CacheLeaseProviding`、`CacheDeletionPort`、`TrainingSessionCoordinator`、`CacheProtectedTarget`、`CacheTargetProtectionState`
 - Produces:
-  - `DefaultFileSystemCacheManager.deleteCachedBinding(logicalFilename: String, schemaVersion: Int, expectedSha256: String?) throws -> CacheDeleteOutcome`
-  - `DefaultFileSystemCacheManager.clearDeletableCachedBindings() throws -> CacheClearOutcome`
-  - `DefaultFileSystemCacheManager.inspectInventoryWithProtection() throws -> (items: [TrainingSetFile], protection: CacheTargetProtectionState)`
+  - `DefaultFileSystemCacheManager: CacheDeletionPort`
+  - `DefaultFileSystemCacheManager.deleteCachedBinding(logicalFilename: String, schemaVersion: Int, expectedSha256: String?, protectionFallback: CacheTargetProtectionState) throws -> CacheDeleteOutcome`
+  - `DefaultFileSystemCacheManager.clearDeletableCachedBindings(protectionFallback: CacheTargetProtectionState) throws -> CacheClearOutcome`
+  - `DefaultFileSystemCacheManager.inspectInventoryWithProtection(protectionFallback: CacheTargetProtectionState) throws -> (items: [TrainingSetFile], protection: CacheTargetProtectionState)`
 
 - [ ] **Step 1: 编写失败测试（`CacheDeletionAndSharedAliasTests.swift`）**
 
 ```swift
 // CacheDeletionAndSharedAliasTests.swift
-@Test("共享 SHA 别名删除：删 B1 逻辑计数 +1 且 freedBytes == 0，B2 仍可用；再删最后归属 B2 时 unlink 物理文件且 freedBytes == 实际字节")
-func deleteSharedAlias_onlyCountsFreedBytesOnLastPhysicalUnlink() async throws
+@Test("共享 SHA 别名删除与 tombstone 禁开：删 B1 逻辑计数 +1 且 freedBytes == 0，B2 仍可读；重启收编及直接 Replay/Review B1 均被拒且 retryPendingConfirmations 不复活，仅新合法 publish 后重激活")
+func deleteSharedAlias_marksTombstone_blocksReplayReviewAndResurrection_untilLegitimateRepublish() async throws
 
-@Test("已删别名不幽灵重现：B1 曾有 .confirmed journal，删 B1 后重启收编或 retryPendingConfirmations 绝不凭同 SHA 他别名 object 复活 B1")
-func deletedAliasWithConfirmedJournal_neverResurrectsOnRestartOrRetry() async throws
+@Test("受保护别名禁删与最后归属物理释放：有 pending/activeReader 阻断 .blockedByPending；退护后再删最后归属 B2 时实盘文件数归零且 freedBytes == 实际字节")
+func deleteProtectedAlias_blockedByPendingOrReader_thenUnlinksLastPhysicalFile() async throws
 
 @Test("AppRouter 锁外快照非授权：UI 快照后并发产生 pending 或 activeReader，deleteCachedSet 队列内重核并返回 .blockedByPending 且不误改 DB/磁盘")
 func appRouterDelete_staleSnapshotBlockedInsideCacheQueueWhenPendingOrReaderAppears() async throws
 
-@Test("clearDeletableCachedSets 全清：逐项队列内实核，共享别名合清只计一次 freedBytes，受保护项跳过并维持准确提示；unlink 失败留不可选孤儿并在下次启动 GC 清理")
-func clearAll_sharedAliasesNotDoubleCounted_protectedSkipped_failedUnlinkCleanedByStartupGC() async throws
+@Test("legacy 路径 unlink 失败与重启 GC：原地 legacy 文件删后 unlink 失败即时从 listAvailable/Replay/Review 隐身；重启仅对非共享 canonical 且同 SHA 无引用的遗留文件安全 unlink，实盘文件数与共享 B2 均完整验证")
+func clearAll_legacyUnlinkFailureHidesTombstone_andStartupGCGathersOrphanWithoutTouchingSharedCanonical() async throws
 ```
 
 - [ ] **Step 2: 运行测试确认失败（Red）**
@@ -507,27 +555,35 @@ func clearAll_sharedAliasesNotDoubleCounted_protectedSkipped_failedUnlinkCleaned
 Run（从仓库根目录执行）: `swift test --package-path ios/Contracts --filter "CacheDeletionAndSharedAliasTests"`
 Expected: FAIL（`deleteCachedBinding` / `clearDeletableCachedBindings` 尚未实现）。
 
-- [ ] **Step 3: 实现 `DefaultFileSystemCacheManager+Delete.swift`、`AppRouter.swift` 与 `InMemoryFakes.swift` 镜像**
+- [ ] **Step 3: 实现 `DefaultFileSystemCacheManager+Delete.swift`、`AppRouter*.swift` 与 `InMemoryFakes.swift` 完整镜像**
 
 1. **`DefaultFileSystemCacheManager+Delete.swift`**：
-   - `deleteCachedBinding(logicalFilename:schemaVersion:expectedSha256:)` 在 `queue.sync` 内跑单写事务：
+   - `deleteCachedBinding(logicalFilename:schemaVersion:expectedSha256:protectionFallback:)` 在 `queue.sync` 内跑单写事务（`DefaultFileSystemCacheManager` 忽略 `protectionFallback`，直接在同事务读取权威 `pending_training`/`pending_replay`）：
      - 核对 `is_installed == 1`、`bound_sha256 == expectedSha256`（若提供）；
      - 核对无 `pending_training` / `pending_replay`（按文件名+版本或 `bound_sha256` 保护当前绑定）、无在途 `.stored`/`.confirmPending` 租约、且 `activeReaderCounts[sha, default: 0] == 0`；
      - 任何 `pending_*` 读取损坏返回 `.blockedByProtectionUnknown`；受保护返回 `.blockedByPending`；
-     - 允许删除则置目标绑定 `is_installed = 0, has_local_owner = 0`（保留 `bound_sha256`）；仅当再无其它 `is_installed == 1` 绑定引用该 `sha`、无 `pending_*`/在途租约/活跃 reader 时，删除 `cache_objects(sha)` 并在事务外按精确 `storage_rel_path` `unlink`；`freedBytes` 仅在实际 `unlink` 成功时计入物理文件字节数（未 `unlink` 或 `unlink` 失败计 `0`）。
-   - `clearDeletableCachedBindings()` 在单次 `queue.sync` 内枚举已安装绑定并逐项按同一规则提交，精确累计 `deletedCount`（逻辑组）、`skippedProtectedCount`、`failedCount` 与 `freedBytes`（每个被实际 `unlink` 的物理文件只计一次）。
-2. **`AppRouter.swift`**：
-   - `deleteCachedSet(_:)` 与 `clearDeletableCachedSets()` 在 `@MainActor` 检查 `guard activeTraining == nil` 后，直接调用 `(cache as? any CacheLeaseProviding)` 队列原子原语（对无真实 DB 的 `InMemoryCacheManager` 测试替身传入单次保护状态查询以保持 `AppRouterCacheManagementTests` 中 `failNextLoadPending` 契约，而生产 `DefaultFileSystemCacheManager` 完全在 `cacheQueue` 单事务内实核）。
+     - 允许删除则置目标绑定 `is_installed = 0, has_local_owner = 0`（保留 `bound_sha256`，形成 deletion tombstone）；仅当再无其它 `is_installed == 1` 绑定引用该 `sha`、无 `pending_*`/在途租约/活跃 reader 时，删除 `cache_objects(sha)` 并在事务外按精确 `storage_rel_path` `unlink`；`freedBytes` 仅在实际 `unlink` 成功时计入物理文件字节数（未 `unlink` 或 `unlink` 失败计 `0`）。
+   - `clearDeletableCachedBindings(protectionFallback:)` 在单次 `queue.sync` 内枚举已安装绑定并逐项按同一规则提交，精确累计 `deletedCount`（逻辑组）、`skippedProtectedCount`、`failedCount` 与 `freedBytes`（每个被实际 `unlink` 的物理文件只计一次）。
+   - 若某 legacy 绑定直接以原旧路径作为 `storage_rel_path` 删除时 `unlink` 失败（如瞬时权限/文件占用），目标已通过 manifest 置 `is_installed = 0` 即刻从 `listAvailable`/`pickRandom`/Replay/Review 彻底隐身；下一次启动 `adoptLegacyCachesAndRunGC()` 识别该旧路径对应的 tombstone（`bound && bound_sha256 != nil && is_installed == 0`），仅在实盘 SHA == `bound_sha256`、非任何 `cache_objects.storage_rel_path` 且零 `activeReaderCounts`/保护时安全 `unlink`，遇未知错误/不匹配字节保留不删。
+2. **`AppRouter.swift` 与 `AppRouter+Epochs.swift`**：
+   - `deleteCachedSet(_:)` 与 `clearDeletableCachedSets()` 在 `@MainActor` 检查 `guard activeTraining == nil` 后，传入 `coordinator.inspectCacheTargetProtection()` 作为 `protectionFallback` 调用 `(cache as? any CacheDeletionPort)` 队列原子原语（保持 `AppRouterCacheManagementTests` 中 `failNextLoadPending` 测试契约，而生产 `DefaultFileSystemCacheManager` 完全在 `cacheQueue` 单写事务实核 DB）；`loadCacheInventory()` 优先通过 `inspectInventoryWithProtection(protectionFallback:)` 获取队列一致列表并交由 `CacheSetMetadataReader`（带 `CacheLeaseProviding` 租约）读取展示元数据。
+   - `AppRouter+Epochs.swift` 中 `resetAllProgressAndReload`、`updateInitialCapitalAndResetAndReload`、`forceResetSettingsAndReload`、`deleteArchivedEpoch` 在账本/pending 重置 DB 事务提交返回后、`performLoadHome()` 之前，调用 `convergeInstalledCapacityIfNeeded()` 保证超 20 旧档退护即刻收敛（无重启、无 DB->cache 锁反转）。
 
-- [ ] **Step 4: 运行测试验证通过（Green）并提交**
+- [ ] **Step 4: 运行当前与完整 Contracts 测试验证通过（Green）并提交**
 
-Run（从仓库根目录执行）: `swift test --package-path ios/Contracts --filter "CacheDeletionAndSharedAliasTests|AppRouterCacheManagementTests"`
-Expected: PASS
+Run（从仓库根目录执行；完成 `InMemoryCacheManager` 全协议实现后必须立即执行完整 `swift test --package-path ios/Contracts` 验证旧有 Contracts 覆盖率与 Persistence 集成无回归）:
+```bash
+swift test --package-path ios/Contracts --filter "CacheDeletionAndSharedAliasTests|AppRouterCacheManagementTests"
+swift test --package-path ios/Contracts
+```
+Expected: PASS（新增测试与全部既有 Contracts & Persistence 测试全绿）
 
 Commit（仅暂存本任务精确路径）:
 ```bash
 git add ios/Contracts/Sources/KlineTrainerPersistence/DefaultFileSystemCacheManager+Delete.swift \
+  ios/Contracts/Sources/KlineTrainerPersistence/DefaultFileSystemCacheManager+Adoption.swift \
   ios/Contracts/Sources/KlineTrainerContracts/App/AppRouter.swift \
+  ios/Contracts/Sources/KlineTrainerContracts/App/AppRouter+Epochs.swift \
   ios/Contracts/Sources/KlineTrainerContracts/PreviewFakes/InMemoryFakes.swift \
   ios/Contracts/Tests/KlineTrainerPersistenceTests/CacheDeletionAndSharedAliasTests.swift
 git commit -m "feat(router): move cache single/batch deletion and shared-alias byte accounting into atomic cacheQueue"
@@ -559,10 +615,13 @@ git commit -m "feat(router): move cache single/batch deletion and shared-alias b
 
 - [ ] **Step 1: 编写/更新集成验证用例（先确认组合根与旧夹具在改动前因新构造器/不可变路径失败）**
 
-在 `AppContainerDebugSeedTests.swift` 与 `AppRouterSQLiteIntegrationTests.swift` 中补充真实重启/收编与缓存管理端到端场景：
+在 `AppContainerDebugSeedTests.swift` 与 `AppRouterSQLiteIntegrationTests.swift` 中补充真实重启/收编、账本重置非重启超容收敛与缓存管理端到端场景：
 ```swift
-@Test("AppContainer 重启收编早于 seedDebugFixtures：已有 legacy 缓存重启后直接可用且不触发重复 seed")
-func appContainerInit_adoptsLegacyBeforeDebugSeed_andDoesNotReseed() async throws
+@Test("AppContainer 重启收编早于 seedDebugFixtures：已有 legacy 缓存重启后直接可用且不触发重复 seed；首次空白 DebugSeed 幂等写入并准确计入首页计数")
+func appContainerInit_adoptsLegacyBeforeDebugSeed_andFreshDebugSeedIsIdempotent() async throws
+
+@Test("超 20 受保护旧档重置退护：resetAllProgress/deleteArchivedEpoch/清 pending 后无需重启即收敛至 <= 20 并刷新首页 availableCacheCount")
+func appRouter_over20ProtectedSets_convergesWithoutRestartAfterResetOrPendingClear() async throws
 ```
 
 - [ ] **Step 2: 更新 `AppContainer.swift`、对齐 6 处测试夹具与调用方**
