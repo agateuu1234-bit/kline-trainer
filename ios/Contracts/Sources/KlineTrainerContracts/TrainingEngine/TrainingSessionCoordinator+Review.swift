@@ -368,12 +368,14 @@ extension TrainingSessionCoordinator {
         recordId: Int64,
         context: ReviewSeedContext
     ) throws -> VerifiedReviewSession {
-        let target = try loadReviewBundleAndFile(recordId: recordId, context: context)
-        let (reader, payload) = try openAndReadForRecord(
-            file: target.file,
-            expectedSchemaVersion: target.record.trainingSetSchemaVersion,
+        let (record, ops, drawings) = try context.preloadedRecordBundle ?? recordRepo.loadRecordBundle(id: recordId)
+        let (reader, file, payload) = try openAndReadForRecord(
+            filename: record.trainingSetFilename,
+            expectedSchemaVersion: record.trainingSetSchemaVersion,
+            purpose: .review,
             read: readReviewPayload
         )
+        let target = ReviewBundleTarget(record: record, ops: ops, drawings: drawings, file: file)
         let engine = try makeAndVerifyReviewEngine(
             reader: reader,
             target: target,
@@ -386,18 +388,6 @@ extension TrainingSessionCoordinator {
 
     private func readReviewPayload(from reader: any TrainingSetReader) throws -> LoadedReviewTrainingSet {
         LoadedReviewTrainingSet(allCandles: try reader.loadAllCandles(), meta: try reader.loadMeta())
-    }
-
-    private func loadReviewBundleAndFile(
-        recordId: Int64,
-        context: ReviewSeedContext
-    ) throws -> ReviewBundleTarget {
-        let (record, ops, drawings) = try context.preloadedRecordBundle ?? recordRepo.loadRecordBundle(id: recordId)
-        let file = try cachedFile(
-            filename: record.trainingSetFilename,
-            expectedSchemaVersion: record.trainingSetSchemaVersion
-        )
-        return ReviewBundleTarget(record: record, ops: ops, drawings: drawings, file: file)
     }
 
     private func makeAndVerifyReviewEngine(

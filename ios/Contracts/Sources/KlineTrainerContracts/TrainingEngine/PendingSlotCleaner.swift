@@ -24,6 +24,7 @@ struct PendingSlotCleaner {
     let pendingRepo: PendingTrainingRepository
     let pendingReplayRepo: PendingReplayRepository
     let cache: CacheManager
+    let dbFactory: any TrainingSetDBFactory
 
     /// 10b-D7（§4.7f）：训练组文件可弃损坏判据（dbFactory.openAndVerify 对坏文件抛的可恢复错误）。
     /// 仅在 openReader 调用栈内用 → 保证 app.sqlite source 永不命中（安全红线，§4.7f）。
@@ -64,24 +65,115 @@ struct PendingSlotCleaner {
         }
     }
 
-    /// 淘汰已验证损坏的训练组文件；瞬态 DB 失败或槽损坏时保留文件与槽位不删（可重试恢复）。
-    func evictCorruptFileClearingMatchingSlots(_ file: TrainingSetFile) {
-        do {
-            try clearMatchingSlots(forFilename: file.filename, schemaVersion: file.schemaVersion)
-        } catch {
-            return
+    /// 队列内实盘重验并淘汰确认损坏的绑定与待续槽：真坏清槽返 `true` 并触发容量收敛；
+    /// 若文件已健康或已换绑则保旧槽并抛出可重试错误。
+    @discardableResult
+    func evictCorruptSlot(file: TrainingSetFile, reasonError: Error) throws -> Bool {
+        guard isCorruptTrainingSet(reasonError) else {
+            throw reasonError
         }
+        if let leaseCache = cache as? any CacheLeaseProviding {
+            if pendingRepo is any PendingSlotAtomicEvicting,
+               (pendingRepo as AnyObject) === (pendingReplayRepo as AnyObject) {
+                return try leaseCache.evictCorruptBoundSlot(
+                    filename: file.filename,
+                    schemaVersion: file.schemaVersion,
+                    expectedSha256: file.contentSha256,
+                    dbFactory: dbFactory
+                )
+            }
+            if let inMemoryCache = leaseCache as? InMemoryCacheManager {
+                try inMemoryCache.confirmCorruptBeforeSplitSlotClear(
+                    filename: file.filename,
+                    schemaVersion: file.schemaVersion,
+                    expectedSha256: file.contentSha256,
+                    dbFactory: dbFactory
+                )
+            }
+            try clearMatchingSlots(forFilename: file.filename, schemaVersion: file.schemaVersion)
+            return try leaseCache.evictCorruptBoundSlot(
+                filename: file.filename,
+                schemaVersion: file.schemaVersion,
+                expectedSha256: file.contentSha256,
+                dbFactory: dbFactory
+            )
+        }
+        try clearMatchingSlots(forFilename: file.filename, schemaVersion: file.schemaVersion)
         try? cache.delete(file)
+        return true
+    }
+
+    /// 淘汰已验证损坏的训练组文件；瞬态 DB 失败或槽损坏时保留文件与槽位不删（可重试恢复）。
+    func evictCorruptFileClearingMatchingSlots(
+        _ file: TrainingSetFile,
+        reasonError: Error = AppError.persistence(.dbCorrupted)
+    ) {
+        _ = try? evictCorruptSlot(file: file, reasonError: reasonError)
     }
 
     /// 先耐久清除同文件同代 pending/replay 槽位，再尽力删除损坏训练组；清槽失败时向上抛错且不删文件。
-    func clearMatchingSlotsAndDeleteCorruptFile(_ file: TrainingSetFile) throws {
-        try clearMatchingSlots(forFilename: file.filename, schemaVersion: file.schemaVersion)
-        try? cache.delete(file)
+    func clearMatchingSlotsAndDeleteCorruptFile(
+        _ file: TrainingSetFile,
+        reasonError: Error = AppError.persistence(.dbCorrupted)
+    ) throws {
+        _ = try evictCorruptSlot(file: file, reasonError: reasonError)
     }
 }
 
 extension TrainingSessionCoordinator {
+    func placeholderTrainingSetFile(filename: String, schemaVersion: Int) -> TrainingSetFile {
+        TrainingSetFile(
+            id: 0,
+            filename: filename,
+            localURL: URL(fileURLWithPath: "/dev/null"),
+            schemaVersion: schemaVersion,
+            lastAccessedAt: 0,
+            downloadedAt: 0,
+            contentSha256: nil
+        )
+    }
+
+    func openAndReadForRecord<T>(
+        filename: String,
+        expectedSchemaVersion: Int,
+        purpose: CacheReadPurpose,
+        read: (any TrainingSetReader) throws -> T
+    ) throws -> (reader: any TrainingSetReader, file: TrainingSetFile, payload: T) {
+        if let leaseCache = cache as? any CacheLeaseProviding {
+            let acquired: (file: TrainingSetFile, reader: any TrainingSetReader)
+            do {
+                acquired = try leaseCache.acquirePublishedReader(
+                    filename: filename,
+                    expectedSchemaVersion: expectedSchemaVersion,
+                    purpose: purpose,
+                    dbFactory: dbFactory
+                )
+            } catch where slotCleaner.isCorruptTrainingSet(error) {
+                let placeholder = placeholderTrainingSetFile(filename: filename, schemaVersion: expectedSchemaVersion)
+                slotCleaner.evictCorruptFileClearingMatchingSlots(placeholder, reasonError: error)
+                throw AppError.persistence(.dbCorrupted)
+            }
+            do {
+                let payload = try read(acquired.reader)
+                return (acquired.reader, acquired.file, payload)
+            } catch where slotCleaner.isCorruptTrainingSet(error) {
+                acquired.reader.close()
+                slotCleaner.evictCorruptFileClearingMatchingSlots(acquired.file, reasonError: error)
+                throw AppError.persistence(.dbCorrupted)
+            } catch {
+                acquired.reader.close()
+                throw (error as? AppError) ?? .internalError(module: "E6a", detail: String(describing: error))
+            }
+        }
+        let file = try cachedFile(filename: filename, expectedSchemaVersion: expectedSchemaVersion)
+        let (reader, payload) = try openAndReadForRecord(
+            file: file,
+            expectedSchemaVersion: expectedSchemaVersion,
+            read: read
+        )
+        return (reader, file, payload)
+    }
+
     func openAndReadForRecord<T>(
         file: TrainingSetFile,
         expectedSchemaVersion: Int? = nil,
@@ -91,7 +183,7 @@ extension TrainingSessionCoordinator {
         do {
             reader = try openReader(for: file, expectedSchemaVersion: expectedSchemaVersion)
         } catch where slotCleaner.isCorruptTrainingSet(error) {
-            slotCleaner.evictCorruptFileClearingMatchingSlots(file)
+            slotCleaner.evictCorruptFileClearingMatchingSlots(file, reasonError: error)
             throw AppError.persistence(.dbCorrupted)
         }
         do {
@@ -99,7 +191,7 @@ extension TrainingSessionCoordinator {
             return (reader, payload)
         } catch where slotCleaner.isCorruptTrainingSet(error) {
             reader.close()
-            slotCleaner.evictCorruptFileClearingMatchingSlots(file)
+            slotCleaner.evictCorruptFileClearingMatchingSlots(file, reasonError: error)
             throw AppError.persistence(.dbCorrupted)
         } catch {
             reader.close()
@@ -119,6 +211,52 @@ extension TrainingSessionCoordinator {
     }
 
     func loadTrainingSetForResume(
+        filename: String,
+        expectedSchemaVersion: Int,
+        purpose: CacheReadPurpose,
+        errorModule: String
+    ) throws -> LoadedResumeTrainingSet? {
+        if let leaseCache = cache as? any CacheLeaseProviding {
+            let acquired: (file: TrainingSetFile, reader: any TrainingSetReader)
+            do {
+                acquired = try leaseCache.acquirePublishedReader(
+                    filename: filename,
+                    expectedSchemaVersion: expectedSchemaVersion,
+                    purpose: purpose,
+                    dbFactory: dbFactory
+                )
+            } catch where slotCleaner.isCorruptTrainingSet(error) {
+                let placeholder = placeholderTrainingSetFile(filename: filename, schemaVersion: expectedSchemaVersion)
+                try slotCleaner.clearMatchingSlotsAndDeleteCorruptFile(placeholder, reasonError: error)
+                return nil
+            }
+            do {
+                let allCandles = try acquired.reader.loadAllCandles()
+                let mt = try maxTick(from: allCandles)
+                return LoadedResumeTrainingSet(
+                    reader: acquired.reader,
+                    file: acquired.file,
+                    allCandles: allCandles,
+                    maxTick: mt
+                )
+            } catch where slotCleaner.isCorruptTrainingSet(error) {
+                acquired.reader.close()
+                try slotCleaner.clearMatchingSlotsAndDeleteCorruptFile(acquired.file, reasonError: error)
+                return nil
+            } catch {
+                acquired.reader.close()
+                throw (error as? AppError) ?? .internalError(module: errorModule, detail: String(describing: error))
+            }
+        }
+        let file = try cachedFile(filename: filename, expectedSchemaVersion: expectedSchemaVersion)
+        return try loadTrainingSetForResume(
+            file: file,
+            expectedSchemaVersion: expectedSchemaVersion,
+            errorModule: errorModule
+        )
+    }
+
+    func loadTrainingSetForResume(
         file: TrainingSetFile,
         expectedSchemaVersion: Int? = nil,
         errorModule: String
@@ -127,7 +265,7 @@ extension TrainingSessionCoordinator {
         do {
             reader = try openReader(for: file, expectedSchemaVersion: expectedSchemaVersion)
         } catch where slotCleaner.isCorruptTrainingSet(error) {
-            try slotCleaner.clearMatchingSlotsAndDeleteCorruptFile(file)
+            try slotCleaner.clearMatchingSlotsAndDeleteCorruptFile(file, reasonError: error)
             return nil
         }
         do {
@@ -136,7 +274,7 @@ extension TrainingSessionCoordinator {
             return LoadedResumeTrainingSet(reader: reader, file: file, allCandles: allCandles, maxTick: mt)
         } catch where slotCleaner.isCorruptTrainingSet(error) {
             reader.close()
-            try slotCleaner.clearMatchingSlotsAndDeleteCorruptFile(file)
+            try slotCleaner.clearMatchingSlotsAndDeleteCorruptFile(file, reasonError: error)
             return nil
         } catch {
             reader.close()

@@ -162,6 +162,22 @@ extension DefaultAppDB: CacheManifestDAO {
     }
 }
 
+extension DefaultAppDB: CachePendingSlotOwnerVerifying {
+    public func verifyPendingSlotOwner(
+        _ owner: CachePendingSlotOwner,
+        logicalFilename: String,
+        schemaVersion: Int,
+        boundSha256: String?
+    ) throws -> Bool {
+        _ = boundSha256
+        return try verifyPendingSlotOwner(
+            owner,
+            logicalFilename: logicalFilename,
+            schemaVersion: schemaVersion
+        )
+    }
+}
+
 extension DefaultAppDB: CacheManifestAdoptionStore {
 
     func fetchAdoptionSnapshot() throws -> CacheAdoptionDBSnapshot {

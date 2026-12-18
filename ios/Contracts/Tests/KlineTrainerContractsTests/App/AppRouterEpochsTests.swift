@@ -267,7 +267,12 @@ struct AppRouterEpochsTests {
         ledger.attach(pending: pending, replay: replay, review: review, settingsDAO: legacyDao)
 
         let repo = ControlledEpochRepo(ledger: ledger)
-        let cache = InMemoryCacheManager()
+        let cache = InMemoryCacheManager(
+            pendingOwnerVerifier: RepositoryBackedPendingSlotVerifier(
+                pendingTraining: pending,
+                pendingReplay: replay
+            )
+        )
         cache._seedForTesting(seedFiles)
         let settingsDAO = MutableSettingsDAO(
             AppSettings(

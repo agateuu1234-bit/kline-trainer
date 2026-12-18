@@ -12,13 +12,19 @@ enum PIFixtures {
         let ledger = InMemoryAppLedger(initialCapital: capital)
         let records = InMemoryRecordRepository(ledger: ledger)
         let pending = InMemoryPendingTrainingRepository()
+        let pendingReplay = InMemoryPendingReplayRepository()
         let port = InMemorySessionFinalizationPort(ledger: ledger, records: records, pending: pending)
-        let cache = InMemoryCacheManager()
+        let cache = InMemoryCacheManager(
+            pendingOwnerVerifier: RepositoryBackedPendingSlotVerifier(
+                pendingTraining: pending,
+                pendingReplay: pendingReplay
+            )
+        )
         cache._seedForTesting([TrainingSessionPersistenceTests.cachedFile()])
         let coord = TrainingSessionCoordinator(
             dbFactory: PreviewTrainingSetDBFactory(candles: TrainingSessionPersistenceTests.validCandles()),
             recordRepo: records, pendingRepo: pending,
-            pendingReplayRepo: InMemoryPendingReplayRepository(),
+            pendingReplayRepo: pendingReplay,
             reviewArchiveRepo: InMemoryReviewArchiveRepository(),
             finalization: port,
             // A4：settingsDAO 与 SettingsStore 同源（mirror 生产同一 DefaultAppDB）——startingCapital 直读 DAO。
@@ -35,8 +41,14 @@ enum PIFixtures {
         let ledger = InMemoryAppLedger(initialCapital: 50_000)
         let records = InMemoryRecordRepository(ledger: ledger)
         let pending = InMemoryPendingTrainingRepository()
+        let pendingReplay = InMemoryPendingReplayRepository()
         let port = InMemorySessionFinalizationPort(ledger: ledger, records: records, pending: pending)
-        let cache = InMemoryCacheManager()
+        let cache = InMemoryCacheManager(
+            pendingOwnerVerifier: RepositoryBackedPendingSlotVerifier(
+                pendingTraining: pending,
+                pendingReplay: pendingReplay
+            )
+        )
         cache._seedForTesting(files.map { Self.file(filename: $0) })
         cache.pickOverride = { fs in fs.sorted { $0.filename < $1.filename }.first }   // 确定性
         let factory = PreviewTrainingSetDBFactory(
@@ -44,7 +56,7 @@ enum PIFixtures {
             corruptFilenames: corrupt, openErrorAll: openError)   // knob 经 init（struct，禁后赋值）
         let coord = TrainingSessionCoordinator(
             dbFactory: factory, recordRepo: records, pendingRepo: pending,
-            pendingReplayRepo: InMemoryPendingReplayRepository(),
+            pendingReplayRepo: pendingReplay,
             reviewArchiveRepo: InMemoryReviewArchiveRepository(),
             finalization: port,
             // A4：settingsDAO 与 SettingsStore 同源（startingCapital 直读 DAO）。

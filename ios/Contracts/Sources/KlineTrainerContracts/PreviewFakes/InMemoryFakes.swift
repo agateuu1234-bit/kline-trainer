@@ -194,6 +194,11 @@ public final class InMemoryPendingTrainingRepository: PendingTrainingRepository,
         if let e = _failNextClearPending { _failNextClearPending = nil; throw e }
         pending = nil
     }
+
+    public func peekPersistedOwnerSnapshot() -> PendingTraining? {
+        lock.lock(); defer { lock.unlock() }
+        return pending
+    }
 }
 
 public final class InMemoryPendingReplayRepository: PendingReplayRepository, @unchecked Sendable {
@@ -251,6 +256,11 @@ public final class InMemoryPendingReplayRepository: PendingReplayRepository, @un
         lock.lock(); defer { lock.unlock() }
         if let e = _failNextClearReplay { _failNextClearReplay = nil; throw e }
         if pending?.recordId == recordId { pending = nil }
+    }
+
+    public func peekPersistedOwnerSnapshot() -> PendingReplay? {
+        lock.lock(); defer { lock.unlock() }
+        return pending
     }
 }
 
@@ -709,9 +719,111 @@ public final class InMemoryAcceptanceJournalDAO: AcceptanceJournalDAO, @unchecke
 ///
 /// 需要测试真 sqlite IO 错误（diskFull / dbCorrupted via PRAGMA failure）的用例，
 /// 请用 `DefaultFileSystemCacheManager` + 真临时目录 fixture，不要 fork 本 fake。
-public final class InMemoryCacheManager: CacheManager, @unchecked Sendable {
+public final class RepositoryBackedPendingSlotVerifier: CachePendingSlotOwnerVerifying, @unchecked Sendable {
+    private let pendingTraining: InMemoryPendingTrainingRepository?
+    private let pendingReplay: InMemoryPendingReplayRepository?
+
+    public init(
+        pendingTraining: InMemoryPendingTrainingRepository? = nil,
+        pendingReplay: InMemoryPendingReplayRepository? = nil
+    ) {
+        self.pendingTraining = pendingTraining
+        self.pendingReplay = pendingReplay
+    }
+
+    public func verifyPendingSlotOwner(
+        _ owner: CachePendingSlotOwner,
+        logicalFilename: String,
+        schemaVersion: Int,
+        boundSha256: String?
+    ) throws -> Bool {
+        _ = boundSha256
+        switch owner {
+        case .normal(let sessionKey):
+            guard !sessionKey.isEmpty,
+                  let pending = pendingTraining?.peekPersistedOwnerSnapshot() else {
+                return false
+            }
+            return pending.sessionKey == sessionKey
+                && pending.trainingSetFilename == logicalFilename
+                && pending.trainingSetSchemaVersion == schemaVersion
+        case .replay(let recordId, let startedAt):
+            guard let replay = pendingReplay?.peekPersistedOwnerSnapshot() else {
+                return false
+            }
+            return replay.recordId == recordId
+                && replay.startedAt == startedAt
+                && replay.trainingSetFilename == logicalFilename
+                && replay.trainingSetSchemaVersion == schemaVersion
+        }
+    }
+
+    internal func currentProtectedTargets() -> Set<CacheProtectedTarget> {
+        var targets = Set<CacheProtectedTarget>()
+        if let pending = pendingTraining?.peekPersistedOwnerSnapshot(),
+           !pending.trainingSetFilename.isEmpty {
+            targets.insert(CacheProtectedTarget(
+                filename: pending.trainingSetFilename,
+                schemaVersion: pending.trainingSetSchemaVersion
+            ))
+        }
+        if let replay = pendingReplay?.peekPersistedOwnerSnapshot(),
+           !replay.trainingSetFilename.isEmpty {
+            targets.insert(CacheProtectedTarget(
+                filename: replay.trainingSetFilename,
+                schemaVersion: replay.trainingSetSchemaVersion
+            ))
+        }
+        return targets
+    }
+}
+
+internal protocol TrainingSetReaderWrapping {
+    var wrappedReader: any TrainingSetReader { get }
+}
+
+public final class InMemoryCacheManager: CacheManager, CacheLeaseProviding, @unchecked Sendable {
 
     public static let maxCachedSets = 20
+
+    private final class LeasedInMemoryReader: TrainingSetReader, TrainingSetReaderWrapping, @unchecked Sendable {
+        private let underlying: any TrainingSetReader
+        private let cacheManager: InMemoryCacheManager
+        private let sha256: String
+        private let lock = NSLock()
+        private var released = false
+
+        init(underlying: any TrainingSetReader, cacheManager: InMemoryCacheManager, sha256: String) {
+            self.underlying = underlying
+            self.cacheManager = cacheManager
+            self.sha256 = sha256
+        }
+
+        var wrappedReader: any TrainingSetReader { underlying }
+        var schemaVersion: Int { underlying.schemaVersion }
+        func loadMeta() throws -> TrainingSetMeta { try underlying.loadMeta() }
+        func loadAllCandles() throws -> [Period: [KLineCandle]] { try underlying.loadAllCandles() }
+
+        func close() {
+            let shouldRelease: Bool
+            lock.lock()
+            if released { shouldRelease = false } else { released = true; shouldRelease = true }
+            lock.unlock()
+            guard shouldRelease else { return }
+            underlying.close()
+            cacheManager.releaseLease(sha256: sha256)
+        }
+
+        deinit {
+            let shouldRelease: Bool
+            lock.lock()
+            if released { shouldRelease = false } else { released = true; shouldRelease = true }
+            lock.unlock()
+            guard shouldRelease else { return }
+            underlying.close()
+            cacheManager.releaseLease(sha256: sha256)
+        }
+    }
 
     private struct StoreKey: Hashable {
         let id: Int
@@ -730,6 +842,10 @@ public final class InMemoryCacheManager: CacheManager, @unchecked Sendable {
     private let lock = NSLock()
     private var store: [StoreKey: TrainingSetFile] = [:]
     private var boundShaByLogicalKey: [LogicalKey: String] = [:]
+    private var rejectedOnlyByLogicalKey: [LogicalKey: TrainingSetFile] = [:]
+    private var tombstonedLogicalKeys: Set<LogicalKey> = []
+    private var activeReaderCounts: [String: Int] = [:]
+    private var _pendingOwnerVerifier: (any CachePendingSlotOwnerVerifying)?
     private var _protectedTargets: Set<CacheProtectedTarget> = []
     private var _protectedSha256s: Set<String> = []
 
@@ -759,7 +875,20 @@ public final class InMemoryCacheManager: CacheManager, @unchecked Sendable {
         _protectedSha256s = sha256s
     }
 
-    public init() {}
+    public init(pendingOwnerVerifier: (any CachePendingSlotOwnerVerifying)? = nil) {
+        self._pendingOwnerVerifier = pendingOwnerVerifier
+    }
+
+    public func attachPendingRepositories(
+        training: InMemoryPendingTrainingRepository? = nil,
+        replay: InMemoryPendingReplayRepository? = nil
+    ) {
+        lock.lock(); defer { lock.unlock() }
+        _pendingOwnerVerifier = RepositoryBackedPendingSlotVerifier(
+            pendingTraining: training,
+            pendingReplay: replay
+        )
+    }
 
     public func listAvailable() -> [TrainingSetFile] {
         lock.lock(); defer { lock.unlock() }
@@ -800,11 +929,17 @@ public final class InMemoryCacheManager: CacheManager, @unchecked Sendable {
         )
         self.store[key] = file
         boundShaByLogicalKey[logicalKey] = sha256
+        rejectedOnlyByLogicalKey.removeValue(forKey: logicalKey)
+        tombstonedLogicalKeys.remove(logicalKey)
         do {
             try evictIfNeededLocked(excludingKey: key)
         } catch {
             self.store[key] = previousSlot
-            boundShaByLogicalKey[logicalKey] = previousBoundSha
+            if let previousBoundSha {
+                boundShaByLogicalKey[logicalKey] = previousBoundSha
+            } else {
+                boundShaByLogicalKey.removeValue(forKey: logicalKey)
+            }
             throw error
         }
         return file
@@ -827,17 +962,306 @@ public final class InMemoryCacheManager: CacheManager, @unchecked Sendable {
 
     public func delete(_ file: TrainingSetFile) throws {
         lock.lock(); defer { lock.unlock() }
-        // R1-H1 修订：mirror production CacheErrorMapping `NSFileNoSuchFileError → .trainingSet(.fileNotFound)`
-        // (Internal/CacheErrorMapping.swift:24-25)；production test 期望同 case
-        // (DefaultFileSystemCacheManagerTests.swift:118-128 delete_nonExistentThrowsFileNotFound)
         let key = StoreKey(id: file.id, generationBucket: Self.generationBucket(for: file.schemaVersion))
-        guard self.store.removeValue(forKey: key) != nil else {
+        guard let existing = self.store[key] else {
             throw AppError.trainingSet(.fileNotFound)
         }
+        let logicalKey = LogicalKey(filename: existing.filename, schemaVersion: existing.schemaVersion)
+        self.store.removeValue(forKey: key)
+        tombstonedLogicalKeys.insert(logicalKey)
         _deletedFilenames.append(file.filename)
     }
 
+    // MARK: - CacheLeaseProviding
+
+    public func acquirePublishedReader(
+        filename: String,
+        expectedSchemaVersion: Int,
+        purpose: CacheReadPurpose,
+        dbFactory: any TrainingSetDBFactory
+    ) throws -> (file: TrainingSetFile, reader: any TrainingSetReader) {
+        let logicalKey = LogicalKey(filename: filename, schemaVersion: expectedSchemaVersion)
+        let resolved: (file: TrainingSetFile, sha: String) = try {
+            lock.lock(); defer { lock.unlock() }
+            switch purpose {
+            case .freshNormal, .freshReplay, .review:
+                guard !tombstonedLogicalKeys.contains(logicalKey),
+                      rejectedOnlyByLogicalKey[logicalKey] == nil,
+                      let entry = findInstalledEntryLocked(filename: filename, schemaVersion: expectedSchemaVersion) else {
+                    throw AppError.trainingSet(.fileNotFound)
+                }
+                let sha = entry.contentSha256 ?? boundShaByLogicalKey[logicalKey] ?? Self.deriveSha256(for: entry.localURL)
+                return (entry, sha)
+
+            case .metadataInspection:
+                guard !tombstonedLogicalKeys.contains(logicalKey),
+                      let entry = findInstalledEntryLocked(filename: filename, schemaVersion: expectedSchemaVersion) else {
+                    throw AppError.trainingSet(.fileNotFound)
+                }
+                let sha = entry.contentSha256 ?? boundShaByLogicalKey[logicalKey] ?? Self.deriveSha256(for: entry.localURL)
+                return (entry, sha)
+
+            case .pendingResume(let owner):
+                return try resolvePendingEntryLocked(
+                    owner: owner,
+                    logicalKey: logicalKey
+                )
+
+            case .checkpointValidation(let sessionKey):
+                return try resolvePendingEntryLocked(
+                    owner: .normal(sessionKey: sessionKey),
+                    logicalKey: logicalKey
+                )
+            }
+        }()
+
+        let rawReader = try dbFactory.openAndVerify(
+            file: resolved.file.localURL,
+            expectedSchemaVersion: resolved.file.schemaVersion
+        )
+        lock.lock()
+        activeReaderCounts[resolved.sha, default: 0] += 1
+        lock.unlock()
+        let leased = LeasedInMemoryReader(
+            underlying: rawReader,
+            cacheManager: self,
+            sha256: resolved.sha
+        )
+        return (resolved.file, leased)
+    }
+
+    public func acquireRandomPublishedReader(
+        dbFactory: any TrainingSetDBFactory
+    ) throws -> (file: TrainingSetFile, reader: any TrainingSetReader) {
+        var remaining: [TrainingSetFile] = {
+            lock.lock(); defer { lock.unlock() }
+            return sortedLocked().filter { entry in
+                let lk = LogicalKey(filename: entry.filename, schemaVersion: entry.schemaVersion)
+                return !tombstonedLogicalKeys.contains(lk) && rejectedOnlyByLogicalKey[lk] == nil
+            }
+        }()
+
+        while !remaining.isEmpty {
+            let pick: TrainingSetFile? = {
+                lock.lock(); defer { lock.unlock() }
+                if let override = _pickOverride { return override(remaining) }
+                return remaining.randomElement()
+            }()
+            guard let candidate = pick else { break }
+            do {
+                let rawReader = try dbFactory.openAndVerify(
+                    file: candidate.localURL,
+                    expectedSchemaVersion: candidate.schemaVersion
+                )
+                let lk = LogicalKey(filename: candidate.filename, schemaVersion: candidate.schemaVersion)
+                let sha: String = {
+                    lock.lock(); defer { lock.unlock() }
+                    let s = candidate.contentSha256 ?? boundShaByLogicalKey[lk] ?? Self.deriveSha256(for: candidate.localURL)
+                    activeReaderCounts[s, default: 0] += 1
+                    return s
+                }()
+                let leased = LeasedInMemoryReader(
+                    underlying: rawReader,
+                    cacheManager: self,
+                    sha256: sha
+                )
+                return (candidate, leased)
+            } catch let error where Self.isCorruptTrainingSetError(error) {
+                lock.lock()
+                let key = StoreKey(id: candidate.id, generationBucket: Self.generationBucket(for: candidate.schemaVersion))
+                if store.removeValue(forKey: key) != nil {
+                    _deletedFilenames.append(candidate.filename)
+                }
+                lock.unlock()
+                remaining.removeAll { $0.id == candidate.id && $0.filename == candidate.filename && $0.schemaVersion == candidate.schemaVersion }
+                continue
+            } catch let error as AppError where error == .trainingSet(.fileNotFound) {
+                remaining.removeAll { $0.id == candidate.id && $0.filename == candidate.filename && $0.schemaVersion == candidate.schemaVersion }
+                continue
+            }
+        }
+        throw AppError.trainingSet(.fileNotFound)
+    }
+
+    public func acquireMetadataReader(
+        for file: TrainingSetFile,
+        dbFactory: any TrainingSetDBFactory
+    ) throws -> (file: TrainingSetFile, reader: any TrainingSetReader) {
+        try acquirePublishedReader(
+            filename: file.filename,
+            expectedSchemaVersion: file.schemaVersion,
+            purpose: .metadataInspection,
+            dbFactory: dbFactory
+        )
+    }
+
+    public func evictCorruptBoundSlot(
+        filename: String,
+        schemaVersion: Int,
+        expectedSha256: String?,
+        dbFactory: any TrainingSetDBFactory
+    ) throws -> Bool {
+        let logicalKey = LogicalKey(filename: filename, schemaVersion: schemaVersion)
+        let (entry, sha): (TrainingSetFile, String) = try {
+            lock.lock(); defer { lock.unlock() }
+            guard let found = findAnyRetainedEntryLocked(filename: filename, schemaVersion: schemaVersion) else {
+                throw AppError.persistence(.ioError("corrupt_revalidation_missing_binding_retry"))
+            }
+            let s = found.contentSha256 ?? boundShaByLogicalKey[logicalKey] ?? Self.deriveSha256(for: found.localURL)
+            if let expectedSha256, s != expectedSha256 {
+                throw AppError.persistence(.ioError("corrupt_revalidation_rebound_retry"))
+            }
+            guard activeReaderCounts[s, default: 0] == 0 else {
+                throw AppError.persistence(.ioError("corrupt_revalidation_active_reader_retry"))
+            }
+            return (found, s)
+        }()
+
+        let confirmedCorrupt = try Self.checkDiskFileIsCorrupt(
+            entry: entry,
+            expectedSchemaVersion: schemaVersion,
+            dbFactory: dbFactory
+        )
+        guard confirmedCorrupt else {
+            throw AppError.persistence(.ioError("corrupt_revalidation_healthy_retry"))
+        }
+
+        lock.lock(); defer { lock.unlock() }
+        let key = StoreKey(id: entry.id, generationBucket: Self.generationBucket(for: entry.schemaVersion))
+        let removedStore = store.removeValue(forKey: key) != nil
+        let removedRejected = rejectedOnlyByLogicalKey.removeValue(forKey: logicalKey) != nil
+        if removedStore || removedRejected {
+            _deletedFilenames.append(entry.filename)
+        }
+        _ = sha
+        try? evictIfNeededLocked(excludingKey: nil)
+        return true
+    }
+
+    public func convergeInstalledCapacityIfNeeded() throws {
+        lock.lock(); defer { lock.unlock() }
+        try? evictIfNeededLocked(excludingKey: nil)
+    }
+
+    internal func confirmCorruptBeforeSplitSlotClear(
+        filename: String,
+        schemaVersion: Int,
+        expectedSha256: String?,
+        dbFactory: any TrainingSetDBFactory
+    ) throws {
+        let logicalKey = LogicalKey(filename: filename, schemaVersion: schemaVersion)
+        let entry: TrainingSetFile = try {
+            lock.lock(); defer { lock.unlock() }
+            guard let found = findAnyRetainedEntryLocked(filename: filename, schemaVersion: schemaVersion) else {
+                throw AppError.persistence(.ioError("corrupt_revalidation_missing_binding_retry"))
+            }
+            let s = found.contentSha256 ?? boundShaByLogicalKey[logicalKey] ?? Self.deriveSha256(for: found.localURL)
+            if let expectedSha256, s != expectedSha256 {
+                throw AppError.persistence(.ioError("corrupt_revalidation_rebound_retry"))
+            }
+            return found
+        }()
+        let confirmedCorrupt = try Self.checkDiskFileIsCorrupt(
+            entry: entry,
+            expectedSchemaVersion: schemaVersion,
+            dbFactory: dbFactory
+        )
+        guard confirmedCorrupt else {
+            throw AppError.persistence(.ioError("corrupt_revalidation_healthy_retry"))
+        }
+    }
+
     // MARK: - Internal helpers
+
+    private func releaseLease(sha256: String) {
+        lock.lock(); defer { lock.unlock() }
+        let current = activeReaderCounts[sha256, default: 0]
+        if current <= 1 {
+            activeReaderCounts.removeValue(forKey: sha256)
+        } else {
+            activeReaderCounts[sha256] = current - 1
+            return
+        }
+        try? evictIfNeededLocked(excludingKey: nil)
+    }
+
+    private func resolvePendingEntryLocked(
+        owner: CachePendingSlotOwner,
+        logicalKey: LogicalKey
+    ) throws -> (file: TrainingSetFile, sha: String) {
+        guard !tombstonedLogicalKeys.contains(logicalKey),
+              let verifier = _pendingOwnerVerifier,
+              let entry = findAnyRetainedEntryLocked(
+                  filename: logicalKey.filename,
+                  schemaVersion: logicalKey.schemaVersion
+              ) else {
+            throw AppError.trainingSet(.fileNotFound)
+        }
+        let sha = entry.contentSha256 ?? boundShaByLogicalKey[logicalKey] ?? Self.deriveSha256(for: entry.localURL)
+        let allowed = (try? verifier.verifyPendingSlotOwner(
+            owner,
+            logicalFilename: logicalKey.filename,
+            schemaVersion: logicalKey.schemaVersion,
+            boundSha256: sha
+        )) ?? false
+        guard allowed else {
+            throw AppError.trainingSet(.fileNotFound)
+        }
+        return (entry, sha)
+    }
+
+    private func findInstalledEntryLocked(filename: String, schemaVersion: Int) -> TrainingSetFile? {
+        sortedLocked().first { $0.filename == filename && $0.schemaVersion == schemaVersion }
+    }
+
+    private func findAnyRetainedEntryLocked(filename: String, schemaVersion: Int) -> TrainingSetFile? {
+        if let installed = findInstalledEntryLocked(filename: filename, schemaVersion: schemaVersion) {
+            return installed
+        }
+        return rejectedOnlyByLogicalKey[LogicalKey(filename: filename, schemaVersion: schemaVersion)]
+    }
+
+    private static func checkDiskFileIsCorrupt(
+        entry: TrainingSetFile,
+        expectedSchemaVersion: Int,
+        dbFactory: any TrainingSetDBFactory
+    ) throws -> Bool {
+        do {
+            let reader = try dbFactory.openAndVerify(
+                file: entry.localURL,
+                expectedSchemaVersion: expectedSchemaVersion
+            )
+            let allCandles: [Period: [KLineCandle]]
+            do {
+                _ = try reader.loadMeta()
+                allCandles = try reader.loadAllCandles()
+                reader.close()
+            } catch {
+                reader.close()
+                throw error
+            }
+            guard let (_, atomic) = TrainingSetPeriodSemantics.resolveAtomicCandles(in: allCandles),
+                  let last = atomic.last,
+                  last.endGlobalIndex >= 0 else {
+                return true
+            }
+            return false
+        } catch let error where isCorruptTrainingSetError(error) {
+            return true
+        }
+    }
+
+    private static func isCorruptTrainingSetError(_ error: Error) -> Bool {
+        switch error as? AppError {
+        case .persistence(.dbCorrupted):
+            return true
+        case .trainingSet(.emptyData), .trainingSet(.versionMismatch),
+             .trainingSet(.crcFailed), .trainingSet(.unzipFailed):
+            return true
+        default:
+            return false
+        }
+    }
 
     /// `.zip → .sqlite` 规范化 + filename safety；mirror `DefaultFileSystemCacheManager.normalizedCacheFilename` (line 148-159) + `validateFilenameSafety` (line 132-143)
     private static func normalizedFilename(_ raw: String) throws -> String {
@@ -895,17 +1319,25 @@ public final class InMemoryCacheManager: CacheManager, @unchecked Sendable {
     }
 
     private func isProtectedLocked(_ file: TrainingSetFile) -> Bool {
-        if _protectedTargets.contains(CacheProtectedTarget(filename: file.filename, schemaVersion: file.schemaVersion)) {
+        let target = CacheProtectedTarget(filename: file.filename, schemaVersion: file.schemaVersion)
+        if _protectedTargets.contains(target) {
             return true
         }
-        if let sha = file.contentSha256, _protectedSha256s.contains(sha) {
+        if let repoVerifier = _pendingOwnerVerifier as? RepositoryBackedPendingSlotVerifier,
+           repoVerifier.currentProtectedTargets().contains(target) {
             return true
+        }
+        let lk = LogicalKey(filename: file.filename, schemaVersion: file.schemaVersion)
+        if let sha = file.contentSha256 ?? boundShaByLogicalKey[lk] {
+            if _protectedSha256s.contains(sha) || activeReaderCounts[sha, default: 0] > 0 {
+                return true
+            }
         }
         return false
     }
 
     /// caller 已 lock。20-cap 驱逐：按最旧未受保护逐项驱逐；全部受保护时抛错拒绝超容。
-    private func evictIfNeededLocked(excludingKey: StoreKey) throws {
+    private func evictIfNeededLocked(excludingKey: StoreKey?) throws {
         if store.count <= Self.maxCachedSets { return }
         let oldestFirst = sortedLocked().reversed()
         for candidate in oldestFirst where store.count > Self.maxCachedSets {
@@ -940,7 +1372,32 @@ internal extension InMemoryCacheManager {
         lock.lock(); defer { lock.unlock() }
         for f in files {
             let key = StoreKey(id: f.id, generationBucket: Self.generationBucket(for: f.schemaVersion))
-            store[key] = f
+            let lk = LogicalKey(filename: f.filename, schemaVersion: f.schemaVersion)
+            let sha = f.contentSha256 ?? Self.deriveSha256(for: f.localURL)
+            let normalized = TrainingSetFile(
+                id: f.id,
+                filename: f.filename,
+                localURL: f.localURL,
+                schemaVersion: f.schemaVersion,
+                lastAccessedAt: f.lastAccessedAt,
+                downloadedAt: f.downloadedAt,
+                contentSha256: sha
+            )
+            store[key] = normalized
+            boundShaByLogicalKey[lk] = sha
+            rejectedOnlyByLogicalKey.removeValue(forKey: lk)
+            tombstonedLogicalKeys.remove(lk)
+        }
+    }
+
+    func _markRejectedOnlyForTesting(_ file: TrainingSetFile) {
+        lock.lock(); defer { lock.unlock() }
+        let key = StoreKey(id: file.id, generationBucket: Self.generationBucket(for: file.schemaVersion))
+        let lk = LogicalKey(filename: file.filename, schemaVersion: file.schemaVersion)
+        store.removeValue(forKey: key)
+        rejectedOnlyByLogicalKey[lk] = file
+        if let sha = file.contentSha256 {
+            boundShaByLogicalKey[lk] = sha
         }
     }
 }

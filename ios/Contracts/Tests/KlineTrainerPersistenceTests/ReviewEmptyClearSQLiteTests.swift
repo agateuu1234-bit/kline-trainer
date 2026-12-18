@@ -52,7 +52,7 @@ struct ReviewEmptyClearSQLiteTests {
     }
 
     private func makeCoordinator(_ appDB: DefaultAppDB) -> TrainingSessionCoordinator {
-        let cache = InMemoryCacheManager()
+        let cache = InMemoryCacheManager(pendingOwnerVerifier: appDB)
         cache._seedForTesting([
             TrainingSetFile(
                 id: 1,

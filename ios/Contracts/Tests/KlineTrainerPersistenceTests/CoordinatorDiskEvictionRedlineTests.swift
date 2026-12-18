@@ -464,7 +464,13 @@ struct CoordinatorDiskEvictionRedlineTests {
             drawdown: DrawdownAccumulator(peakCapital: 100_000, maxDrawdown: 0),
             sessionKey: "shared-corrupt-session"
         ).withEpoch(id: 1, revision: 1))
-        let memCache = InMemoryCacheManager()
+        let memReplay = InMemoryPendingReplayRepository()
+        let memCache = InMemoryCacheManager(
+            pendingOwnerVerifier: RepositoryBackedPendingSlotVerifier(
+                pendingTraining: memPending,
+                pendingReplay: memReplay
+            )
+        )
         memCache._seedForTesting([
             TrainingSetFile(id: 1, filename: "shared_corrupt.sqlite",
                             localURL: URL(fileURLWithPath: "/tmp/shared_corrupt.sqlite"),
@@ -473,7 +479,6 @@ struct CoordinatorDiskEvictionRedlineTests {
                             localURL: URL(fileURLWithPath: "/tmp/healthy_sibling.sqlite"),
                             schemaVersion: 2, lastAccessedAt: 1, downloadedAt: 1),
         ])
-        let memReplay = InMemoryPendingReplayRepository()
         let memReviewArchive = InMemoryReviewArchiveRepository()
         let memSettingsDAO = InMemorySettingsDAO()
         ledger.attach(
@@ -806,7 +811,12 @@ struct CoordinatorDiskEvictionRedlineTests {
             accumulatedCapital: 100_000,
             drawdown: DrawdownAccumulator(peakCapital: 100_000, maxDrawdown: 0)
         ))
-        let memCache = InMemoryCacheManager()
+        let memCache = InMemoryCacheManager(
+            pendingOwnerVerifier: RepositoryBackedPendingSlotVerifier(
+                pendingTraining: memPending,
+                pendingReplay: memReplay
+            )
+        )
         memCache._seedForTesting([
             TrainingSetFile(id: 1, filename: "shared_corrupt.sqlite",
                             localURL: URL(fileURLWithPath: "/tmp/shared_corrupt.sqlite"),

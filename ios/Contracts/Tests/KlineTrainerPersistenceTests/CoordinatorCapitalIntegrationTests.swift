@@ -39,7 +39,7 @@ struct CoordinatorCapitalIntegrationTests {
     /// 真 DefaultAppDB 作 repos/finalization/settingsDAO；SettingsStore 套同一 DB。
     static func makeCoordinator(appDB: DefaultAppDB, candles: [Period: [KLineCandle]])
         -> (TrainingSessionCoordinator, SettingsStore) {
-        let cache = InMemoryCacheManager(); cache._seedForTesting([cachedFile()])
+        let cache = InMemoryCacheManager(pendingOwnerVerifier: appDB); cache._seedForTesting([cachedFile()])
         let store = SettingsStore(settingsDAO: appDB)
         let coord = TrainingSessionCoordinator(
             dbFactory: PreviewTrainingSetDBFactory(candles: candles),

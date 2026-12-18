@@ -177,13 +177,19 @@ struct AppRouterAnalyticsTests {
         let op = makeOp(tick: 10, direction: .buy, price: 10.0, commission: 5.0)
         let blockingRepo = BlockingRecordRepository(records: [rec], opsToReturn: [42: [op]])
         let pending = InMemoryPendingTrainingRepository()
-        let cache = InMemoryCacheManager()
+        let replay = InMemoryPendingReplayRepository()
+        let cache = InMemoryCacheManager(
+            pendingOwnerVerifier: RepositoryBackedPendingSlotVerifier(
+                pendingTraining: pending,
+                pendingReplay: replay
+            )
+        )
         cache._seedForTesting([AppRouterTests.cachedFile()])
         let settings = SettingsStore(settingsDAO: AppRouterTests.CapitalDAO(capital: 100_000))
         let coordinator = TrainingSessionCoordinator(
             dbFactory: PreviewTrainingSetDBFactory(candles: AppRouterTests.validCandles()),
             recordRepo: blockingRepo, pendingRepo: pending,
-            pendingReplayRepo: InMemoryPendingReplayRepository(),
+            pendingReplayRepo: replay,
             reviewArchiveRepo: InMemoryReviewArchiveRepository(),
             finalization: InMemorySessionFinalizationPort(records: InMemoryRecordRepository(), pending: pending),
             settingsDAO: InMemorySettingsDAO(), cache: cache, settings: settings

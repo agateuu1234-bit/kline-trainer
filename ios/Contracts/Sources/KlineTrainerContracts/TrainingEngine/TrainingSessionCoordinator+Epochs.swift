@@ -49,6 +49,58 @@ extension TrainingSessionCoordinator {
         return NormalSessionInputs(fees: fees, epoch: context.epoch, start: context.balance, loaded: loaded)
     }
 
+    func loadNextValidNormalTrainingSet() throws -> LoadedTrainingSet {
+        var attempts = cache.listAvailable().count + 1
+        if let leaseCache = cache as? any CacheLeaseProviding {
+            while attempts > 0 {
+                attempts -= 1
+                let (file, reader) = try leaseCache.acquireRandomPublishedReader(dbFactory: dbFactory)
+                do {
+                    return try readNormalTrainingSet(reader: reader, file: file)
+                } catch where slotCleaner.isCorruptTrainingSet(error) {
+                    reader.close()
+                    slotCleaner.evictCorruptFileClearingMatchingSlots(file, reasonError: error)
+                } catch {
+                    reader.close()
+                    throw (error as? AppError) ?? .internalError(module: "E6a", detail: String(describing: error))
+                }
+            }
+            throw AppError.trainingSet(.fileNotFound)
+        }
+        while attempts > 0 {
+            attempts -= 1
+            guard let file = cache.pickRandom() else { throw AppError.trainingSet(.fileNotFound) }
+            if let loaded = try tryLoadNormalTrainingSet(file: file) { return loaded }
+        }
+        throw AppError.trainingSet(.fileNotFound)
+    }
+
+    private func tryLoadNormalTrainingSet(file: TrainingSetFile) throws -> LoadedTrainingSet? {
+        var openedReader: (any TrainingSetReader)?
+        do {
+            let reader = try openReader(for: file)
+            openedReader = reader
+            return try readNormalTrainingSet(reader: reader, file: file)
+        } catch where slotCleaner.isCorruptTrainingSet(error) {
+            openedReader?.close()
+            slotCleaner.evictCorruptFileClearingMatchingSlots(file)
+            return nil
+        } catch {
+            openedReader?.close()
+            throw (error as? AppError) ?? .internalError(module: "E6a", detail: String(describing: error))
+        }
+    }
+
+    private func readNormalTrainingSet(
+        reader: any TrainingSetReader,
+        file: TrainingSetFile
+    ) throws -> LoadedTrainingSet {
+        let allCandles = try reader.loadAllCandles()
+        let meta = try reader.loadMeta()
+        let mt = try maxTick(from: allCandles)
+        return LoadedTrainingSet(reader: reader, file: file, allCandles: allCandles, meta: meta, maxTick: mt)
+    }
+
     func makeAndActivateNormalEngine(inputs: NormalSessionInputs) throws -> TrainingEngine {
         do {
             let loaded = inputs.loaded

@@ -178,6 +178,25 @@ public final class DefaultFileSystemCacheManager: CacheManager, @unchecked Senda
         Set(activeReaderCounts.compactMap { $0.value > 0 ? $0.key : nil })
     }
 
+    func unlinkRelPathsLocked(_ relPaths: [String], logContext: String) {
+        for relPath in relPaths {
+            do {
+                let url = try CacheSHA256.resolveSafeCacheChild(cacheRoot: cacheRoot, relPath: relPath)
+                _ = try CacheSHA256.unlinkIfExists(at: url)
+            } catch {
+                log.error("\(logContext, privacy: .public) unlink failed for \(relPath, privacy: .public): \(String(describing: error), privacy: .public)")
+            }
+        }
+    }
+
+    func convergeInstalledCapacityLocked() throws {
+        let unrefRelPaths = try manifestStore.convergeInstalledCapacity(
+            maxCachedSets: Self.maxCachedSets,
+            activeReaderSha256s: activeReaderShaSetLocked()
+        )
+        unlinkRelPathsLocked(unrefRelPaths, logContext: "converge")
+    }
+
     func makeTrainingSetFileLocked(
         binding: CacheBindingRecord,
         object: CacheObjectRecord

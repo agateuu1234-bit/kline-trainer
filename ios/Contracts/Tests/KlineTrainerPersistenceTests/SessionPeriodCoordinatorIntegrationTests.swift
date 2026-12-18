@@ -64,7 +64,7 @@ struct SessionPeriodCoordinatorIntegrationTests {
         periods: [Period] = PeriodPaneConfig.allPeriodsSmallToLarge,
         schemaVersion: Int = 3
     ) -> TrainingSessionCoordinator {
-        let cache = InMemoryCacheManager()
+        let cache = InMemoryCacheManager(pendingOwnerVerifier: db)
         cache._seedForTesting([
             TrainingSetFile(
                 id: 1,

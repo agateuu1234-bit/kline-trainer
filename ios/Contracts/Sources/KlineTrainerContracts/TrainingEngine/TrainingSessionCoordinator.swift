@@ -13,7 +13,7 @@ public let AUTOSAVE_MAX_INTERVAL = 5
 @MainActor
 @Observable
 public final class TrainingSessionCoordinator {
-    private let dbFactory: TrainingSetDBFactory
+    let dbFactory: TrainingSetDBFactory
     let recordRepo: RecordRepository
     private let pendingRepo: PendingTrainingRepository
     let pendingReplayRepo: PendingReplayRepository
@@ -76,7 +76,7 @@ public final class TrainingSessionCoordinator {
         self.cache = cache
         self.settings = settings
         self.slotCleaner = PendingSlotCleaner(
-            pendingRepo: pendingRepo, pendingReplayRepo: pendingReplayRepo, cache: cache
+            pendingRepo: pendingRepo, pendingReplayRepo: pendingReplayRepo, cache: cache, dbFactory: dbFactory
         )
         self.activeEngine = nil
         self.activeReader = nil
@@ -165,13 +165,10 @@ public final class TrainingSessionCoordinator {
         let pending = try pendingRepo.loadPending()
         guard let pending else { return nil }
         let resumedEpoch = try validatePendingForResume(pending)
-        let file = try cachedFile(
-            filename: pending.trainingSetFilename,
-            expectedSchemaVersion: pending.trainingSetSchemaVersion
-        )
         guard let loaded = try loadTrainingSetForResume(
-            file: file,
+            filename: pending.trainingSetFilename,
             expectedSchemaVersion: pending.trainingSetSchemaVersion,
+            purpose: .pendingResume(.normal(sessionKey: pending.sessionKey)),
             errorModule: "E6a"
         ) else { return nil }
         do {
@@ -238,6 +235,7 @@ public final class TrainingSessionCoordinator {
         let result = try finalization.finalizeSession(
             record: record, ops: engine.tradeOperations, drawings: engine.drawings, sessionKey: key
         )
+        try? (cache as? any CacheLeaseProviding)?.convergeInstalledCapacityIfNeeded()
         settings.refreshTotalCapital(result.totalCapital)
         return result.id
     }
@@ -263,6 +261,7 @@ public final class TrainingSessionCoordinator {
         activeRecord = nil
         replayBaseline = nil
         replayHasPersisted = false
+        try? (cache as? any CacheLeaseProviding)?.convergeInstalledCapacityIfNeeded()
     }
 
     public func pendingCheckpointStatus(for engine: TrainingEngine) -> CheckpointStatus {
@@ -270,6 +269,32 @@ public final class TrainingSessionCoordinator {
         let loaded: PendingTraining?
         do { loaded = try pendingRepo.loadPending() } catch { return .unreadable }
         guard let pending = loaded, pending.sessionKey == key else { return .none }
+        if let leaseCache = cache as? any CacheLeaseProviding {
+            let leased: (file: TrainingSetFile, reader: any TrainingSetReader)
+            do {
+                leased = try leaseCache.acquirePublishedReader(
+                    filename: pending.trainingSetFilename,
+                    expectedSchemaVersion: pending.trainingSetSchemaVersion,
+                    purpose: .checkpointValidation(sessionKey: key),
+                    dbFactory: dbFactory
+                )
+            } catch let appError as AppError where appError == .trainingSet(.fileNotFound) {
+                return .trainingSetMissing
+            } catch {
+                return .unreadable
+            }
+            defer { leased.reader.close() }
+            do {
+                let allCandles = try leased.reader.loadAllCandles()
+                let mt = try maxTick(from: allCandles)
+                guard pending.globalTickIndex >= 0, pending.globalTickIndex <= mt else {
+                    return .unreadable
+                }
+                return .usable
+            } catch {
+                return .unreadable
+            }
+        }
         let file: TrainingSetFile
         do { file = try cachedFile(filename: pending.trainingSetFilename, expectedSchemaVersion: pending.trainingSetSchemaVersion) }
         catch { return .trainingSetMissing }
@@ -292,6 +317,7 @@ public final class TrainingSessionCoordinator {
         } catch {
             throw (error as? AppError) ?? .internalError(module: "E6b", detail: "discard clear: \(error)")
         }
+        try? (cache as? any CacheLeaseProviding)?.convergeInstalledCapacityIfNeeded()
         await endSession()
     }
 
@@ -320,42 +346,6 @@ extension TrainingSessionCoordinator {
         case none
         case trainingSetMissing
         case unreadable
-    }
-
-    func loadNextValidNormalTrainingSet() throws -> LoadedTrainingSet {
-        var attempts = cache.listAvailable().count + 1
-        while attempts > 0 {
-            attempts -= 1
-            guard let file = cache.pickRandom() else { throw AppError.trainingSet(.fileNotFound) }
-            if let loaded = try tryLoadNormalTrainingSet(file: file) { return loaded }
-        }
-        throw AppError.trainingSet(.fileNotFound)
-    }
-
-    private func tryLoadNormalTrainingSet(file: TrainingSetFile) throws -> LoadedTrainingSet? {
-        var openedReader: (any TrainingSetReader)?
-        do {
-            let reader = try openReader(for: file)
-            openedReader = reader
-            return try readNormalTrainingSet(reader: reader, file: file)
-        } catch where slotCleaner.isCorruptTrainingSet(error) {
-            openedReader?.close()
-            slotCleaner.evictCorruptFileClearingMatchingSlots(file)
-            return nil
-        } catch {
-            openedReader?.close()
-            throw (error as? AppError) ?? .internalError(module: "E6a", detail: String(describing: error))
-        }
-    }
-
-    private func readNormalTrainingSet(
-        reader: any TrainingSetReader,
-        file: TrainingSetFile
-    ) throws -> LoadedTrainingSet {
-        let allCandles = try reader.loadAllCandles()
-        let meta = try reader.loadMeta()
-        let mt = try maxTick(from: allCandles)
-        return LoadedTrainingSet(reader: reader, file: file, allCandles: allCandles, meta: meta, maxTick: mt)
     }
 
     private func validateFinalizeDrawingsLossy(for engine: TrainingEngine) throws {
@@ -410,7 +400,12 @@ extension TrainingSessionCoordinator {
         let items = await Task.detached(priority: .userInitiated) { [cacheManager, factory, targetProtection, timeZone] in
             cacheManager.listAvailable().map { file in
                 let sizeBytes = CacheFileSizeReader.byteSize(at: file.localURL)
-                let metadata = CacheSetMetadataReader.read(file: file, dbFactory: factory, timeZone: timeZone)
+                let metadata = CacheSetMetadataReader.read(
+                    file: file,
+                    dbFactory: factory,
+                    cache: cacheManager,
+                    timeZone: timeZone
+                )
                 return CachedSetDisplayItem(
                     file: file,
                     metadata: metadata,
@@ -458,15 +453,22 @@ extension TrainingSessionCoordinator {
         let ledger = InMemoryAppLedger()
         let records = InMemoryRecordRepository(ledger: ledger)
         let pending = InMemoryPendingTrainingRepository()
+        let pendingReplay = InMemoryPendingReplayRepository()
+        let cache = InMemoryCacheManager(
+            pendingOwnerVerifier: RepositoryBackedPendingSlotVerifier(
+                pendingTraining: pending,
+                pendingReplay: pendingReplay
+            )
+        )
         return TrainingSessionCoordinator(
             dbFactory: PreviewTrainingSetDBFactory(),
             recordRepo: records,
             pendingRepo: pending,
-            pendingReplayRepo: InMemoryPendingReplayRepository(),
+            pendingReplayRepo: pendingReplay,
             reviewArchiveRepo: InMemoryReviewArchiveRepository(),
             finalization: InMemorySessionFinalizationPort(ledger: ledger, records: records, pending: pending),
             settingsDAO: InMemorySettingsDAO(),
-            cache: InMemoryCacheManager(),
+            cache: cache,
             settings: SettingsStore.preview()
         )
     }

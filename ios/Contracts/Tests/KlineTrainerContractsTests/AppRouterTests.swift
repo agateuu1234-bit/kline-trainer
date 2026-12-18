@@ -114,7 +114,12 @@ struct AppRouterTests {
         let dao = settingsDAO ?? CapitalDAO(capital: capital, initialCapital: initialCapital, loadErr: settingsLoadError)
         ledger.attach(pending: pending, replay: replay, review: review, settingsDAO: dao)
         let journal = InMemoryAcceptanceJournalDAO()
-        let cache = InMemoryCacheManager()
+        let cache = InMemoryCacheManager(
+            pendingOwnerVerifier: RepositoryBackedPendingSlotVerifier(
+                pendingTraining: pending,
+                pendingReplay: replay
+            )
+        )
         cache._seedForTesting(seedFiles)
         let settings = SettingsStore(settingsDAO: dao, resetPort: resetPort ?? ledger)
         let coordinator = TrainingSessionCoordinator(
