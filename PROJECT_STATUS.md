@@ -56,7 +56,7 @@
 | 2 | **`WP-A8`** | VPVR 右侧成交量价格分布筹码峰 | `WP-A7` | `W3 / L3` | [**MERGED #301** · 方案 A，原审查 8/8 封存](docs/superpowers/state/wp-a8-vpvr-state.md) |
 | 3 | **`WP-A9`** | 自定义仓位快捷档（比例 / 金额 / 股数） | `WP-A6` / `WP-A8` | `W2 / L2` | [**MERGED #302** · 真机验收待补](docs/superpowers/state/wp-a9-position-presets-state.md) |
 | 4a | **`WP-A10-ImmutableCache`** | 不可变 SQLite 缓存、原子发布、读取租约与删除恢复 | `WP-A9` | `W3 / L3` | [**MERGED #303** · 全部门禁通过](docs/superpowers/state/wp-a10-immutable-cache-state.md) |
-| 4b | **`WP-A10-VersionedLedger`** | 版本化真实结算现金与账本持久化 | `WP-A10-ImmutableCache` | `W3 / L3` | [**IN_PROGRESS** · Task 1–3 已验证，Task 4 待执行](docs/superpowers/plans/2026-12-18-wp-a10-versioned-ledger.md) |
+| 4b | **`WP-A10-VersionedLedger`** | 版本化真实结算现金与账本持久化 | `WP-A10-ImmutableCache` | `W3 / L3` | [**IN_PROGRESS** · Task 1–4 已验证，Task 5 待执行](docs/superpowers/plans/2026-12-18-wp-a10-versioned-ledger.md) |
 | 4c | **`WP-A10`** | 条件单 & 止盈止损（TP/SL）与 `1m` 高低价精确撮合 | `WP-A10-VersionedLedger` | `W3 / L3` | **QUEUED** |
 | 5 | **`WP-A11`** | 开/收盘集合竞价轻量挂单 | `WP-A10` | `W2 / L2` | **QUEUED** |
 | 6 | **`WP-A12`** | iOS Auth UI、Keychain 会话、一键删号、**关闭 `PR11-R1`** & 缓存防扒 | `WP-B1`/`B2`（已合入）+ `WP-A11` | `W3 / L3` | **QUEUED** |

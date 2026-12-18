@@ -72,6 +72,18 @@ struct PendingSlotCleaner {
         guard isCorruptTrainingSet(reasonError) else {
             throw reasonError
         }
+        if file.schemaVersion == 3 {
+            // Task 4: .m1 (schemaVersion == 3) 绝不清 pending_training / pending_replay / sidecar，仅降级安装态。
+            if let leaseCache = cache as? any CacheLeaseProviding {
+                return try leaseCache.evictCorruptBoundSlot(
+                    filename: file.filename,
+                    schemaVersion: file.schemaVersion,
+                    expectedSha256: file.contentSha256,
+                    dbFactory: dbFactory
+                )
+            }
+            return false
+        }
         if let leaseCache = cache as? any CacheLeaseProviding {
             if pendingRepo is any PendingSlotAtomicEvicting,
                (pendingRepo as AnyObject) === (pendingReplayRepo as AnyObject) {
@@ -101,6 +113,23 @@ struct PendingSlotCleaner {
         try clearMatchingSlots(forFilename: file.filename, schemaVersion: file.schemaVersion)
         try? cache.delete(file)
         return true
+    }
+
+    func demoteMissingV3SlotIfApplicable(
+        filename: String,
+        schemaVersion: Int,
+        expectedSha256: String?
+    ) {
+        guard schemaVersion == 3,
+              let leaseCache = cache as? any CacheLeaseProviding else {
+            return
+        }
+        _ = try? leaseCache.evictCorruptBoundSlot(
+            filename: filename,
+            schemaVersion: 3,
+            expectedSha256: expectedSha256,
+            dbFactory: dbFactory
+        )
     }
 
     /// 淘汰已验证损坏的训练组文件；瞬态 DB 失败或槽损坏时保留文件与槽位不删（可重试恢复）。
@@ -152,6 +181,13 @@ extension TrainingSessionCoordinator {
                 let placeholder = placeholderTrainingSetFile(filename: filename, schemaVersion: expectedSchemaVersion)
                 slotCleaner.evictCorruptFileClearingMatchingSlots(placeholder, reasonError: error)
                 throw AppError.persistence(.dbCorrupted)
+            } catch let error as AppError where error == .trainingSet(.fileNotFound) {
+                slotCleaner.demoteMissingV3SlotIfApplicable(
+                    filename: filename,
+                    schemaVersion: expectedSchemaVersion,
+                    expectedSha256: nil
+                )
+                throw error
             }
             do {
                 let payload = try read(acquired.reader)
@@ -225,10 +261,14 @@ extension TrainingSessionCoordinator {
                     purpose: purpose,
                     dbFactory: dbFactory
                 )
-            } catch where slotCleaner.isCorruptTrainingSet(error) {
+            } catch {
                 let placeholder = placeholderTrainingSetFile(filename: filename, schemaVersion: expectedSchemaVersion)
-                try slotCleaner.clearMatchingSlotsAndDeleteCorruptFile(placeholder, reasonError: error)
-                return nil
+                return try handleResumeLoadFailure(
+                    file: placeholder,
+                    expectedSchemaVersion: expectedSchemaVersion,
+                    error: error,
+                    errorModule: errorModule
+                )
             }
             do {
                 let allCandles = try acquired.reader.loadAllCandles()
@@ -239,13 +279,14 @@ extension TrainingSessionCoordinator {
                     allCandles: allCandles,
                     maxTick: mt
                 )
-            } catch where slotCleaner.isCorruptTrainingSet(error) {
-                acquired.reader.close()
-                try slotCleaner.clearMatchingSlotsAndDeleteCorruptFile(acquired.file, reasonError: error)
-                return nil
             } catch {
                 acquired.reader.close()
-                throw (error as? AppError) ?? .internalError(module: errorModule, detail: String(describing: error))
+                return try handleResumeLoadFailure(
+                    file: acquired.file,
+                    expectedSchemaVersion: expectedSchemaVersion,
+                    error: error,
+                    errorModule: errorModule
+                )
             }
         }
         let file = try cachedFile(filename: filename, expectedSchemaVersion: expectedSchemaVersion)
@@ -264,22 +305,52 @@ extension TrainingSessionCoordinator {
         let reader: any TrainingSetReader
         do {
             reader = try openReader(for: file, expectedSchemaVersion: expectedSchemaVersion)
-        } catch where slotCleaner.isCorruptTrainingSet(error) {
-            try slotCleaner.clearMatchingSlotsAndDeleteCorruptFile(file, reasonError: error)
-            return nil
+        } catch {
+            return try handleResumeLoadFailure(
+                file: file,
+                expectedSchemaVersion: expectedSchemaVersion,
+                error: error,
+                errorModule: errorModule
+            )
         }
         do {
             let allCandles = try reader.loadAllCandles()
             let mt = try maxTick(from: allCandles)
             return LoadedResumeTrainingSet(reader: reader, file: file, allCandles: allCandles, maxTick: mt)
-        } catch where slotCleaner.isCorruptTrainingSet(error) {
-            reader.close()
-            try slotCleaner.clearMatchingSlotsAndDeleteCorruptFile(file, reasonError: error)
-            return nil
         } catch {
             reader.close()
-            throw (error as? AppError) ?? .internalError(module: errorModule, detail: String(describing: error))
+            return try handleResumeLoadFailure(
+                file: file,
+                expectedSchemaVersion: expectedSchemaVersion,
+                error: error,
+                errorModule: errorModule
+            )
         }
+    }
+
+    private func handleResumeLoadFailure(
+        file: TrainingSetFile,
+        expectedSchemaVersion: Int?,
+        error: Error,
+        errorModule: String
+    ) throws -> LoadedResumeTrainingSet? {
+        let resolvedSchema = expectedSchemaVersion ?? file.schemaVersion
+        if slotCleaner.isCorruptTrainingSet(error) {
+            try slotCleaner.clearMatchingSlotsAndDeleteCorruptFile(file, reasonError: error)
+            if resolvedSchema == 3 {
+                throw (error as? AppError) ?? .persistence(.dbCorrupted)
+            }
+            return nil
+        }
+        if resolvedSchema == 3, let appErr = error as? AppError, appErr == .trainingSet(.fileNotFound) {
+            slotCleaner.demoteMissingV3SlotIfApplicable(
+                filename: file.filename,
+                schemaVersion: 3,
+                expectedSha256: file.contentSha256
+            )
+            throw appErr
+        }
+        throw (error as? AppError) ?? .internalError(module: errorModule, detail: String(describing: error))
     }
 
     func buildSettlementRecord(engine: TrainingEngine, file: TrainingSetFile, meta: TrainingSetMeta) -> TrainingRecord {

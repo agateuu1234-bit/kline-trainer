@@ -862,7 +862,7 @@ public final class RepositoryBackedPendingSlotVerifier: CachePendingSlotOwnerVer
             return pending.sessionKey == sessionKey
                 && pending.trainingSetFilename == logicalFilename
                 && pending.trainingSetSchemaVersion == schemaVersion
-        case .replay(let recordId, let startedAt):
+        case .replay(let recordId, let startedAt, let replaySessionKey):
             guard let replay = pendingReplay?.peekPersistedOwnerSnapshot() else {
                 return false
             }
@@ -870,6 +870,10 @@ public final class RepositoryBackedPendingSlotVerifier: CachePendingSlotOwnerVer
                 && replay.startedAt == startedAt
                 && replay.trainingSetFilename == logicalFilename
                 && replay.trainingSetSchemaVersion == schemaVersion
+                && CachePendingSlotOwner.replayKeysMatch(
+                    expected: replaySessionKey,
+                    persisted: replay.replaySessionKey
+                )
         }
     }
 
@@ -1185,23 +1189,18 @@ public final class InMemoryCacheManager: CacheManager, CacheLeaseProviding, Cach
                 let confirmedCorrupt = (try? Self.checkDiskFileIsCorrupt(
                     entry: candidate,
                     expectedSchemaVersion: candidate.schemaVersion,
-                    dbFactory: dbFactory
+                    dbFactory: dbFactory,
+                    allowMissingForV3: candidate.schemaVersion == 3
                 )) == true
                 if confirmedCorrupt {
-                    lock.lock()
-                    let lk = LogicalKey(filename: candidate.filename, schemaVersion: candidate.schemaVersion)
-                    let sha = resolvedShaLocked(for: candidate, logicalKey: lk)
-                    if activeReaderCounts[sha, default: 0] == 0 {
-                        let key = StoreKey(id: candidate.id, generationBucket: Self.generationBucket(for: candidate.schemaVersion))
-                        if store.removeValue(forKey: key) != nil {
-                            _deletedFilenames.append(candidate.filename)
-                        }
-                    }
-                    lock.unlock()
+                    demoteOrRemoveCorruptLocked(entry: candidate)
                 }
                 remaining.removeAll { $0.id == candidate.id && $0.filename == candidate.filename && $0.schemaVersion == candidate.schemaVersion }
                 continue
             } catch let error as AppError where error == .trainingSet(.fileNotFound) {
+                if candidate.schemaVersion == 3 {
+                    demoteOrRemoveCorruptLocked(entry: candidate)
+                }
                 remaining.removeAll { $0.id == candidate.id && $0.filename == candidate.filename && $0.schemaVersion == candidate.schemaVersion }
                 continue
             }
@@ -1237,7 +1236,8 @@ public final class InMemoryCacheManager: CacheManager, CacheLeaseProviding, Cach
         let confirmedCorrupt = try Self.checkDiskFileIsCorrupt(
             entry: entry,
             expectedSchemaVersion: schemaVersion,
-            dbFactory: dbFactory
+            dbFactory: dbFactory,
+            allowMissingForV3: schemaVersion == 3
         )
         guard confirmedCorrupt else {
             throw AppError.persistence(.ioError("corrupt_revalidation_healthy_retry"))
@@ -1245,14 +1245,47 @@ public final class InMemoryCacheManager: CacheManager, CacheLeaseProviding, Cach
 
         lock.lock(); defer { lock.unlock() }
         let logicalKey = LogicalKey(filename: filename, schemaVersion: schemaVersion)
+        let sha = resolvedShaLocked(for: entry, logicalKey: logicalKey)
+        boundShaByLogicalKey[logicalKey] = sha
         let key = StoreKey(id: entry.id, generationBucket: Self.generationBucket(for: entry.schemaVersion))
-        let removedStore = store.removeValue(forKey: key) != nil
-        let removedRejected = rejectedOnlyByLogicalKey.removeValue(forKey: logicalKey) != nil
-        if removedStore || removedRejected {
-            _deletedFilenames.append(entry.filename)
+        if schemaVersion == 3 && isEntryProtectedByPendingOrManualLocked(entry) {
+            store.removeValue(forKey: key)
+            rejectedOnlyByLogicalKey[logicalKey] = entry
+        } else {
+            let removedStore = store.removeValue(forKey: key) != nil
+            let removedRejected = rejectedOnlyByLogicalKey.removeValue(forKey: logicalKey) != nil
+            if removedStore || removedRejected {
+                _deletedFilenames.append(entry.filename)
+            }
         }
         try? evictIfNeededLocked(excludingKey: nil)
         return true
+    }
+
+    private func isEntryProtectedByPendingOrManualLocked(_ entry: TrainingSetFile) -> Bool {
+        if isProtectedLocked(entry) {
+            return true
+        }
+        if let repoVerifier = _pendingOwnerVerifier as? RepositoryBackedPendingSlotVerifier {
+            let target = CacheProtectedTarget(filename: entry.filename, schemaVersion: entry.schemaVersion)
+            return repoVerifier.currentProtectedTargets().contains(target)
+        }
+        return false
+    }
+
+    private func demoteOrRemoveCorruptLocked(entry: TrainingSetFile) {
+        lock.lock(); defer { lock.unlock() }
+        let lk = LogicalKey(filename: entry.filename, schemaVersion: entry.schemaVersion)
+        let sha = resolvedShaLocked(for: entry, logicalKey: lk)
+        guard activeReaderCounts[sha, default: 0] == 0 else { return }
+        boundShaByLogicalKey[lk] = sha
+        let key = StoreKey(id: entry.id, generationBucket: Self.generationBucket(for: entry.schemaVersion))
+        if entry.schemaVersion == 3 && isEntryProtectedByPendingOrManualLocked(entry) {
+            store.removeValue(forKey: key)
+            rejectedOnlyByLogicalKey[lk] = entry
+        } else if store.removeValue(forKey: key) != nil {
+            _deletedFilenames.append(entry.filename)
+        }
     }
 
     public func convergeInstalledCapacityIfNeeded() throws {
@@ -1491,8 +1524,12 @@ public final class InMemoryCacheManager: CacheManager, CacheLeaseProviding, Cach
     private static func checkDiskFileIsCorrupt(
         entry: TrainingSetFile,
         expectedSchemaVersion: Int,
-        dbFactory: any TrainingSetDBFactory
+        dbFactory: any TrainingSetDBFactory,
+        allowMissingForV3: Bool = false
     ) throws -> Bool {
+        if allowMissingForV3 && !FileManager.default.fileExists(atPath: entry.localURL.path) {
+            return true
+        }
         do {
             let reader = try dbFactory.openAndVerify(
                 file: entry.localURL,
@@ -1513,6 +1550,8 @@ public final class InMemoryCacheManager: CacheManager, CacheLeaseProviding, Cach
                 return true
             }
             return false
+        } catch let error as AppError where allowMissingForV3 && error == .trainingSet(.fileNotFound) {
+            return true
         } catch let error where isCorruptTrainingSetError(error) {
             return true
         }

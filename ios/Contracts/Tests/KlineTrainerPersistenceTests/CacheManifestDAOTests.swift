@@ -539,25 +539,25 @@ final class CacheManifestDAOTests: XCTestCase {
         let b2After = try XCTUnwrap(try db.fetchBinding(logicalFilename: "alias2.sqlite", schemaVersion: 3))
         XCTAssertTrue(b2After.isDeletionTombstone)
 
-        // 损坏清槽测试：evictCorruptBoundSlot 清 pending 并释放未引用 object，但保留 bound_sha256
+        // #303 v2 (.m3) 损坏清槽测试：evictCorruptBoundSlot 清 pending 并释放未引用 object，但保留 bound_sha256
         let shaCorrupt = makeSha(703)
         let relCorrupt = "objects/\(shaCorrupt).sqlite"
         _ = try db.commitPublication(
             makeCandidate(
-                filename: "corrupt.sqlite", sha: shaCorrupt, storageRelPath: relCorrupt,
+                filename: "corrupt.sqlite", schemaVersion: 2, sha: shaCorrupt, storageRelPath: relCorrupt,
                 lastAccessedAtNs: 3_000, source: .localDirect(trainingSetId: 703)
             ),
             allowLegacyPromotion: false, activeReaderSha256s: []
         )
-        try insertPendingTraining(filename: "corrupt.sqlite", schemaVersion: 3, sessionKey: "sk-corrupt")
+        try insertPendingTraining(filename: "corrupt.sqlite", schemaVersion: 2, sessionKey: "sk-corrupt")
         let evictPaths = try db.evictCorruptBoundSlot(
-            logicalFilename: "corrupt.sqlite", schemaVersion: 3,
+            logicalFilename: "corrupt.sqlite", schemaVersion: 2,
             expectedSha256: shaCorrupt, activeReaderSha256s: []
         )
         XCTAssertEqual(evictPaths, [relCorrupt])
         XCTAssertNil(try db.loadPending())
         XCTAssertNil(try db.fetchObject(sha256: shaCorrupt))
-        XCTAssertEqual(try db.fetchBinding(logicalFilename: "corrupt.sqlite", schemaVersion: 3)?.boundSha256, shaCorrupt)
+        XCTAssertEqual(try db.fetchBinding(logicalFilename: "corrupt.sqlite", schemaVersion: 2)?.boundSha256, shaCorrupt)
     }
 
     // MARK: - 精确 Pending Slot Owner 校验

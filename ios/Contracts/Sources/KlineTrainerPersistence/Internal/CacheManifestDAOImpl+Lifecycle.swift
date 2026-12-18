@@ -149,19 +149,22 @@ extension CacheManifestDAOImpl {
             return []
         }
 
-        try db.execute(
-            sql: "DELETE FROM pending_training WHERE id = 1 AND training_set_filename = ? AND training_set_schema_version = ?",
-            arguments: [logicalFilename, schemaVersion]
-        )
-        if db.changesCount > 0 {
-            try PendingPeriodStateSidecar.clearTrainingState(db)
-        }
-        try db.execute(
-            sql: "DELETE FROM pending_replay WHERE id = 1 AND training_set_filename = ? AND training_set_schema_version = ?",
-            arguments: [logicalFilename, schemaVersion]
-        )
-        if db.changesCount > 0 {
-            try PendingPeriodStateSidecar.clearReplayState(db)
+        if schemaVersion != 3 {
+            // #303 v2 (.m3): 确认损坏时清除匹配的 pending 槽位及 sidecar；.m1 (schemaVersion == 3) 绝不自动清槽。
+            try db.execute(
+                sql: "DELETE FROM pending_training WHERE id = 1 AND training_set_filename = ? AND training_set_schema_version = ?",
+                arguments: [logicalFilename, schemaVersion]
+            )
+            if db.changesCount > 0 {
+                try PendingPeriodStateSidecar.clearTrainingState(db)
+            }
+            try db.execute(
+                sql: "DELETE FROM pending_replay WHERE id = 1 AND training_set_filename = ? AND training_set_schema_version = ?",
+                arguments: [logicalFilename, schemaVersion]
+            )
+            if db.changesCount > 0 {
+                try PendingPeriodStateSidecar.clearReplayState(db)
+            }
         }
 
         try markBindingEvicted(db, binding: binding)

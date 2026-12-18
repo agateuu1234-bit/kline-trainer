@@ -64,7 +64,11 @@ extension TrainingSessionCoordinator {
         guard let loaded = try loadTrainingSetForResume(
             filename: pending.trainingSetFilename,
             expectedSchemaVersion: pending.trainingSetSchemaVersion,
-            purpose: .pendingResume(.replay(recordId: pending.recordId, startedAt: pending.startedAt)),
+            purpose: .pendingResume(.replay(
+                recordId: pending.recordId,
+                startedAt: pending.startedAt,
+                replaySessionKey: pending.replaySessionKey
+            )),
             errorModule: "E6b"
         ) else { return nil }
         guard isReplaySnapshotValid(pending, allCandles: loaded.allCandles, maxTick: loaded.maxTick) else {
