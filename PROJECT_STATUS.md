@@ -3,7 +3,7 @@
 - **最后更新：** `2026-12-19`
 - **当前 `origin/main` 基线：** `9c49be08c2ef0b5750ba2c2a9cb79f15588d98e1`（`PR #303` `WP-A10-ImmutableCache` 已合入）
 - **Open PR 数：** `0`（以 GitHub 当前为准；本状态随文档 PR 合入同步刷新）
-- **契约与测试基线：** `CONTRACT_VERSION = "1.26"`；Mac Catalyst 基线 `3210` 总测试（`.github/scripts/catalyst-total-baseline.txt`）/ `296` UIKit 测试（`.github/scripts/catalyst-uikit-baseline.txt`）
+- **契约与测试基线：** `CONTRACT_VERSION = "1.26"`；Mac Catalyst 基线 `3211` 总测试（`.github/scripts/catalyst-total-baseline.txt`）/ `296` UIKit 测试（`.github/scripts/catalyst-uikit-baseline.txt`）
 - **服务端保护（GitHub `main` Ruleset `15660830`）：** `enforcement: active`（`bypass_actors: []`、`current_user_can_bypass: "never"`），禁止删分支与强推，强制 PR 合并并要求 4 项严格状态检查：`codeowners-config-check`、`Mac Catalyst build-for-testing on macos-15`、`iOS app build-for-running on macos-15`、`backend pytest (full suite)`
 
 ---
@@ -56,7 +56,7 @@
 | 2 | **`WP-A8`** | VPVR 右侧成交量价格分布筹码峰 | `WP-A7` | `W3 / L3` | [**MERGED #301** · 方案 A，原审查 8/8 封存](docs/superpowers/state/wp-a8-vpvr-state.md) |
 | 3 | **`WP-A9`** | 自定义仓位快捷档（比例 / 金额 / 股数） | `WP-A6` / `WP-A8` | `W2 / L2` | [**MERGED #302** · 真机验收待补](docs/superpowers/state/wp-a9-position-presets-state.md) |
 | 4a | **`WP-A10-ImmutableCache`** | 不可变 SQLite 缓存、原子发布、读取租约与删除恢复 | `WP-A9` | `W3 / L3` | [**MERGED #303** · 全部门禁通过](docs/superpowers/state/wp-a10-immutable-cache-state.md) |
-| 4b | **`WP-A10-VersionedLedger`** | 版本化真实结算现金与账本持久化 | `WP-A10-ImmutableCache` | `W3 / L3` | [**IN_PROGRESS** · Task 1–6、独立产品体验审查 R3 PASS（3/3/6）与 Task 7 最终门禁（Host 3664/3664、TSan 55/55、Catalyst 3210+128/296 UIKit、iOS Debug/Release 0 warnings、Backend 1548 passed/29 Linux-only skipped/1 本地 Docker daemon 不可用 Caddy 失败）已验证，全分支独立 L3 Pre-PR 审查待完成](docs/superpowers/plans/2026-12-18-wp-a10-versioned-ledger.md) |
+| 4b | **`WP-A10-VersionedLedger`** | 版本化真实结算现金与账本持久化 | `WP-A10-ImmutableCache` | `W3 / L3` | [**IN_PROGRESS** · Task 1–6、R1 源码修复与终门（Host 3671/3671、TSan 82/82 across 13 suites、Targeted 42/42、Catalyst 3211+128/296 UIKit、iOS Debug/Release 0 source warnings、Backend 194/194 targeted + 1548 passed/29 Linux-only skipped/1 本地 Docker daemon 不可用 Caddy 失败）已验证，独立产品体验审查 R5 PASS（5/5/6，R4 缺失交互证据已补齐）、DEBUG 种子记录回撤与真实复盘已验证，独立 L3 Pre-PR R2 审查待完成](docs/superpowers/plans/2026-12-18-wp-a10-versioned-ledger.md) |
 | 4c | **`WP-A10`** | 条件单 & 止盈止损（TP/SL）与 `1m` 高低价精确撮合 | `WP-A10-VersionedLedger` | `W3 / L3` | **QUEUED** |
 | 5 | **`WP-A11`** | 开/收盘集合竞价轻量挂单 | `WP-A10` | `W2 / L2` | **QUEUED** |
 | 6 | **`WP-A12`** | iOS Auth UI、Keychain 会话、一键删号、**关闭 `PR11-R1`** & 缓存防扒 | `WP-B1`/`B2`（已合入）+ `WP-A11` | `W3 / L3` | **QUEUED** |
