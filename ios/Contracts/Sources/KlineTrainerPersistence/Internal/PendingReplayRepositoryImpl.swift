@@ -39,7 +39,7 @@ enum PendingReplayRepositoryImpl {
             "fee_snapshot", "trade_operations", "drawings", "started_at",
             "accumulated_capital", "cash_balance", "drawdown", "drawing_default_style"
         ]
-        var values: [any DatabaseValueConvertible?] = [
+        var values: [(any DatabaseValueConvertible)?] = [
             1, p.recordId, p.trainingSetFilename, p.trainingSetSchemaVersion, p.globalTickIndex,
             p.upperPeriod.rawValue, p.lowerPeriod.rawValue, positionB64, feeJSON, opsJSON,
             drawingsJSON, p.startedAt, p.accumulatedCapital, p.cashBalance, drawdownJSON, encodedStyle

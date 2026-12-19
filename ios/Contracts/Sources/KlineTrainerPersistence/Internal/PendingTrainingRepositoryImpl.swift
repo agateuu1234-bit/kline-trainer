@@ -24,7 +24,7 @@ enum PendingTrainingRepositoryImpl {
             "drawings", "started_at", "accumulated_capital", "cash_balance", "drawdown",
             "session_key", "drawing_default_style", "epoch_id", "epoch_revision"
         ]
-        var values: [any DatabaseValueConvertible?] = [
+        var values: [(any DatabaseValueConvertible)?] = [
             1, p.trainingSetFilename, p.trainingSetSchemaVersion, p.globalTickIndex,
             p.upperPeriod.rawValue, p.lowerPeriod.rawValue,
             positionB64, feeJSON, opsJSON, drawingsJSON,
