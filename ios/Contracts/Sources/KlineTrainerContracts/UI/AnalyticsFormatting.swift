@@ -14,12 +14,14 @@ enum AnalyticsFormatting {
     }
 
     static func formatUnsignedPercent(_ ratio: Double) -> String {
-        guard ratio.isFinite else { return "0.00%" }
+        guard ratio.isFinite, (abs(ratio) * 100).isFinite else { return "—" }
         return String(format: "%.2f%%", abs(ratio) * 100)
     }
 
     static func formatUnsignedRoundedCurrency(_ value: Double) -> String {
-        let safe = value.isFinite ? abs(value).rounded() : 0
+        guard value.isFinite else { return "—" }
+        let safe = abs(value).rounded()
+        guard safe.isFinite else { return "—" }
         let fmt = NumberFormatter()
         fmt.locale = Locale(identifier: "en_US_POSIX")
         fmt.numberStyle = .decimal

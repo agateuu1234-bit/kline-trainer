@@ -58,6 +58,7 @@ public final class AppRouter {
     public internal(set) var errorMessage: String?
 
     public internal(set) var operationPhase: OperationPhase = .idle
+    public internal(set) var activeReplayProbe: PendingReplayHomeProbe = .empty
     public internal(set) var hasEpochCorruption: Bool = false
     public internal(set) var epochs: [TrainingEpoch] = []
     public internal(set) var activeEpoch: TrainingEpoch?
@@ -110,6 +111,10 @@ public final class AppRouter {
         )
     }
 
+    internal func setActiveTraining(_ training: ActiveTraining?) {
+        activeTraining = training
+    }
+
     internal func transitionToIdleAndRefreshAnalyticsIfNeeded() {
         activeTeardownToken = nil
         isPerformingEpochMutation = false
@@ -123,6 +128,12 @@ public final class AppRouter {
 
     public func startTraining() async {
         guard operationPhase == .idle else { return }
+        if case .corrupt = coordinator.probePendingTrainingForHome() {
+            await loadHome()
+            errorMessage = "当前待恢复存档损坏，请核实后显式丢弃再开新局"
+            transitionToIdleAndRefreshAnalyticsIfNeeded()
+            return
+        }
         operationPhase = .launchingSession
         do {
             let engine = try await coordinator.startNewNormalSession()
@@ -136,6 +147,11 @@ public final class AppRouter {
 
     public func continueTraining() async {
         guard operationPhase == .idle else { return }
+        if case .corrupt = coordinator.probePendingTrainingForHome() {
+            await loadHome()
+            transitionToIdleAndRefreshAnalyticsIfNeeded()
+            return
+        }
         operationPhase = .launchingSession
         do {
             if let engine = try await coordinator.resumePending() {
@@ -146,7 +162,11 @@ public final class AppRouter {
                 transitionToIdleAndRefreshAnalyticsIfNeeded()
             }
         } catch {
-            setLaunchError(error, route: .resumePending)
+            if coordinator.lastPendingTrainingDiagnostic?.trainingSetSchemaVersion == 3 {
+                await loadHome()
+            } else {
+                setLaunchError(error, route: .resumePending)
+            }
             transitionToIdleAndRefreshAnalyticsIfNeeded()
         }
     }
@@ -154,6 +174,7 @@ public final class AppRouter {
     public func selectRecord(id: Int64) {
         guard operationPhase == .idle else { return }
         if let r = allRecords.first(where: { $0.id == id }) ?? records.first(where: { $0.id == id }) {
+            activeReplayProbe = coordinator.probePendingReplayForHome()
             activeModal = .history(r)
         }
     }
@@ -177,38 +198,6 @@ public final class AppRouter {
             setLaunchError(error, route: .recordAction)
             transitionToIdleAndRefreshAnalyticsIfNeeded()
         }
-    }
-
-    public func replay(id: Int64) async {
-        guard operationPhase == .idle else { return }
-        activeModal = nil
-        operationPhase = .launchingSession
-        do {
-            // resume-first：总先试续局；返 nil（无槽/不匹配/已验证损坏已清）才从头。
-            // throw（瞬态）→ setError → 不 fresh、不覆盖槽（防丢有效暂停档）。
-            let engine: TrainingEngine
-            if let resumed = try await coordinator.resumePendingReplay(recordId: id) {
-                engine = resumed
-            } else {
-                engine = try await coordinator.replay(recordId: id)   // 从头
-            }
-            activeTraining = ActiveTraining(lifecycle: TrainingSessionLifecycle(engine: engine, coordinator: coordinator))
-            operationPhase = .activeSession
-        } catch {
-            refreshHomePreservingSnapshotOnError()
-            setLaunchError(error, route: .recordAction)
-            transitionToIdleAndRefreshAnalyticsIfNeeded()
-        }
-    }
-
-    /// A7: 透传谓词，避免在 AppRootView 中暴露 private coordinator。
-    public func hasResumableReplay(id: Int64) -> Bool {
-        coordinator.hasResumableReplay(recordId: id)
-    }
-
-    /// Task 12: 镜像 hasResumableReplay，供 HistoryActionSheet 复盘钮文案切换。
-    public func hasReviewInProgress(id: Int64) -> Bool {
-        coordinator.hasReviewInProgress(recordId: id)
     }
 
     public func openSettings(route: SettingsRoute = .root) {
@@ -265,6 +254,13 @@ public final class AppRouter {
         if let id = recordId {
             do {
                 let record = try recordRepo.loadRecordBundle(id: id).0
+                if mode == .normal {
+                    if let bal = try? epochRepo?.activeBalance(), bal.isFinite {
+                        settings.refreshTotalCapital(bal)
+                    } else if let closing = try? record.resolvedClosingCash() {
+                        settings.refreshTotalCapital(closing)
+                    }
+                }
                 activeTeardownToken = nil
                 operationPhase = .activeSession
                 activeModal = .settlement(record)
@@ -320,7 +316,7 @@ public final class AppRouter {
         }
     }
 
-    private enum MissingTrainingSetRoute {
+    internal enum MissingTrainingSetRoute {
         case startNew
         case resumePending
         case recordAction
@@ -332,7 +328,7 @@ public final class AppRouter {
         errorMessage = (error as? AppError)?.userMessage ?? "操作失败"
     }
 
-    private func setLaunchError(_ error: Error, route: MissingTrainingSetRoute) {
+    internal func setLaunchError(_ error: Error, route: MissingTrainingSetRoute) {
         if let appError = error as? AppError, appError == .trainingSet(.fileNotFound) {
             switch route {
             case .startNew:

@@ -199,10 +199,12 @@ public struct PriceRange: Equatable, Sendable {
         var lo = candleLo
         var hi = candleHi
         if let ratio = maxOverlayExpansionRatio, ratio.isFinite, ratio >= 0 {
-            let candleSpan = candleHi - candleLo
-            let baseSpan = candleSpan > 0 ? candleSpan : Swift.max(abs(candleHi) * 0.005, 1e-6)
-            let allowedLo = candleLo - baseSpan * ratio
-            let allowedHi = candleHi + baseSpan * ratio
+            let candleHalfSpan = candleHi * 0.5 - candleLo * 0.5
+            let baseHalfSpan = candleHalfSpan > 0 ? candleHalfSpan : Swift.max(abs(candleHi) * 0.0025, 5e-7)
+            let rawAllowance = baseHalfSpan * 2.0 * ratio
+            let allowance = rawAllowance.isFinite ? rawAllowance : Double.greatestFiniteMagnitude
+            let allowedLo = clampedFinite(candleLo - allowance)
+            let allowedHi = clampedFinite(candleHi + allowance)
             for value in overlayValues where value.isFinite {
                 let clamped = Swift.min(Swift.max(value, allowedLo), allowedHi)
                 lo = Swift.min(lo, clamped)
@@ -217,13 +219,45 @@ public struct PriceRange: Equatable, Sendable {
         return paddedRange(lo: lo, hi: hi)
     }
 
+    private static func clampedFinite(_ value: Double) -> Double {
+        if value.isFinite { return value }
+        return value.sign == .minus ? -Double.greatestFiniteMagnitude : Double.greatestFiniteMagnitude
+    }
+
     private static func paddedRange(lo: Double, hi: Double) -> PriceRange {
-        let span = hi - lo
-        if span > 0 {
-            return PriceRange(min: lo - span * bottomPaddingRatio, max: hi + span * topPaddingRatio)
+        guard lo.isFinite, hi.isFinite else { return PriceRange(min: 0, max: 1) }
+        let orderedLo = Swift.min(lo, hi)
+        let orderedHi = Swift.max(lo, hi)
+        let mid = orderedLo * 0.5 + orderedHi * 0.5
+        let halfSpan = orderedHi * 0.5 - orderedLo * 0.5
+        let flatTolerance = Swift.max(abs(mid) * 1e-9, 1e-12)
+        if halfSpan > flatTolerance * 0.5 {
+            let span = orderedHi - orderedLo
+            if span.isFinite {
+                let rawMin = orderedLo - span * bottomPaddingRatio
+                let rawMax = orderedHi + span * topPaddingRatio
+                let finalMin = rawMin.isFinite ? rawMin : -Double.greatestFiniteMagnitude
+                let finalMax = rawMax.isFinite ? rawMax : Double.greatestFiniteMagnitude
+                return PriceRange(min: finalMin, max: Swift.max(finalMax, finalMin.nextUp))
+            }
+            return PriceRange(min: orderedLo, max: orderedHi)
         }
-        let pad = Swift.max(abs(lo) * bottomPaddingRatio, 1e-6)
-        return PriceRange(min: lo - pad, max: hi + pad)
+        let rawPad = Swift.max(abs(mid) * bottomPaddingRatio, 1e-6)
+        let pad = rawPad.isFinite ? rawPad : Double.greatestFiniteMagnitude * bottomPaddingRatio
+        var finalMin = mid - pad
+        var finalMax = mid + pad
+        if !finalMin.isFinite { finalMin = -Double.greatestFiniteMagnitude }
+        if !finalMax.isFinite { finalMax = Double.greatestFiniteMagnitude }
+        if finalMin >= finalMax {
+            if finalMax >= Double.greatestFiniteMagnitude {
+                finalMax = Double.greatestFiniteMagnitude
+                finalMin = Swift.min(orderedLo, finalMax * (1.0 - bottomPaddingRatio))
+            } else {
+                finalMin = -Double.greatestFiniteMagnitude
+                finalMax = Swift.max(orderedHi, finalMin * (1.0 - bottomPaddingRatio))
+            }
+        }
+        return PriceRange(min: finalMin, max: finalMax)
     }
 }
 

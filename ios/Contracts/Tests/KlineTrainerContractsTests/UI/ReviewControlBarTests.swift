@@ -46,4 +46,19 @@ struct ReviewControlBarTests {
         let c = ReviewControlBarContent(showsJumpToEnd: false, price: 10)
         #expect(c.buttons.map(\.title) == ["下一根"])
     }
+
+    @Test("priceLabel 极端有限价走科学记数，负值或非有限走 —")
+    func priceLabelExtremeAndInvalid() {
+        #expect(ReviewControlBarContent(showsJumpToEnd: true, price: 1e306).priceLabel == "下单价 ¥ 1.00e+306")
+        #expect(ReviewControlBarContent(showsJumpToEnd: false, price: -5).priceLabel == "下单价 —")
+        #expect(ReviewControlBarContent(showsJumpToEnd: false, price: .nan).priceLabel == "下单价 —")
+        #expect(
+            ReviewControlBarContent(
+                showsJumpToEnd: false,
+                price: 1e306,
+                chartSkin: .grafana,
+                copySanitizationMode: .neutralTerms
+            ).priceLabel == "参考价 1.00e+306"
+        )
+    }
 }

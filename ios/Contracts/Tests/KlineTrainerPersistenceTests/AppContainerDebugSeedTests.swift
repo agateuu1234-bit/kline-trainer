@@ -270,5 +270,120 @@ struct AppContainerDebugSeedTests {
         await restartedContainer.router.loadHome()
         #expect(restartedContainer.router.homeContent.availableCacheCount == firstCacheCount)
     }
+
+    @Test("v1BlockedReceiptRecheck：首个 finalize 命中回执读取故障并进入只读阻塞态，随后 recheck 核对真库已入账记录并解锁")
+    func v1BlockedReceiptRecheck_blocksAndRecoversViaRealReceipt() async throws {
+        let (cfg, dir) = try makeConfig()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let c = try AppContainer(
+            config: cfg,
+            debugSeedFixtures: true,
+            debugLedgerScenario: .v1BlockedReceiptRecheck
+        )
+        await c.router.loadHome()
+        #expect(c.router.homeContent.isResuming == true)
+
+        await c.router.continueTraining()
+        let training = try #require(c.router.activeTraining)
+        #expect(training.lifecycle.canMutateActiveSession == true)
+
+        do {
+            _ = try await training.lifecycle.finalizeForSettlement()
+            Issue.record("首次 finalize 应抛出注入的回执不确定故障并进入阻塞态")
+        } catch {
+            // Expected injected fault on first attempt
+        }
+
+        #expect(training.lifecycle.isFinalizeBlockedPendingReconciliation == true)
+        #expect(training.lifecycle.canMutateActiveSession == false)
+
+        let matchedId = try #require(try await training.lifecycle.recheckPendingFinalizeReceipt())
+        #expect(matchedId > 0)
+        #expect(training.lifecycle.isFinalizeBlockedPendingReconciliation == false)
+        let persisted = try c.db.listRecords(limit: nil)
+        #expect(persisted.contains(where: { $0.id == matchedId }))
+    }
+
+    @Test("v1DisplayOverflow：有效 .m1 极端盯市价触发真实 unavailable 与百分比溢出展示 — ，推进后恢复有限值")
+    func v1DisplayOverflow_rendersRealDashAndRecoversOnNextTick() async throws {
+        let (cfg, dir) = try makeConfig()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let c = try AppContainer(
+            config: cfg,
+            debugSeedFixtures: true,
+            debugLedgerScenario: .v1DisplayOverflow
+        )
+        await c.router.loadHome()
+        #expect(c.router.homeContent.isResuming == true)
+
+        await c.router.continueTraining()
+        let training = try #require(c.router.activeTraining)
+        let engine = training.lifecycle.engine
+        #expect(engine.currentEquityValuation == .unavailable)
+
+        let overflowTopBar = TrainingTopBarContent(
+            totalCapital: engine.currentTotalCapital,
+            initialCapital: engine.initialCapital,
+            averageCost: engine.position.averageCost,
+            shares: engine.position.shares,
+            returnRate: engine.returnRate,
+            positionTier: engine.availablePositionTier,
+            stockName: nil,
+            stockCode: nil
+        )
+        #expect(overflowTopBar.totalCapital == "—")
+        #expect(overflowTopBar.sessionPnLAmount == "—")
+        #expect(overflowTopBar.sessionPnLPercent == "—")
+        #expect(overflowTopBar.returnRate == "—")
+        #expect(overflowTopBar.position == "仓位 —")
+        #expect(overflowTopBar.positionShort == "—")
+        #expect(overflowTopBar.sharesText == "200")
+        #expect(overflowTopBar.holdingCostPerShare == "10.13")
+
+        #expect(engine.hasFiniteTradeValuation == false)
+        let actionBar = TradeActionBarContent(price: engine.currentPrice)
+        #expect(actionBar.priceLabel == "下单价 ¥ 1.00e+306")
+
+        let ctxBlocked = TrainingKeyboardShortcutContext(
+            canAdvance: engine.flow.canAdvance() && training.lifecycle.canMutateActiveSession,
+            canBuySell: engine.flow.canBuySell() && training.lifecycle.canMutateActiveSession,
+            canBuy: engine.buyEnabled && training.lifecycle.canMutateActiveSession && engine.hasFiniteTradeValuation,
+            canSell: engine.sellEnabled && training.lifecycle.canMutateActiveSession && engine.hasFiniteTradeValuation,
+            paneMode: engine.paneMode,
+            isTradeBoxOpen: false,
+            hasCrosshair: false,
+            isDrawingActive: false,
+            isTextInputActive: false,
+            hasBlockingModalOrAlert: false
+        )
+        #expect(TrainingKeyboardShortcutPolicy.resolveAction(key: .character("b"), modifiers: [], context: ctxBlocked) == nil)
+        #expect(TrainingKeyboardShortcutPolicy.resolveAction(key: .character("s"), modifiers: [], context: ctxBlocked) == nil)
+        #expect(TrainingKeyboardShortcutPolicy.resolveAction(key: .space, modifiers: [], context: ctxBlocked) == .holdOrObserve)
+
+        let beforeShares = engine.position.shares
+        let beforeCash = engine.cashBalance
+        let fullSellResult = engine.sell(panel: .upper, shares: beforeShares)
+        if case .success = fullSellResult {
+            Issue.record("1e306 全卖溢出报价不得成交或变更持仓")
+        }
+        #expect(engine.position.shares == beforeShares)
+        #expect(engine.cashBalance == beforeCash)
+
+        engine.holdOrObserve(panel: .upper)
+        guard case .finite(let recoveredTotal) = engine.currentEquityValuation else {
+            Issue.record("推进到正常 K 线后估值应恢复为 .finite")
+            return
+        }
+        #expect(recoveredTotal.isFinite && recoveredTotal > 0)
+        #expect(engine.hasFiniteTradeValuation == true)
+        #expect(engine.availablePositionTier == 1)
+
+        #expect(engine.forceCloseManually() == true)
+        let recordId = try #require(try await training.lifecycle.finalizeForSettlement())
+        let record = try #require(try c.db.listRecords(limit: nil).first(where: { $0.id == recordId }))
+        let settlement = SettlementContent(record: record)
+        #expect(settlement.profitAmount == "¥ 158.91")
+        #expect(settlement.totalCapital == "¥ 10,158.91")
+    }
 }
 #endif

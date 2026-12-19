@@ -1,5 +1,7 @@
 // Kline Trainer Swift Contracts — Unified In-Memory Ledger Fake (Task 3 / Spec §3.5)
 
+#if DEBUG
+
 import Foundation
 
 /// 单一权威内存账本状态：供 InMemoryRecordRepository 与 InMemorySessionFinalizationPort 共享，
@@ -10,10 +12,11 @@ public final class InMemoryAppLedger: @unchecked Sendable {
     var nextEpochId: Int64 = 2
     var nextEpochNumber: Int = 2
     var records: [Int64: TrainingRecord] = [:]
-    private var ops: [Int64: [TradeOperation]] = [:]
-    private var drawings: [Int64: [DrawingObject]] = [:]
-    private var nextRecordId: Int64 = 1
-    private var keyed: [String: Int64] = [:]
+    var ops: [Int64: [TradeOperation]] = [:]
+    var drawings: [Int64: [DrawingObject]] = [:]
+    var nextRecordId: Int64 = 1
+    var keyed: [String: Int64] = [:]
+    var digests: [Int64: String] = [:]
     var authoritativeBalance: Double
     var _corruptActiveEpochForTesting = false
 
@@ -45,11 +48,13 @@ public final class InMemoryAppLedger: @unchecked Sendable {
         settingsDAO: (any SettingsDAO)? = nil
     ) {
         lock.lock()
-        defer { lock.unlock() }
         self.pendingRepo = pending
         self.replayRepo = replay
         self.reviewRepo = review
         self.settingsDAO = settingsDAO
+        lock.unlock()
+        pending?.attachLedger(self)
+        replay?.attachLedger(self)
     }
 
     public func activeEpoch() -> TrainingEpoch {
@@ -88,13 +93,22 @@ public final class InMemoryAppLedger: @unchecked Sendable {
         }
     }
 
-    private func sortedRecordsLocked(epochId: Int64? = nil) -> [TrainingRecord] {
+    func activeEpochBalanceLocked() throws -> Double {
+        _ = try activeEpochLocked()
+        guard authoritativeBalance.isFinite, authoritativeBalance >= 0 else {
+            throw AppError.persistence(.dbCorrupted)
+        }
+        return authoritativeBalance
+    }
+
+    private func sortedRecordsLocked(epochId: Int64? = nil) throws -> [TrainingRecord] {
         let filtered = epochId.map { eid in records.values.filter { $0.epochId == eid } }
             ?? Array(records.values)
-        return filtered.sorted { a, b in
+        let sorted = filtered.sorted { a, b in
             if a.createdAt != b.createdAt { return a.createdAt > b.createdAt }
             return (a.id ?? 0) > (b.id ?? 0)
         }
+        return try sorted.map { try decodeStoredRecordLocked($0, sanitizeLegacyFees: true) }
     }
 
     private func statisticsLocked(for epoch: TrainingEpoch) throws -> EpochStatistics {
@@ -102,14 +116,10 @@ public final class InMemoryAppLedger: @unchecked Sendable {
         let wins = recs.filter { $0.profit > 0 }.count
         let capital: Double
         if epoch.isActive {
-            guard authoritativeBalance.isFinite, authoritativeBalance >= 0 else {
-                throw AppError.persistence(.dbCorrupted)
-            }
-            capital = authoritativeBalance
-        } else if let last = recs.last,
-                  last.totalCapital.isFinite, last.totalCapital >= 0,
-                  last.profit.isFinite, (last.totalCapital + last.profit).isFinite {
-            capital = max(0, last.totalCapital + last.profit)
+            capital = try activeEpochBalanceLocked()
+        } else if let last = recs.last {
+            let decoded = try decodeStoredRecordLocked(last, sanitizeLegacyFees: true)
+            capital = try decoded.resolvedClosingCash()
         } else {
             capital = epoch.initialCapital
         }
@@ -123,6 +133,12 @@ public final class InMemoryAppLedger: @unchecked Sendable {
         ops opsIn: [TradeOperation],
         drawings drawingsIn: [DrawingObject]
     ) throws -> Int64 {
+        guard rec.writerVersion == nil, rec.closingCash == nil else {
+            throw AppError.internalError(
+                module: "P4-Record",
+                detail: "ordinary insertRecord cannot set v1 writerVersion or closingCash"
+            )
+        }
         lock.lock()
         defer { lock.unlock() }
         let resolvedEpochId: Int64
@@ -143,36 +159,49 @@ public final class InMemoryAppLedger: @unchecked Sendable {
             startYear: rec.startYear, startMonth: rec.startMonth,
             totalCapital: rec.totalCapital, profit: rec.profit, returnRate: rec.returnRate,
             maxDrawdown: rec.maxDrawdown, buyCount: rec.buyCount, sellCount: rec.sellCount,
-            feeSnapshot: rec.feeSnapshot, finalTick: rec.finalTick
-        ).withEpoch(id: resolvedEpochId, revision: rec.epochRevision)
+            feeSnapshot: rec.feeSnapshot, finalTick: rec.finalTick,
+            closingCash: nil, writerVersion: nil
+        ).withEpoch(id: resolvedEpochId, revision: nil)
         records[id] = stored
         ops[id] = opsIn
-        drawings[id] = drawingsIn
+        drawings[id] = remintedDrawingsLocked(drawingsIn)
         return id
     }
 
-    func listRecords(limit: Int?) -> [TrainingRecord] {
+    func listRecords(limit: Int?) throws -> [TrainingRecord] {
         lock.lock()
         defer { lock.unlock() }
-        let sorted = sortedRecordsLocked()
+        let sorted = try sortedRecordsLocked()
         if let limit, limit >= 0 { return Array(sorted.prefix(limit)) }
         return sorted
     }
 
     func loadRecordBundle(id: Int64) throws -> (TrainingRecord, [TradeOperation], [DrawingObject]) {
-        lock.lock()
-        defer { lock.unlock() }
-        guard let r = records[id] else { throw AppError.persistence(.dbCorrupted) }
-        return (r, ops[id] ?? [], drawings[id] ?? [])
+        try loadRecordBundle(id: id, sanitizeLegacyFees: true)
     }
 
-    func statistics() -> (totalCount: Int, winCount: Int, currentCapital: Double) {
+    func loadRecordBundleRawFees(id: Int64) throws -> (TrainingRecord, [TradeOperation], [DrawingObject]) {
+        try loadRecordBundle(id: id, sanitizeLegacyFees: false)
+    }
+
+    private func loadRecordBundle(
+        id: Int64,
+        sanitizeLegacyFees: Bool
+    ) throws -> (TrainingRecord, [TradeOperation], [DrawingObject]) {
         lock.lock()
         defer { lock.unlock() }
-        let sorted = sortedRecordsLocked()
-        let wins = sorted.filter { $0.profit > 0 }.count
-        let cap = sorted.first.map { $0.totalCapital + $0.profit } ?? 0
-        return (sorted.count, wins, cap)
+        guard let raw = records[id] else { throw AppError.persistence(.dbCorrupted) }
+        let decoded = try decodeStoredRecordLocked(raw, sanitizeLegacyFees: sanitizeLegacyFees)
+        return (decoded, ops[id] ?? [], drawings[id] ?? [])
+    }
+
+    func statistics() throws -> (totalCount: Int, winCount: Int, currentCapital: Double) {
+        lock.lock()
+        defer { lock.unlock() }
+        let wins = records.values.filter { $0.profit > 0 }.count
+        let last = records.values.max { ($0.id ?? 0) < ($1.id ?? 0) }
+        let cap = try last.map { try decodeStoredRecordLocked($0, sanitizeLegacyFees: true).resolvedClosingCash() } ?? 0
+        return (records.count, wins, cap)
     }
 
     func loadTradeOperations(recordIds: [Int64]) -> [Int64: [TradeOperation]] {
@@ -185,76 +214,7 @@ public final class InMemoryAppLedger: @unchecked Sendable {
         return result
     }
 
-    // MARK: - Finalization (T1)
-
-    func finalizeSession(
-        record: TrainingRecord,
-        ops opsIn: [TradeOperation],
-        drawings drawingsIn: [DrawingObject],
-        sessionKey: String,
-        pending: InMemoryPendingTrainingRepository
-    ) throws -> (id: Int64, totalCapital: Double) {
-        let pendingKey = try pending.loadPending()?.sessionKey
-        let result = try finalizeLocked(
-            record: record, ops: opsIn, drawings: drawingsIn, sessionKey: sessionKey
-        )
-        if pendingKey == sessionKey {
-            try pending.clearPending()
-        }
-        return result
-    }
-
-    private func finalizeLocked(
-        record: TrainingRecord,
-        ops opsIn: [TradeOperation],
-        drawings drawingsIn: [DrawingObject],
-        sessionKey: String
-    ) throws -> (id: Int64, totalCapital: Double) {
-        lock.lock()
-        defer { lock.unlock() }
-        if let existing = keyed[sessionKey] {
-            guard authoritativeBalance.isFinite, authoritativeBalance >= 0 else {
-                throw AppError.persistence(.dbCorrupted)
-            }
-            return (existing, authoritativeBalance)
-        }
-        let active = try activeEpochLocked()
-        guard record.epochId == active.id, record.epochRevision == active.revision else {
-            throw AppError.internalError(module: "P4-Epoch", detail: "stale or unbound epoch settlement")
-        }
-        guard authoritativeBalance.isFinite, authoritativeBalance >= 0 else {
-            throw AppError.persistence(.dbCorrupted)
-        }
-        guard authoritativeBalance > 0 else {
-            throw AppError.trade(.insufficientCash)
-        }
-        guard LedgerNumericBounds.openingCapitalMatches(record.totalCapital, expected: authoritativeBalance),
-              record.profit.isFinite,
-              (authoritativeBalance + record.profit).isFinite else {
-            throw AppError.internalError(
-                module: "P4-Epoch",
-                detail: "opening capital drift (\(record.totalCapital) != \(authoritativeBalance))"
-            )
-        }
-        let id = nextRecordId
-        nextRecordId += 1
-        let stored = TrainingRecord(
-            id: id, trainingSetFilename: record.trainingSetFilename,
-            trainingSetSchemaVersion: record.trainingSetSchemaVersion, createdAt: record.createdAt,
-            stockCode: record.stockCode, stockName: record.stockName,
-            startYear: record.startYear, startMonth: record.startMonth,
-            totalCapital: record.totalCapital, profit: record.profit, returnRate: record.returnRate,
-            maxDrawdown: record.maxDrawdown, buyCount: record.buyCount, sellCount: record.sellCount,
-            feeSnapshot: record.feeSnapshot, finalTick: record.finalTick
-        ).withEpoch(id: active.id, revision: active.revision)
-        records[id] = stored
-        ops[id] = opsIn
-        drawings[id] = drawingsIn
-        let nextCap = max(0, authoritativeBalance + record.profit)
-        authoritativeBalance = nextCap
-        keyed[sessionKey] = id
-        return (id, nextCap)
-    }
+    // MARK: - Finalization (implemented in InMemoryAppLedger+Finalization.swift)
 
     // MARK: - EpochRepository Support
 
@@ -279,7 +239,7 @@ public final class InMemoryAppLedger: @unchecked Sendable {
 
     public func listRecords(epochId: Int64, limit: Int?) throws -> [TrainingRecord] {
         lock.lock(); defer { lock.unlock() }
-        let sorted = sortedRecordsLocked(epochId: epochId)
+        let sorted = try sortedRecordsLocked(epochId: epochId)
         if let limit, limit >= 0 { return Array(sorted.prefix(limit)) }
         return sorted
     }
@@ -315,9 +275,9 @@ public final class InMemoryAppLedger: @unchecked Sendable {
         defer { lock.unlock() }
         let epochList = sortedEpochsLocked()
         let active = try activeEpochLocked()
-        let activeRecs = sortedRecordsLocked(epochId: active.id)
+        let activeRecs = try sortedRecordsLocked(epochId: active.id)
         let activeStats = try statisticsLocked(for: active)
-        let allRecs = sortedRecordsLocked()
+        let allRecs = try sortedRecordsLocked()
         return EpochLedgerSnapshot(
             epochs: epochList,
             activeEpoch: active,
@@ -376,6 +336,7 @@ public final class InMemoryAppLedger: @unchecked Sendable {
                 records.removeValue(forKey: rid)
                 ops.removeValue(forKey: rid)
                 drawings.removeValue(forKey: rid)
+                digests.removeValue(forKey: rid)
             }
             keyed = keyed.filter { !deletedIdSet.contains($0.value) }
             epochs.removeValue(forKey: id)
@@ -384,9 +345,11 @@ public final class InMemoryAppLedger: @unchecked Sendable {
             reviewRef = reviewRepo
         }
         for rid in removedIds {
-            try? replayRef?.clearReplay(ifRecordId: rid)
+            replayRef?.clearReplayForDeletedRecord(recordId: rid)
             try? reviewRef?.clearWorking(recordId: rid)
             try? reviewRef?.clearSaved(recordId: rid)
         }
     }
 }
+
+#endif

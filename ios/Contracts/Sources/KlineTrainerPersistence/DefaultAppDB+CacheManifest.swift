@@ -64,6 +64,38 @@ extension DefaultAppDB: CacheManifestDAO {
         }
     }
 
+    public func isProtectedBoundRepairEligible(
+        logicalFilename: String,
+        schemaVersion: Int,
+        expectedSha256: String,
+        activeReaderSha256s: Set<String>
+    ) throws -> Bool {
+        try performRead {
+            try CacheManifestDAOImpl.isProtectedBoundRepairEligible(
+                $0,
+                logicalFilename: logicalFilename,
+                schemaVersion: schemaVersion,
+                expectedSha256: expectedSha256,
+                activeReaderSha256s: activeReaderSha256s
+            )
+        }
+    }
+
+    public func repairProtectedCorruptPublication(
+        _ candidate: CachePublishCandidate,
+        activeReaderSha256s: Set<String>,
+        staleCorruptRelPath: String?
+    ) throws -> CachePublishCommitResult {
+        try performWrite {
+            try CacheManifestDAOImpl.repairProtectedCorruptPublication(
+                $0,
+                candidate: candidate,
+                activeReaderSha256s: activeReaderSha256s,
+                staleCorruptRelPath: staleCorruptRelPath
+            )
+        }
+    }
+
     public func retractRejectedLease(
         trainingSetId: Int,
         leaseId: String,

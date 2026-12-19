@@ -4,7 +4,13 @@ from __future__ import annotations
 from typing import Any, Literal
 import unicodedata
 
-from pydantic import Field, model_validator
+from pydantic import (
+    Field,
+    SerializerFunctionWrapHandler,
+    StrictStr,
+    model_serializer,
+    model_validator,
+)
 
 from .sync_settled_models import (
     INT32_MAX,
@@ -294,9 +300,18 @@ class _PendingBasePayload(SyncSettledBaseModel):
     drawingDefaultStyle: DrawingDefaultStylePayload | None = None
     periodPaneStateRaw: str | None = None
     unknownFieldsRaw: str | None = None
+    writerVersion: StrictInt | None = Field(default=None)
 
     @model_validator(mode="after")
     def _validate_shared_pending(self) -> _PendingBasePayload:
+        if self.writerVersion not in (None, 1):
+            raise SyncError(422, "validation_error", "writerVersion must be null or 1")
+        if self.writerVersion == 1 and self.trainingSetSchemaVersion != 3:
+            raise SyncError(
+                422,
+                "validation_error",
+                "writerVersion=1 requires trainingSetSchemaVersion=3",
+            )
         if self.trainingSetFilename != self.trainingSetFilename.strip():
             raise SyncError(
                 422,
@@ -314,6 +329,18 @@ class _PendingBasePayload(SyncSettledBaseModel):
                 self.unknownFieldsRaw, field_name="unknownFieldsRaw"
             )
         return self
+
+    @model_serializer(mode="wrap")
+    def _serialize_selectively(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        data = handler(self)
+        # Omit ONLY None optional v1 fields so legacy pending digests stay unchanged while keeping
+        # explicit null fields (drawingDefaultStyle, periodPaneStateRaw, unknownFieldsRaw, ...).
+        if isinstance(data, dict):
+            if self.writerVersion is None:
+                data.pop("writerVersion", None)
+            if isinstance(self, PendingReplayPayload) and self.replaySessionKey is None:
+                data.pop("replaySessionKey", None)
+        return data
 
 
 class PendingTrainingPayload(_PendingBasePayload):
@@ -337,6 +364,21 @@ class PendingTrainingPayload(_PendingBasePayload):
 
 class PendingReplayPayload(_PendingBasePayload):
     recordClientId: CanonicalUUID
+    replaySessionKey: StrictStr | None = Field(default=None)
+
+    @model_validator(mode="after")
+    def _validate_replay_specific(self) -> PendingReplayPayload:
+        if self.replaySessionKey is not None:
+            check_clean_string(self.replaySessionKey, context="replaySessionKey")
+            if len(self.replaySessionKey.strip()) == 0:
+                raise SyncError(422, "validation_error", "replaySessionKey must be non-empty")
+        elif self.writerVersion == 1:
+            raise SyncError(
+                422,
+                "validation_error",
+                "writerVersion=1 requires non-empty replaySessionKey",
+            )
+        return self
 
 
 PendingStatePayload = PendingTrainingPayload | PendingReplayPayload

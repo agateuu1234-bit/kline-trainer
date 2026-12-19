@@ -1,5 +1,5 @@
 {
-  "contractVersion": "1.25",
+  "contractVersion": "1.26",
   "payloadVersion": 1,
   "uax29Vectors": [
     {"text": "क्ष", "expectedCount": 1},

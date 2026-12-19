@@ -184,7 +184,7 @@ struct SettlementContentTests {
         #expect(neg.returnRateDirection == .loss)
     }
 
-    @Test("非有限值（NaN / +Inf / -Inf）防御性回退为零值与中性状态")
+    @Test("非有限值（NaN / +Inf / -Inf）安全展示为 — 与中性状态")
     func nonFiniteInputsHandledSafely() {
         for bad in [Double.nan, .infinity, -.infinity] {
             let c = SettlementContent(record: makeRecord(
@@ -193,12 +193,12 @@ struct SettlementContentTests {
                 returnRate: bad,
                 maxDrawdown: bad
             ))
-            #expect(c.profitAmount == "¥ 0.00")
+            #expect(c.profitAmount == "—")
             #expect(c.profitDirection == .flat)
-            #expect(c.returnRate == "0.00%")
+            #expect(c.returnRate == "—")
             #expect(c.returnRateDirection == .flat)
-            #expect(c.totalCapital == "¥ 0.00")
-            #expect(c.maxDrawdown == "0.00%")
+            #expect(c.totalCapital == "—")
+            #expect(c.maxDrawdown == "—")
             #expect(c.drawdownRiskLevel == .low)
             #expect(c.drawdownBarProgress == 0.0)
         }
@@ -280,7 +280,7 @@ struct SettlementContentTests {
         #expect(bankrupt.totalCapital == "¥ 0.00")
 
         let badProfit = SettlementContent(record: makeRecord(id: 44, totalCapital: 1_000_000.00, profit: .nan))
-        #expect(badProfit.totalCapital == "¥ 0.00")
+        #expect(badProfit.totalCapital == "—")
     }
 
     @Test("Replay 模式（id == nil）：再次训练练习、提示横幅、保留本局起始资金标签")
@@ -370,5 +370,46 @@ struct SettlementContentTests {
         let c2 = SettlementContent(record: makeRecord())
         #expect(c1 == c2)
         let _: any Sendable = c1
+    }
+
+    @Test("v1 精确台账半美分舍入一致性：10000 开局 + 158.905... 收益与结余同向 .halfUp 对齐为 ¥ 158.91 / ¥ 10,158.91")
+    func v1HalfCentRoundingReconcilesWithOpeningCapital() throws {
+        let opening = 10_000.0
+        let buyNotional = 200.0 * 10.10
+        let cashAfterBuy = opening - (buyNotional + 5.0)
+        let sellNotional = 200.0 * 10.95
+        let sellProceeds = sellNotional - 5.0 - sellNotional * 0.0005
+        let closing = cashAfterBuy + sellProceeds
+        let profit = closing - opening
+        let rate = profit / opening
+
+        // 原始存储代数必须严格精确不变
+        #expect(closing - opening == profit)
+
+        let v1Record = TrainingRecord(
+            id: 1,
+            trainingSetFilename: "fixture.sqlite",
+            trainingSetSchemaVersion: 3,
+            createdAt: 1_700_000_000,
+            stockCode: "900001",
+            stockName: "合成测试标",
+            startYear: 2021,
+            startMonth: 8,
+            totalCapital: opening,
+            profit: profit,
+            returnRate: rate,
+            maxDrawdown: -0.0187,
+            buyCount: 1,
+            sellCount: 1,
+            feeSnapshot: FeeSnapshot(commissionRate: 0.0001, minCommissionEnabled: true),
+            finalTick: 120,
+            closingCash: closing,
+            writerVersion: LedgerWriterVersion.v1ExactCash
+        ).withEpoch(id: 1, revision: 1)
+        #expect(try v1Record.resolvedClosingCash() == closing)
+
+        let content = SettlementContent(record: v1Record)
+        #expect(content.profitAmount == "¥ 158.91")
+        #expect(content.totalCapital == "¥ 10,158.91")
     }
 }

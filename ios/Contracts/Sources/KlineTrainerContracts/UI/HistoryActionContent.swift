@@ -12,6 +12,24 @@
 
 import Foundation
 
+public enum HistoryReplayActionState: Equatable, Sendable {
+    case cleanRestart
+    case resumable
+    case corrupt(reason: String, casToken: PendingSlotCASToken)
+}
+
+public struct HistoryReplaySheetPresentation: Equatable, Sendable {
+    public let reviewTitle: String
+    public let showsDiagnosticCard: Bool
+    public let diagnosticTitle: String?
+    public let diagnosticReason: String?
+    public let casPrefix: String?
+    public let allowsResumeReplay: Bool
+    public let allowsCleanReplay: Bool
+    public let allowsRestartReplay: Bool
+    public let allowsDiscardCorruptReplay: Bool
+}
+
 public struct HistoryActionContent: Equatable, Sendable {
     public let title: String             // "贵州茅台（600519）"
     public let stockName: String         // "贵州茅台"
@@ -59,9 +77,9 @@ public struct HistoryActionContent: Equatable, Sendable {
         return "\(dateTime) · 起点 \(startMonthText)"
     }
 
-    /// §4.3：无正负号、POSIX 千分位、保留 2 位小数并省略整元 `.00`；非有限值兜底 `"¥0"`。
+    /// §4.3：无正负号、POSIX 千分位、保留 2 位小数并省略整元 `.00`；非有限值返回 `"—"`。
     static func formatCompactUnsignedProfit(_ profit: Double) -> String {
-        guard profit.isFinite else { return "¥0" }
+        guard profit.isFinite else { return "—" }
         let magnitude = abs(profit)
         guard magnitude > 0 else { return "¥0" }
         let formatter = NumberFormatter()
@@ -70,6 +88,7 @@ public struct HistoryActionContent: Equatable, Sendable {
         formatter.usesGroupingSeparator = true
         formatter.groupingSeparator = ","
         formatter.decimalSeparator = "."
+        formatter.roundingMode = .halfUp
         formatter.minimumFractionDigits = 2
         formatter.maximumFractionDigits = 2
         let raw = formatter.string(from: NSNumber(value: magnitude)) ?? String(format: "%.2f", magnitude)
@@ -85,11 +104,11 @@ public struct HistoryActionContent: Equatable, Sendable {
         return .zero
     }
 
-    /// §4.3：无符号最大回撤百分比，非有限值兜底 `"0.00%"`。
+    /// §4.3：无符号最大回撤百分比，非有限值或溢出返回 `"—"`。
     static func formatUnsignedMaxDrawdown(_ maxDrawdown: Double) -> String {
-        guard maxDrawdown.isFinite else { return "0.00%" }
+        guard maxDrawdown.isFinite else { return "—" }
         let percent = abs(maxDrawdown) * 100
-        guard percent.isFinite else { return "0.00%" }
+        guard percent.isFinite else { return "—" }
         return String(format: "%.2f%%", percent)
     }
 }

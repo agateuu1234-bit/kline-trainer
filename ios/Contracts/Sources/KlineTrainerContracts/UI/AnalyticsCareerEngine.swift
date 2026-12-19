@@ -17,9 +17,9 @@ internal enum AnalyticsCareerEngine {
                       record.totalCapital.isFinite,
                       record.totalCapital >= 0,
                       record.profit.isFinite,
-                      (record.totalCapital + record.profit).isFinite,
                       record.returnRate.isFinite,
-                      record.maxDrawdown.isFinite else {
+                      record.maxDrawdown.isFinite,
+                      (try? record.resolvedClosingCash()) != nil else {
                     return nil
                 }
                 return (id: id, record: record)
@@ -119,12 +119,19 @@ internal enum AnalyticsCareerEngine {
         var brokenSeqs: Set<Int> = []
         for (offset, item) in indexed.enumerated() {
             let record = item.record
-            let isBroken = !LedgerNumericBounds.openingCapitalMatches(record.totalCapital, expected: canonical)
-            if isBroken {
-                if offset > 0 {
-                    brokenSeqs.insert(item.seq)
-                }
-                canonical = max(0, record.totalCapital + record.profit)
+            let isV1 = record.writerVersion == LedgerWriterVersion.v1ExactCash
+            let matchesCanonical = isV1
+                ? LedgerNumericBounds.exactOpeningCapitalMatches(record.totalCapital, expected: canonical)
+                : LedgerNumericBounds.openingCapitalMatches(record.totalCapital, expected: canonical)
+            let isBroken = !matchesCanonical
+            if isBroken, offset > 0 {
+                brokenSeqs.insert(item.seq)
+            }
+            if isV1, let resolved = try? record.resolvedClosingCash() {
+                canonical = resolved
+            } else if isBroken {
+                canonical = (try? record.resolvedClosingCash())
+                    ?? max(0, record.totalCapital + record.profit)
             } else {
                 canonical = max(0, canonical + record.profit)
             }
@@ -144,10 +151,14 @@ internal enum AnalyticsCareerEngine {
             sliced: sliced,
             range: range,
             startCapital: startCapital,
-            options: options
+            options: options,
+            discontinuitySequences: discontinuitySequences
         )
-        let cumRate = startCapital > 0 ? totalProfit / startCapital : 0
-        let cumSign: ProfitSign = startCapital > 0 ? AnalyticsFormatting.profitSign(totalProfit) : .zero
+        let cumRate: Double = {
+            guard totalProfit.isFinite else { return .nan }
+            return startCapital > 0 ? totalProfit / startCapital : 0
+        }()
+        let cumSign: ProfitSign = (startCapital > 0 && totalProfit.isFinite) ? AnalyticsFormatting.profitSign(totalProfit) : .zero
         let (winRate, profitFactorText, expectancy) = computeCapitalKPIs(sliced: sliced, totalProfit: totalProfit)
         let (baselineY, points, hasAnyGap) = buildCapitalCurve(
             sliced: sliced,
@@ -193,9 +204,9 @@ internal enum AnalyticsCareerEngine {
         sliced: [AnalyticsIndexedRecord],
         range: AnalyticsRange,
         startCapital: Double,
-        options: AnalyticsBuildOptions
+        options: AnalyticsBuildOptions,
+        discontinuitySequences: Set<Int>
     ) -> (totalProfit: Double, anchoredBalance: Double?) {
-        let rawProfit = sliced.reduce(0.0) { $0 + $1.record.profit }
         if range == .all,
            let initial = options.epochInitialCapital, initial.isFinite, initial > 0,
            let auth = options.authoritativeBalance, auth.isFinite, auth >= 0 {
@@ -204,9 +215,75 @@ internal enum AnalyticsCareerEngine {
                 return (delta, auth)
             }
         }
-        let safeProfit = rawProfit.isFinite ? rawProfit : 0
-        _ = startCapital
-        return (safeProfit, nil)
+        let ordered = sliced.sorted { $0.id < $1.id }
+        let netProfit = foldSegmentedNetProfit(
+            records: ordered.map(\.record),
+            initialCapital: startCapital,
+            explicitBreaks: Set(ordered.enumerated().compactMap { idx, item in
+                (idx > 0 && discontinuitySequences.contains(item.seq)) ? idx : nil
+            })
+        )
+        return (netProfit, nil)
+    }
+
+    static func foldSegmentedNetProfit(
+        records: [TrainingRecord],
+        initialCapital: Double,
+        explicitBreaks: Set<Int>? = nil
+    ) -> Double {
+        guard !records.isEmpty else { return 0 }
+        var segments: [(opening: Double, items: [TrainingRecord])] = []
+        var canonical = (initialCapital.isFinite && initialCapital > 0) ? initialCapital : records[0].totalCapital
+        var currentOpening = (initialCapital.isFinite && initialCapital > 0) ? initialCapital : records[0].totalCapital
+        var currentItems: [TrainingRecord] = []
+
+        for (idx, record) in records.enumerated() {
+            let isV1 = record.writerVersion == LedgerWriterVersion.v1ExactCash
+            let broken: Bool
+            if let explicitBreaks {
+                broken = explicitBreaks.contains(idx)
+            } else if idx == 0 {
+                broken = false
+            } else {
+                broken = !(isV1
+                    ? LedgerNumericBounds.exactOpeningCapitalMatches(record.totalCapital, expected: canonical)
+                    : LedgerNumericBounds.openingCapitalMatches(record.totalCapital, expected: canonical))
+            }
+            if broken && !currentItems.isEmpty {
+                segments.append((opening: currentOpening, items: currentItems))
+                currentOpening = record.totalCapital
+                currentItems = [record]
+            } else {
+                currentItems.append(record)
+            }
+            if isV1, let resolved = try? record.resolvedClosingCash() {
+                canonical = resolved
+            } else if broken {
+                canonical = (try? record.resolvedClosingCash())
+                    ?? max(0, record.totalCapital + record.profit)
+            } else {
+                canonical = max(0, canonical + record.profit)
+            }
+        }
+        if !currentItems.isEmpty {
+            segments.append((opening: currentOpening, items: currentItems))
+        }
+
+        var totalProfit = 0.0
+        for segment in segments {
+            let containsV1 = segment.items.contains { $0.writerVersion == LedgerWriterVersion.v1ExactCash }
+            let segProfit: Double
+            if containsV1, let last = segment.items.last {
+                let closing = (try? last.resolvedClosingCash())
+                    ?? max(0, last.totalCapital + last.profit)
+                segProfit = closing - segment.opening
+            } else {
+                segProfit = segment.items.reduce(0.0) { $0 + ($1.profit.isFinite ? $1.profit : 0) }
+            }
+            guard segProfit.isFinite else { return .nan }
+            totalProfit += segProfit
+        }
+        return totalProfit.isFinite ? totalProfit : .nan
     }
 
     private static func computeCapitalKPIs(
@@ -220,7 +297,7 @@ internal enum AnalyticsCareerEngine {
         let avgWin = wins.isEmpty ? 0 : wins.reduce(0.0) { $0 + $1.record.profit } / Double(wins.count)
         let avgLoss = losses.isEmpty ? 0 : abs(losses.reduce(0.0) { $0 + $1.record.profit } / Double(losses.count))
         let pf = (avgWin > 0 && avgLoss > 0) ? String(format: "%.2f", avgWin / avgLoss) : "—"
-        return (winRate, pf, totalProfit / Double(count))
+        return (winRate, pf, totalProfit.isFinite ? (totalProfit / Double(count)) : .nan)
     }
 
     private static func buildCapitalCurve(
@@ -229,8 +306,15 @@ internal enum AnalyticsCareerEngine {
         anchoredEndBalance: Double?,
         discontinuitySequences: Set<Int>
     ) -> (baselineY: Double, points: [AnalyticsEquityPoint], hasAnyGap: Bool) {
-        let count = sliced.count
-        var settledValues = sliced.map { max(0, $0.record.totalCapital + $0.record.profit) }
+        let ordered = sliced.sorted { $0.id < $1.id }
+        let count = ordered.count
+        var settledValues = ordered.map { item -> Double in
+            let r = item.record
+            if let closing = try? r.resolvedClosingCash() {
+                return closing
+            }
+            return max(0, r.totalCapital + r.profit)
+        }
         if let anchoredEndBalance, anchoredEndBalance.isFinite, anchoredEndBalance >= 0, !settledValues.isEmpty {
             settledValues[settledValues.count - 1] = anchoredEndBalance
         }
@@ -246,7 +330,7 @@ internal enum AnalyticsCareerEngine {
         let baselineY = isFlat ? 0.5 : (startCapital - minV) / span
 
         var hasAnyGap = false
-        let points = sliced.enumerated().map { idx, item in
+        let points = ordered.enumerated().map { idx, item in
             let settled = settledValues[idx]
             let x = count == 1 ? 0.5 : Double(idx) / Double(count - 1)
             let y = isFlat ? 0.5 : (settled - minV) / span

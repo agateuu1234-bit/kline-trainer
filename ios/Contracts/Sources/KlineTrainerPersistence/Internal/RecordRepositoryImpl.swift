@@ -9,13 +9,31 @@ enum RecordRepositoryImpl {
     static func insertRecord(_ db: Database, record: TrainingRecord,
                              ops: [TradeOperation],
                              drawings: [DrawingObject],
-                             sessionKey: String? = nil) throws -> Int64 {
+                             sessionKey: String? = nil,
+                             settlementRequestDigest: String? = nil) throws -> Int64 {
+        if sessionKey == nil, record.writerVersion != nil || record.closingCash != nil {
+            throw AppError.internalError(
+                module: "P4-Record",
+                detail: "ordinary insertRecord cannot set v1 writerVersion or closingCash"
+            )
+        }
         // §4.7c 幂等锚：同 key 已入库（前次事务已 commit）→ no-op 返已存 id，不重插 ops/drawings。
         // 单写者 DatabaseQueue + 事务内查询无 race；UNIQUE index 兜底逻辑漏洞（漏判 → SQLITE_CONSTRAINT）。
         if let key = sessionKey,
            let existing = try Int64.fetchOne(db, sql:
                "SELECT id FROM training_records WHERE session_key = ?", arguments: [key]) {
             return existing
+        }
+        let isV1 = record.writerVersion == LedgerWriterVersion.v1ExactCash
+        let hasV14Columns = try db.columns(in: "training_records").contains { $0.name == "writer_version" }
+        if isV1 {
+            guard hasV14Columns,
+                  sessionKey != nil,
+                  isValidDigestHex(settlementRequestDigest),
+                  record.closingCash != nil,
+                  record.epochRevision != nil else {
+                throw AppError.internalError(module: "P4-Record", detail: "incomplete v1 record payload")
+            }
         }
         let epochId: Int64
         if let requested = record.epochId {
@@ -24,23 +42,14 @@ enum RecordRepositoryImpl {
         } else {
             epochId = try EpochRepositoryImpl.activeEpoch(db).id
         }
-        let feeJSON = try jsonEncode(record.feeSnapshot)
-        try db.execute(sql: """
-            INSERT INTO training_records
-              (training_set_filename, training_set_schema_version, created_at, stock_code, stock_name,
-               start_year, start_month, total_capital, profit, return_rate,
-               max_drawdown, buy_count, sell_count, fee_snapshot, final_tick, session_key,
-               epoch_id)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """, arguments: [
-                record.trainingSetFilename, record.trainingSetSchemaVersion, record.createdAt,
-                record.stockCode, record.stockName,
-                record.startYear, record.startMonth,
-                record.totalCapital, record.profit, record.returnRate,
-                record.maxDrawdown, record.buyCount, record.sellCount,
-                feeJSON, record.finalTick, sessionKey,
-                epochId
-            ])
+        try insertRecordRow(
+            db,
+            record: record,
+            epochId: epochId,
+            sessionKey: sessionKey,
+            settlementRequestDigest: settlementRequestDigest,
+            hasV14Columns: hasV14Columns
+        )
         let recordId = db.lastInsertedRowID
 
         for op in ops {
@@ -114,16 +123,26 @@ enum RecordRepositoryImpl {
         return try rows.map { try recordFromRow($0) }
     }
 
-    static func loadRecordBundle(_ db: Database, id: Int64) throws
-        -> (TrainingRecord, [TradeOperation], [DrawingObject])
-    {
+    static func loadRecordBundle(_ db: Database, id: Int64) throws -> (TrainingRecord, [TradeOperation], [DrawingObject]) {
+        try loadRecordBundle(db, id: id, sanitizeLegacyFees: true)
+    }
+
+    static func loadRecordBundleRawFees(_ db: Database, id: Int64) throws -> (TrainingRecord, [TradeOperation], [DrawingObject]) {
+        try loadRecordBundle(db, id: id, sanitizeLegacyFees: false)
+    }
+
+    static func loadRecordBundle(
+        _ db: Database,
+        id: Int64,
+        sanitizeLegacyFees: Bool
+    ) throws -> (TrainingRecord, [TradeOperation], [DrawingObject]) {
         guard let recRow = try Row.fetchOne(db, sql:
             "SELECT * FROM training_records WHERE id = ?", arguments: [id])
         else {
             // record 不存在：caller 编程错误（id 应来自 insertRecord 返回 / listRecords）
             throw AppError.persistence(.dbCorrupted)
         }
-        let record = try recordFromRow(recRow)
+        let record = try recordFromRow(recRow, sanitizeLegacyFees: sanitizeLegacyFees)
 
         let opRows = try Row.fetchAll(db, sql:
             "SELECT * FROM trade_operations WHERE record_id = ? ORDER BY id ASC", arguments: [id])
@@ -169,16 +188,15 @@ enum RecordRepositoryImpl {
         let total = try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM training_records") ?? 0
         let wins = try Int.fetchOne(db, sql:
             "SELECT COUNT(*) FROM training_records WHERE profit > 0") ?? 0
-        // currentCapital：最后一条（按 created_at DESC, id DESC）的 total_capital + profit
-        // R1 修订（codex med-1）：加 id DESC tiebreak 防同毫秒并列
-        let cap: Double = try Row.fetchOne(db, sql: """
-            SELECT total_capital, profit FROM training_records
-            ORDER BY created_at DESC, id DESC LIMIT 1
-            """).map { row in
-            let tc: Double = row["total_capital"]
-            let p: Double = row["profit"]
-            return tc + p
-        } ?? 0
+        // 因果提交序（id DESC）取最后提交记录，经 resolvedClosingCash() 解析精确余额
+        let lastRow = try Row.fetchOne(db, sql: "SELECT * FROM training_records ORDER BY id DESC LIMIT 1")
+        let cap: Double
+        if let lastRow {
+            let record = try recordFromRow(lastRow)
+            cap = try record.resolvedClosingCash()
+        } else {
+            cap = 0
+        }
         return (total, wins, cap)
     }
 
@@ -192,23 +210,136 @@ enum RecordRepositoryImpl {
 
     // MARK: - Row → Model
 
-    static func recordFromRow(_ row: Row) throws -> TrainingRecord {
+    static func recordFromRow(_ row: Row, sanitizeLegacyFees: Bool = true) throws -> TrainingRecord {
         let feeJSON: String = row["fee_snapshot"]
-        let fee: FeeSnapshot = try jsonDecode(feeJSON, as: FeeSnapshot.self)
-            .sanitizedForLegacyCorruption()  // WB-1：清除 legacy 负/非有限 commissionRate
-        let epochId: Int64? = row["epoch_id"]
-        let schemaVersion: Int = row["training_set_schema_version"] ?? 2
-        return TrainingRecord(
-            id: row["id"], trainingSetFilename: row["training_set_filename"],
-            trainingSetSchemaVersion: schemaVersion,
-            createdAt: row["created_at"],
-            stockCode: row["stock_code"], stockName: row["stock_name"],
-            startYear: row["start_year"], startMonth: row["start_month"],
-            totalCapital: row["total_capital"], profit: row["profit"],
-            returnRate: row["return_rate"], maxDrawdown: row["max_drawdown"],
-            buyCount: row["buy_count"], sellCount: row["sell_count"],
-            feeSnapshot: fee, finalTick: row["final_tick"]
-        ).withEpoch(id: epochId, revision: nil)
+        let decodedFee: FeeSnapshot = try jsonDecode(feeJSON, as: FeeSnapshot.self)
+        let epochId: Int64? = row.hasColumn("epoch_id") ? row["epoch_id"] : nil
+        let schemaVersion: Int = row.hasColumn("training_set_schema_version")
+            ? (row["training_set_schema_version"] ?? 2) : 2
+        let writerVersion = row.hasColumn("writer_version") ? try optionalTypedInt(row["writer_version"]) : nil
+        let closingCash = row.hasColumn("closing_cash") ? try optionalTypedDouble(row["closing_cash"]) : nil
+        let epochRevision = row.hasColumn("epoch_revision") ? try optionalTypedInt64(row["epoch_revision"]) : nil
+        let digest = row.hasColumn("settlement_request_digest")
+            ? try optionalTypedString(row["settlement_request_digest"]) : nil
+        let totalCapital: Double = row["total_capital"]
+        let profit: Double = row["profit"]
+        let returnRate: Double = row["return_rate"]
+        let maxDrawdown: Double = row["max_drawdown"]
+
+        switch writerVersion {
+        case LedgerWriterVersion.v1ExactCash:
+            guard closingCash != nil,
+                  epochRevision != nil,
+                  isValidDigestHex(digest),
+                  decodedFee.commissionRate.isFinite,
+                  decodedFee.commissionRate >= 0 else {
+                throw AppError.persistence(.dbCorrupted)
+            }
+            let record = TrainingRecord(
+                id: row["id"], trainingSetFilename: row["training_set_filename"],
+                trainingSetSchemaVersion: schemaVersion, createdAt: row["created_at"],
+                stockCode: row["stock_code"], stockName: row["stock_name"],
+                startYear: row["start_year"], startMonth: row["start_month"],
+                totalCapital: totalCapital, profit: profit, returnRate: returnRate,
+                maxDrawdown: maxDrawdown, buyCount: row["buy_count"], sellCount: row["sell_count"],
+                feeSnapshot: decodedFee, finalTick: row["final_tick"],
+                closingCash: closingCash, writerVersion: writerVersion
+            ).withEpoch(id: epochId, revision: epochRevision)
+            _ = try record.resolvedClosingCash()
+            return record
+        case nil:
+            guard closingCash == nil, epochRevision == nil, digest == nil,
+                  totalCapital.isFinite, profit.isFinite, returnRate.isFinite, maxDrawdown.isFinite else {
+                throw AppError.persistence(.dbCorrupted)
+            }
+            let fee = sanitizeLegacyFees ? decodedFee.sanitizedForLegacyCorruption() : decodedFee
+            return TrainingRecord(
+                id: row["id"], trainingSetFilename: row["training_set_filename"],
+                trainingSetSchemaVersion: schemaVersion, createdAt: row["created_at"],
+                stockCode: row["stock_code"], stockName: row["stock_name"],
+                startYear: row["start_year"], startMonth: row["start_month"],
+                totalCapital: totalCapital, profit: profit, returnRate: returnRate,
+                maxDrawdown: maxDrawdown, buyCount: row["buy_count"], sellCount: row["sell_count"],
+                feeSnapshot: fee, finalTick: row["final_tick"],
+                closingCash: nil, writerVersion: nil
+            ).withEpoch(id: epochId, revision: nil)
+        default:
+            throw AppError.persistence(.dbCorrupted)
+        }
+    }
+
+    static func isValidDigestHex(_ value: String?) -> Bool {
+        guard let value, value.count == 64 else { return false }
+        return value.utf8.allSatisfy { ($0 >= 48 && $0 <= 57) || ($0 >= 97 && $0 <= 102) }
+    }
+
+    private static func insertRecordRow(
+        _ db: Database,
+        record: TrainingRecord,
+        epochId: Int64,
+        sessionKey: String?,
+        settlementRequestDigest: String?,
+        hasV14Columns: Bool
+    ) throws {
+        let feeJSON = try jsonEncode(record.feeSnapshot)
+        if hasV14Columns {
+            let isV1 = record.writerVersion == LedgerWriterVersion.v1ExactCash
+            try db.execute(sql: """
+                INSERT INTO training_records
+                  (training_set_filename, training_set_schema_version, created_at, stock_code, stock_name,
+                   start_year, start_month, total_capital, profit, return_rate,
+                   max_drawdown, buy_count, sell_count, fee_snapshot, final_tick, session_key,
+                   epoch_id, closing_cash, writer_version, epoch_revision, settlement_request_digest)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """, arguments: [
+                    record.trainingSetFilename, record.trainingSetSchemaVersion, record.createdAt,
+                    record.stockCode, record.stockName, record.startYear, record.startMonth,
+                    record.totalCapital, record.profit, record.returnRate, record.maxDrawdown,
+                    record.buyCount, record.sellCount, feeJSON, record.finalTick, sessionKey, epochId,
+                    isV1 ? record.closingCash : nil,
+                    isV1 ? LedgerWriterVersion.v1ExactCash : nil,
+                    isV1 ? record.epochRevision : nil,
+                    isV1 ? settlementRequestDigest : nil
+                ])
+        } else {
+            try db.execute(sql: """
+                INSERT INTO training_records
+                  (training_set_filename, training_set_schema_version, created_at, stock_code, stock_name,
+                   start_year, start_month, total_capital, profit, return_rate,
+                   max_drawdown, buy_count, sell_count, fee_snapshot, final_tick, session_key,
+                   epoch_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """, arguments: [
+                    record.trainingSetFilename, record.trainingSetSchemaVersion, record.createdAt,
+                    record.stockCode, record.stockName, record.startYear, record.startMonth,
+                    record.totalCapital, record.profit, record.returnRate, record.maxDrawdown,
+                    record.buyCount, record.sellCount, feeJSON, record.finalTick, sessionKey, epochId
+                ])
+        }
+    }
+
+    static func optionalTypedInt(_ dbValue: DatabaseValue) throws -> Int? {
+        guard !dbValue.isNull else { return nil }
+        guard let parsed = Int.fromDatabaseValue(dbValue) else { throw AppError.persistence(.dbCorrupted) }
+        return parsed
+    }
+
+    static func optionalTypedInt64(_ dbValue: DatabaseValue) throws -> Int64? {
+        guard !dbValue.isNull else { return nil }
+        guard let parsed = Int64.fromDatabaseValue(dbValue) else { throw AppError.persistence(.dbCorrupted) }
+        return parsed
+    }
+
+    static func optionalTypedDouble(_ dbValue: DatabaseValue) throws -> Double? {
+        guard !dbValue.isNull else { return nil }
+        guard let parsed = Double.fromDatabaseValue(dbValue) else { throw AppError.persistence(.dbCorrupted) }
+        return parsed
+    }
+
+    static func optionalTypedString(_ dbValue: DatabaseValue) throws -> String? {
+        guard !dbValue.isNull else { return nil }
+        guard let parsed = String.fromDatabaseValue(dbValue) else { throw AppError.persistence(.dbCorrupted) }
+        return parsed
     }
 
     private static func opFromRow(_ row: Row) throws -> TradeOperation {

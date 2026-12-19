@@ -142,6 +142,12 @@ final class InMemoryDBFakesTests: XCTestCase {
             }
             XCTAssertEqual(module, "RecordRepository")
         }
+        XCTAssertThrowsError(try BareRepo().loadRecordBundleRawFees(id: 1)) { err in
+            guard case AppError.internalError(let module, _) = err else {
+                XCTFail("expected .internalError, got \(err)"); return
+            }
+            XCTAssertEqual(module, "RecordRepository")
+        }
     }
 
     // MARK: - InMemoryPendingTrainingRepository

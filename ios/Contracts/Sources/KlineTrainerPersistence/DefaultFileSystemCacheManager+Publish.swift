@@ -66,7 +66,22 @@ extension DefaultFileSystemCacheManager: CachePublicationPort {
         let sha256: String
         let byteSize: Int64
         let fileMeta: TrainingSetMeta
+        let hasValidCandles: Bool
         let stagingURL: URL
+    }
+
+    private struct VerifiedStagedSQLite {
+        let schemaVersion: Int
+        let meta: TrainingSetMeta
+        let hasValidCandles: Bool
+    }
+
+    private struct StagedPhysicalResolution {
+        let relPath: String
+        let resolvedURL: URL
+        let movedNewCanonicalFile: Bool
+        let usedProtectedRepair: Bool
+        let staleCorruptRelPath: String?
     }
 
     func publishCore(
@@ -99,7 +114,7 @@ extension DefaultFileSystemCacheManager: CachePublicationPort {
             }
         }
 
-        let (schemaVersion, fileMeta) = try verifyStagedSQLite(
+        let verifiedStage = try verifyStagedSQLite(
             stagingURL: stagingURL,
             expectedLeaseSchemaVersion: expectedLeaseSchemaVersion
         )
@@ -120,10 +135,11 @@ extension DefaultFileSystemCacheManager: CachePublicationPort {
 
         let prepared = PreparedPublication(
             logicalFilename: logicalFilename,
-            schemaVersion: schemaVersion,
+            schemaVersion: verifiedStage.schemaVersion,
             sha256: sha256,
             byteSize: byteSize,
-            fileMeta: fileMeta,
+            fileMeta: verifiedStage.meta,
+            hasValidCandles: verifiedStage.hasValidCandles,
             stagingURL: stagingURL
         )
 
@@ -165,6 +181,7 @@ extension DefaultFileSystemCacheManager: CachePublicationPort {
 
             let resolved = try resolveAndStagePhysicalObjectLocked(
                 prepared: prepared,
+                existingBinding: existingBinding,
                 stagingCleanupNeeded: &stagingCleanupNeeded
             )
 
@@ -196,11 +213,19 @@ extension DefaultFileSystemCacheManager: CachePublicationPort {
 
             let commitResult: CachePublishCommitResult
             do {
-                commitResult = try manifestStore.commitPublication(
-                    candidate,
-                    allowLegacyPromotion: allowLegacyPromotion,
-                    activeReaderSha256s: activeReaderShaSetLocked()
-                )
+                if resolved.usedProtectedRepair {
+                    commitResult = try manifestStore.repairProtectedCorruptPublication(
+                        candidate,
+                        activeReaderSha256s: activeReaderShaSetLocked(),
+                        staleCorruptRelPath: resolved.staleCorruptRelPath
+                    )
+                } else {
+                    commitResult = try manifestStore.commitPublication(
+                        candidate,
+                        allowLegacyPromotion: allowLegacyPromotion,
+                        activeReaderSha256s: activeReaderShaSetLocked()
+                    )
+                }
             } catch {
                 if resolved.movedNewCanonicalFile {
                     _ = try? CacheSHA256.unlinkIfExists(at: resolved.resolvedURL)
@@ -241,7 +266,7 @@ extension DefaultFileSystemCacheManager: CachePublicationPort {
     private func verifyStagedSQLite(
         stagingURL: URL,
         expectedLeaseSchemaVersion: Int?
-    ) throws -> (schemaVersion: Int, meta: TrainingSetMeta) {
+    ) throws -> VerifiedStagedSQLite {
         let reader = try dbFactory.openAndVerify(
             file: stagingURL,
             supportedSchemaVersions: SUPPORTED_TRAINING_SET_SCHEMA_VERSIONS
@@ -254,7 +279,20 @@ extension DefaultFileSystemCacheManager: CachePublicationPort {
             ))
         }
         let meta = try reader.loadMeta()
-        return (reader.schemaVersion, meta)
+        let hasValidCandles: Bool
+        if let allCandles = try? reader.loadAllCandles(),
+           let (_, atomic) = TrainingSetPeriodSemantics.resolveAtomicCandles(in: allCandles),
+           let last = atomic.last,
+           last.endGlobalIndex >= 0 {
+            hasValidCandles = true
+        } else {
+            hasValidCandles = false
+        }
+        return VerifiedStagedSQLite(
+            schemaVersion: reader.schemaVersion,
+            meta: meta,
+            hasValidCandles: hasValidCandles
+        )
     }
 
     private func evaluateLegacyPromotionIfNeededLocked(
@@ -300,68 +338,166 @@ extension DefaultFileSystemCacheManager: CachePublicationPort {
 
     private func resolveAndStagePhysicalObjectLocked(
         prepared: PreparedPublication,
+        existingBinding: CacheBindingRecord?,
         stagingCleanupNeeded: inout Bool
-    ) throws -> (relPath: String, resolvedURL: URL, movedNewCanonicalFile: Bool) {
+    ) throws -> StagedPhysicalResolution {
+        let canonicalRelPath = "objects/\(prepared.sha256).sqlite"
         if let existingObj = try manifestStore.fetchObject(sha256: prepared.sha256) {
             let existingURL = try CacheSHA256.resolveSafeCacheChild(
                 cacheRoot: cacheRoot,
                 relPath: existingObj.storageRelPath
             )
-            if verifyObjectOnDiskLocked(
+            let existingState = try revalidateDiskFileLocked(
                 fileURL: existingURL,
                 expectedSchemaVersion: existingObj.schemaVersion,
-                expectedSha256: prepared.sha256
-            ) {
-                return (existingObj.storageRelPath, existingURL, false)
-            }
-            if activeReaderCounts[prepared.sha256, default: 0] > 0 {
-                throw AppError.internalError(
-                    module: "P5-cache",
-                    detail: "existing cache object is missing/corrupt while active readers hold lease"
-                )
-            }
-            let retired = try manifestStore.retireCorruptOrMissingObject(
-                sha256: prepared.sha256,
-                activeReaderSha256s: activeReaderShaSetLocked()
+                expectedSha256: prepared.sha256,
+                dbFactory: dbFactory
             )
-            guard retired else {
+            switch existingState {
+            case .healthyMatchingDigest:
+                return StagedPhysicalResolution(
+                    relPath: existingObj.storageRelPath,
+                    resolvedURL: existingURL,
+                    movedNewCanonicalFile: false,
+                    usedProtectedRepair: false,
+                    staleCorruptRelPath: nil
+                )
+            case .healthyWrongDigest:
                 throw AppError.internalError(
                     module: "P5-cache",
-                    detail: "existing cache object is missing/corrupt and protected"
+                    detail: "healthy wrong-digest object cannot be overwritten or retired"
                 )
+            case .missingFile, .confirmedCorrupt:
+                guard activeReaderCounts[prepared.sha256, default: 0] == 0 else {
+                    throw AppError.internalError(
+                        module: "P5-cache",
+                        detail: "existing cache object is missing/corrupt while active readers hold lease"
+                    )
+                }
+                let retired = try manifestStore.retireCorruptOrMissingObject(
+                    sha256: prepared.sha256,
+                    activeReaderSha256s: activeReaderShaSetLocked()
+                )
+                if !retired {
+                    try validateProtectedRepairPreflightLocked(
+                        prepared: prepared,
+                        existingBinding: existingBinding,
+                        existingObj: existingObj
+                    )
+                    let staleCorrupt = (existingObj.storageRelPath != canonicalRelPath && existingState == .confirmedCorrupt)
+                        ? existingObj.storageRelPath
+                        : nil
+                    return try stageCanonicalPhysicalObjectLocked(
+                        prepared: prepared,
+                        useProtectedRepair: true,
+                        staleCorruptRelPath: staleCorrupt,
+                        stagingCleanupNeeded: &stagingCleanupNeeded
+                    )
+                }
+            }
+        } else if let existingBinding,
+                  existingBinding.schemaVersion == 3,
+                  existingBinding.bindingState == .bound,
+                  !existingBinding.isInstalled {
+            guard prepared.hasValidCandles else {
+                throw AppError.persistence(.dbCorrupted)
             }
         }
 
+        return try stageCanonicalPhysicalObjectLocked(
+            prepared: prepared,
+            useProtectedRepair: false,
+            staleCorruptRelPath: nil,
+            stagingCleanupNeeded: &stagingCleanupNeeded
+        )
+    }
+
+    private func validateProtectedRepairPreflightLocked(
+        prepared: PreparedPublication,
+        existingBinding: CacheBindingRecord?,
+        existingObj: CacheObjectRecord
+    ) throws {
+        guard let existingBinding,
+              existingBinding.bindingState == .bound,
+              existingBinding.boundSha256 == prepared.sha256,
+              existingBinding.schemaVersion == 3,
+              existingObj.schemaVersion == 3,
+              prepared.schemaVersion == 3,
+              prepared.hasValidCandles,
+              prepared.fileMeta.stockCode == existingObj.stockCode,
+              try manifestStore.isProtectedBoundRepairEligible(
+                  logicalFilename: prepared.logicalFilename,
+                  schemaVersion: prepared.schemaVersion,
+                  expectedSha256: prepared.sha256,
+                  activeReaderSha256s: activeReaderShaSetLocked()
+              ) else {
+            throw AppError.internalError(
+                module: "P5-cache",
+                detail: "existing cache object is missing/corrupt and protected"
+            )
+        }
+    }
+
+    private func stageCanonicalPhysicalObjectLocked(
+        prepared: PreparedPublication,
+        useProtectedRepair: Bool,
+        staleCorruptRelPath: String?,
+        stagingCleanupNeeded: inout Bool
+    ) throws -> StagedPhysicalResolution {
         let canonicalRelPath = "objects/\(prepared.sha256).sqlite"
         let canonicalURL = try CacheSHA256.resolveSafeCacheChild(
             cacheRoot: cacheRoot,
             relPath: canonicalRelPath
         )
-        if FileManager.default.fileExists(atPath: canonicalURL.path) {
-            if verifyObjectOnDiskLocked(
-                fileURL: canonicalURL,
-                expectedSchemaVersion: prepared.schemaVersion,
-                expectedSha256: prepared.sha256
-            ) {
-                try invokeCrashHookLocked(.afterObjectMoveBeforeCommit)
-                return (canonicalRelPath, canonicalURL, false)
+        let canonicalState = try revalidateDiskFileLocked(
+            fileURL: canonicalURL,
+            expectedSchemaVersion: prepared.schemaVersion,
+            expectedSha256: prepared.sha256,
+            dbFactory: dbFactory
+        )
+        switch canonicalState {
+        case .healthyMatchingDigest:
+            try invokeCrashHookLocked(.afterObjectMoveBeforeCommit)
+            return StagedPhysicalResolution(
+                relPath: canonicalRelPath,
+                resolvedURL: canonicalURL,
+                movedNewCanonicalFile: false,
+                usedProtectedRepair: useProtectedRepair,
+                staleCorruptRelPath: staleCorruptRelPath
+            )
+        case .healthyWrongDigest:
+            throw AppError.internalError(
+                module: "P5-cache",
+                detail: "healthy wrong-digest canonical object cannot be overwritten"
+            )
+        case .missingFile:
+            do {
+                try FileManager.default.moveItem(at: prepared.stagingURL, to: canonicalURL)
+                stagingCleanupNeeded = false
+            } catch {
+                throw CacheErrorMapping.translate(error)
             }
+        case .confirmedCorrupt:
             if activeReaderCounts[prepared.sha256, default: 0] > 0 {
                 throw AppError.internalError(
                     module: "P5-cache",
                     detail: "corrupt canonical orphan blocked by active reader"
                 )
             }
-            _ = try CacheSHA256.unlinkIfExists(at: canonicalURL)
-        }
-
-        do {
-            try FileManager.default.moveItem(at: prepared.stagingURL, to: canonicalURL)
-            stagingCleanupNeeded = false
-        } catch {
-            throw CacheErrorMapping.translate(error)
+            do {
+                _ = try FileManager.default.replaceItemAt(canonicalURL, withItemAt: prepared.stagingURL)
+                stagingCleanupNeeded = false
+            } catch {
+                throw CacheErrorMapping.translate(error)
+            }
         }
         try invokeCrashHookLocked(.afterObjectMoveBeforeCommit)
-        return (canonicalRelPath, canonicalURL, true)
+        return StagedPhysicalResolution(
+            relPath: canonicalRelPath,
+            resolvedURL: canonicalURL,
+            movedNewCanonicalFile: true,
+            usedProtectedRepair: useProtectedRepair,
+            staleCorruptRelPath: staleCorruptRelPath
+        )
     }
 }

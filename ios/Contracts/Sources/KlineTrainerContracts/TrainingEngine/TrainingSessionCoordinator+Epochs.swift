@@ -107,6 +107,13 @@ extension TrainingSessionCoordinator {
             let startTick = TrainingEngine.startTick(
                 forStartDatetime: loaded.meta.startDatetime, in: loaded.allCandles
             )
+            let ledgerMode: LedgerSemanticMode = (loaded.file.schemaVersion == 3) ? .v3Versioned : .v2Legacy
+            let playableStartTick: Int? = (loaded.file.schemaVersion == 3) ? startTick : nil
+            if ledgerMode == .v3Versioned {
+                guard startTick >= 0, startTick <= loaded.maxTick else {
+                    throw AppError.persistence(.dbCorrupted)
+                }
+            }
             let periodInit = resolvePeriodPaneInit(allCandles: loaded.allCandles)
             let engine = try TrainingEngine.make(
                 .normal(fees: inputs.fees, maxTick: loaded.maxTick),
@@ -123,7 +130,9 @@ extension TrainingSessionCoordinator {
                 initialMultiGridConfig: periodInit.state.multiGridConfig,
                 initialMultiGridWindowStartIndex: periodInit.state.multiGridWindowStartIndex,
                 initialGlobalPeriodOrderBaseline: periodInit.state.globalPeriodOrderBaseline,
-                initialGlobalMultiGridConfigBaseline: periodInit.state.globalMultiGridConfigBaseline
+                initialGlobalMultiGridConfigBaseline: periodInit.state.globalMultiGridConfigBaseline,
+                ledgerMode: ledgerMode,
+                playableStartTick: playableStartTick
             )
             seedDrawingGlobalDefaults(on: engine)
             seedChartIndicatorConfig(on: engine)
@@ -132,6 +141,12 @@ extension TrainingSessionCoordinator {
             setActiveSessionKey(makeSessionKey())
             activeEpochId = inputs.epoch?.id
             activeEpochRevision = inputs.epoch?.revision
+            activeNormalLedgerMode = ledgerMode
+            activeReplaySessionKey = nil
+            activeReplayEffectiveFee = nil
+            activeReplayLedgerMode = .v2Legacy
+            activeReplaySourceRecord = nil
+            lastPendingTrainingDiagnostic = nil
             setActiveRecord(nil)
             resetAutosaveState()
             return engine
@@ -139,6 +154,116 @@ extension TrainingSessionCoordinator {
             inputs.loaded.reader.close()
             throw (error as? AppError) ?? .internalError(module: "E6a", detail: String(describing: error))
         }
+    }
+
+    func resumeSchema3NormalSession(
+        pending: PendingTraining,
+        preDiagnostic: PendingTrainingDiagnostic?
+    ) throws -> TrainingEngine {
+        let (expectedEpoch, expectedOpening, position) = try validateSchema3NormalPrerequisites(
+            pending: pending,
+            preDiagnostic: preDiagnostic
+        )
+        let loaded = try loadSchema3NormalTrainingSet(pending: pending, preDiagnostic: preDiagnostic)
+        do {
+            let resolved = try resolveSchema3NormalResume(
+                pending: pending,
+                position: position,
+                loaded: loaded,
+                expectedEpoch: expectedEpoch,
+                expectedOpening: expectedOpening,
+                diagnostic: preDiagnostic
+            )
+            let engine = try makeResumedNormalEngine(
+                pending: resolved.pending,
+                loaded: loaded,
+                decodedPosition: position,
+                ledgerMode: resolved.mode,
+                playableStartTick: resolved.startTick
+            )
+            activateResumedNormalSession(
+                engine: engine,
+                pending: resolved.pending,
+                loaded: loaded,
+                resumedEpoch: expectedEpoch,
+                ledgerMode: resolved.mode
+            )
+            return engine
+        } catch {
+            loaded.reader.close()
+            lastPendingTrainingDiagnostic = preDiagnostic
+            throw (error as? AppError) ?? .internalError(module: "E6a", detail: String(describing: error))
+        }
+    }
+
+    private func validateSchema3NormalPrerequisites(
+        pending: PendingTraining,
+        preDiagnostic: PendingTrainingDiagnostic?
+    ) throws -> (TrainingEpoch?, Double?, PositionManager) {
+        let expectedEpoch: TrainingEpoch?
+        var expectedOpening: Double?
+        do {
+            expectedEpoch = try validatePendingForResume(pending)
+            if let repo = epochRepo {
+                expectedOpening = try repo.activeBalance()
+            }
+        } catch {
+            lastPendingTrainingDiagnostic = preDiagnostic
+            throw error
+        }
+        do {
+            return (expectedEpoch, expectedOpening, try decodePosition(pending.positionData))
+        } catch {
+            lastPendingTrainingDiagnostic = preDiagnostic
+            throw (error as? AppError) ?? .persistence(.dbCorrupted)
+        }
+    }
+
+    private func loadSchema3NormalTrainingSet(
+        pending: PendingTraining,
+        preDiagnostic: PendingTrainingDiagnostic?
+    ) throws -> LoadedResumeTrainingSet {
+        let loadedOpt: LoadedResumeTrainingSet?
+        do {
+            loadedOpt = try loadTrainingSetForResume(
+                filename: pending.trainingSetFilename,
+                expectedSchemaVersion: 3,
+                purpose: .pendingResume(.normal(sessionKey: pending.sessionKey)),
+                errorModule: "E6a"
+            )
+        } catch {
+            lastPendingTrainingDiagnostic = preDiagnostic
+            throw error
+        }
+        guard let loaded = loadedOpt else {
+            lastPendingTrainingDiagnostic = preDiagnostic
+            throw AppError.persistence(.dbCorrupted)
+        }
+        return loaded
+    }
+
+    func activateResumedNormalSession(
+        engine: TrainingEngine,
+        pending: PendingTraining,
+        loaded: LoadedResumeTrainingSet,
+        resumedEpoch: TrainingEpoch?,
+        ledgerMode: LedgerSemanticMode
+    ) {
+        seedDrawingGlobalDefaults(on: engine)
+        seedChartIndicatorConfig(on: engine)
+        setActiveSessionCore(reader: loaded.reader, engine: engine, file: loaded.file)
+        activeStartedAt = pending.startedAt
+        setActiveSessionKey(pending.sessionKey)
+        activeEpochId = resumedEpoch?.id ?? pending.epochId
+        activeEpochRevision = resumedEpoch?.revision ?? pending.epochRevision
+        activeNormalLedgerMode = ledgerMode
+        activeReplaySessionKey = nil
+        activeReplayEffectiveFee = nil
+        activeReplayLedgerMode = .v2Legacy
+        activeReplaySourceRecord = nil
+        lastPendingTrainingDiagnostic = nil
+        setActiveRecord(nil)
+        resetAutosaveState()
     }
 
     func stampSettlementEpoch(_ record: TrainingRecord) throws -> TrainingRecord {
@@ -185,9 +310,12 @@ extension TrainingSessionCoordinator {
 
     func makeResumedNormalEngine(
         pending: PendingTraining,
-        loaded: LoadedResumeTrainingSet
+        loaded: LoadedResumeTrainingSet,
+        decodedPosition: PositionManager? = nil,
+        ledgerMode: LedgerSemanticMode = .v2Legacy,
+        playableStartTick: Int? = nil
     ) throws -> TrainingEngine {
-        let position = try decodePosition(pending.positionData)
+        let position = try decodedPosition ?? decodePosition(pending.positionData)
         let normalizedLossy = try pending.lossy.normalizedUniqueIds()
         let periodInit = resolvePeriodPaneInit(
             allCandles: loaded.allCandles,
@@ -217,7 +345,9 @@ extension TrainingSessionCoordinator {
             initialMultiGridConfig: periodInit.state.multiGridConfig,
             initialMultiGridWindowStartIndex: periodInit.state.multiGridWindowStartIndex,
             initialGlobalPeriodOrderBaseline: periodInit.state.globalPeriodOrderBaseline,
-            initialGlobalMultiGridConfigBaseline: periodInit.state.globalMultiGridConfigBaseline
+            initialGlobalMultiGridConfigBaseline: periodInit.state.globalMultiGridConfigBaseline,
+            ledgerMode: ledgerMode,
+            playableStartTick: playableStartTick
         )
     }
 }

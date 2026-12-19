@@ -83,12 +83,19 @@ public struct AppRootView: View {
         }
         .overlay {
             if case .history(let record) = router.activeModal {
+                let _ = router.activeReplayProbe
+                let _ = router.homeContent.pendingReplayState
+                let recId = record.id ?? -1
                 HistoryActionSheet(
                     record: record,
-                    hasResumableReplay: router.hasResumableReplay(id: record.id ?? -1),
-                    hasReviewInProgress: router.hasReviewInProgress(id: record.id ?? -1),
-                    onReview: { Task { await router.review(id: record.id ?? -1) } },
-                    onReplay: { Task { await router.replay(id: record.id ?? -1) } },
+                    replayState: router.replayActionState(id: recId),
+                    hasReviewInProgress: router.hasReviewInProgress(id: recId),
+                    onReview: { Task { await router.review(id: recId) } },
+                    onReplay: { Task { await router.replay(id: recId) } },
+                    onRestartReplay: { Task { await router.restartReplay(id: recId) } },
+                    onDiscardCorruptReplay: { token in
+                        Task { await router.discardCorruptPendingReplay(casToken: token) }
+                    },
                     onCancel: { router.activeModal = nil }
                 )
                 .transition(.opacity)
@@ -119,7 +126,9 @@ public struct AppRootView: View {
                     onContinueTraining: { Task { await router.continueTraining() } },
                     onSelectRecord: { id in router.selectRecord(id: id) },
                     onOpenAnalytics: { router.openAnalytics() },
-                    onOpenArchiveHistory: { router.openArchiveHistory() }
+                    onOpenArchiveHistory: { router.openArchiveHistory() },
+                    onDiscardCorruptPending: { token in Task { await router.discardCorruptPendingTraining(casToken: token) } },
+                    onDiscardCorruptReplay: { token in Task { await router.discardCorruptPendingReplay(casToken: token) } }
                 ),
                 settings: HomeSettingsNavigationActions(
                     onOpenSettings: { router.openSettings(route: .root) },

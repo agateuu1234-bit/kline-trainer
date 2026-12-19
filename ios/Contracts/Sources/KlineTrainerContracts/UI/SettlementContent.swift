@@ -115,7 +115,7 @@ public struct SettlementContent: Equatable, Sendable {
         _ value: Double,
         sanitizer: DisplayTextSanitizer = DisplayTextSanitizer()
     ) -> (text: String, direction: Direction) {
-        guard value.isFinite else { return (sanitizer.settlementUnsignedCurrency("0.00"), .flat) }
+        guard value.isFinite else { return ("—", .flat) }
         let body = formatDecimalTwoPlaces(abs(value))
         if body == "0.00" {
             return (sanitizer.settlementUnsignedCurrency("0.00"), .flat)
@@ -126,7 +126,7 @@ public struct SettlementContent: Equatable, Sendable {
     /// 格式化无符号百分比并判定方向；非有限值或四舍五入后为 0.00 一律归一为 `.flat`。
     static func formatUnsignedPercentWithDirection(_ value: Double) -> (text: String, direction: Direction) {
         let scaled = abs(value) * 100
-        guard value.isFinite, scaled.isFinite else { return ("0.00%", .flat) }
+        guard value.isFinite, scaled.isFinite else { return ("—", .flat) }
         let body = String(format: "%.2f", locale: posixLocale, scaled)
         if body == "0.00" {
             return ("0.00%", .flat)
@@ -134,19 +134,18 @@ public struct SettlementContent: Equatable, Sendable {
         return ("\(body)%", value > 0 ? .profit : .loss)
     }
 
-    /// Normal 模式 `TrainingRecord.totalCapital` 存的是本局起始资金，结算后资金 = `max(0, totalCapital + profit)`；
+    /// Normal 模式优先读取权威 `resolvedClosingCash()`；
     /// Replay 模式直接返回起始资金 `record.totalCapital`。
     static func resolvedCapitalValue(for record: TrainingRecord, isReplay: Bool) -> Double {
         if isReplay { return record.totalCapital }
-        guard record.totalCapital.isFinite, record.profit.isFinite else { return .nan }
-        return max(0, record.totalCapital + record.profit)
+        return (try? record.resolvedClosingCash()) ?? .nan
     }
 
     /// 格式化最大回撤绝对百分比，并派生 [0, 1] 风险进度比例与风险档位（档位与显示百分比口径一致）。
     static func formatDrawdown(_ value: Double) -> (text: String, progress: Double, level: DrawdownRiskLevel) {
         let absRate = abs(value)
         let scaled = absRate * 100
-        guard value.isFinite, scaled.isFinite else { return ("0.00%", 0.0, .low) }
+        guard value.isFinite, scaled.isFinite else { return ("—", 0.0, .low) }
         let body = String(format: "%.2f", locale: posixLocale, scaled)
         if body == "0.00" {
             return ("0.00%", 0.0, .low)
@@ -187,6 +186,7 @@ public struct SettlementContent: Equatable, Sendable {
         fmt.usesGroupingSeparator = true
         fmt.groupingSeparator = ","
         fmt.decimalSeparator = "."
+        fmt.roundingMode = .halfUp
         fmt.minimumFractionDigits = 2
         fmt.maximumFractionDigits = 2
         return fmt.string(from: NSNumber(value: absValue)) ?? String(format: "%.2f", locale: posixLocale, absValue)

@@ -307,6 +307,12 @@ enum AppDBMigrations {
             try migrate0013ImmutableCacheManifest(db)
         }
 
+        // 0014：版本化精确账本（v1.25→v1.26）。additive：为 training_records / pending_training /
+        // pending_replay 追加可空版本/身份列并附严格成对 CHECK 与触发器；零历史回填。
+        migrator.registerMigration("0014_v1.26_versioned_ledger") { db in
+            try migrate0014VersionedLedger(db)
+        }
+
         return migrator
     }
 }

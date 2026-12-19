@@ -158,13 +158,11 @@ enum EpochRepositoryImpl {
         if epoch.isActive {
             capital = try authoritativeActiveCapital(db, activeEpoch: epoch)
         } else if let lastRow = try Row.fetchOne(db, sql: """
-            SELECT total_capital, profit FROM training_records
+            SELECT * FROM training_records
             WHERE epoch_id = ? ORDER BY id DESC LIMIT 1
-            """, arguments: [epochId]),
-                  let tc = Double.fromDatabaseValue(lastRow["total_capital"]),
-                  let p = Double.fromDatabaseValue(lastRow["profit"]),
-                  tc.isFinite, tc >= 0, p.isFinite, (tc + p).isFinite {
-            capital = max(0, tc + p)
+            """, arguments: [epochId]) {
+            let lastRecord = try RecordRepositoryImpl.recordFromRow(lastRow)
+            capital = try lastRecord.resolvedClosingCash()
         } else {
             capital = epoch.initialCapital
         }
@@ -201,56 +199,7 @@ enum EpochRepositoryImpl {
         )
     }
 
-    // MARK: - T1 Finalization
-
-    static func finalizeSession(
-        _ db: Database,
-        record: TrainingRecord,
-        ops: [TradeOperation],
-        drawings: [DrawingObject],
-        sessionKey: String
-    ) throws -> (id: Int64, totalCapital: Double) {
-        let existingId = try Int64.fetchOne(
-            db, sql: "SELECT id FROM training_records WHERE session_key = ?", arguments: [sessionKey]
-        )
-        let pendingKey = try String.fetchOne(db, sql: "SELECT session_key FROM pending_training WHERE id = 1")
-        if let existingId {
-            if pendingKey == sessionKey {
-                try PendingTrainingRepositoryImpl.clearPending(db)
-            }
-            let txt = try String.fetchOne(db, sql: "SELECT value FROM settings WHERE key = 'total_capital'")
-            guard let txt, let v = Double(txt), v.isFinite, v >= 0 else {
-                throw AppError.persistence(.dbCorrupted)
-            }
-            return (existingId, v)
-        }
-        let active = try activeEpoch(db)
-        guard record.epochId == active.id, record.epochRevision == active.revision else {
-            throw AppError.internalError(module: "P4-Epoch", detail: "stale or unbound epoch settlement")
-        }
-        let canonicalOpening = try authoritativeActiveCapital(db, activeEpoch: active)
-        guard canonicalOpening > 0 else {
-            throw AppError.trade(.insufficientCash)
-        }
-        guard LedgerNumericBounds.openingCapitalMatches(record.totalCapital, expected: canonicalOpening),
-              record.profit.isFinite,
-              (canonicalOpening + record.profit).isFinite else {
-            throw AppError.internalError(
-                module: "P4-Epoch",
-                detail: "opening capital drift (\(record.totalCapital) != \(canonicalOpening))"
-            )
-        }
-        let id = try RecordRepositoryImpl.insertRecord(
-            db, record: record, ops: ops, drawings: drawings, sessionKey: sessionKey
-        )
-        if pendingKey == sessionKey {
-            try PendingTrainingRepositoryImpl.clearPending(db)
-        }
-        let authoritativeCapital = max(0, canonicalOpening + record.profit)
-        try SettingsDAOImpl.setTotalCapital(db, authoritativeCapital)
-        try db.execute(sql: "UPDATE training_epoch_sequence SET allows_missing_total_capital = 0 WHERE id = 1")
-        return (id, authoritativeCapital)
-    }
+    // MARK: - T1 Finalization & Receipt Reconciliation (implemented in EpochRepositoryImpl+Finalization.swift)
 
     // MARK: - T2 Resets & Repair
 

@@ -12,6 +12,13 @@ public enum ProfitSign: Equatable, Sendable {
     case positive, negative, zero
 }
 
+/// Home 待恢复/待重投单槽状态（schema3 损坏时展示诊断原因与精确 CAS，不静默回退）。
+public enum PendingSlotDisplayState: Equatable, Sendable {
+    case empty
+    case resumable
+    case corrupt(reason: String, casToken: PendingSlotCASToken)
+}
+
 /// 历史列表筛选状态（§4.1.1）。
 public enum HomeHistoryFilter: String, Equatable, Sendable, CaseIterable {
     case all
@@ -63,17 +70,24 @@ public struct HomeSessionContext: Equatable, Sendable {
     public let hasCachedSets: Bool
     public let replaySlotRecordId: Int64?
     public let reviewMarkers: [Int64: ReviewMarker]
+    public let pendingTrainingState: PendingSlotDisplayState
+    public let pendingReplayState: PendingSlotDisplayState
 
     public init(
         hasPending: Bool,
         hasCachedSets: Bool,
         replaySlotRecordId: Int64?,
-        reviewMarkers: [Int64: ReviewMarker]
+        reviewMarkers: [Int64: ReviewMarker],
+        pendingTrainingState: PendingSlotDisplayState? = nil,
+        pendingReplayState: PendingSlotDisplayState = .empty
     ) {
-        self.hasPending = hasPending
+        let resolvedTraining = pendingTrainingState ?? (hasPending ? .resumable : .empty)
+        self.hasPending = (resolvedTraining == .resumable)
         self.hasCachedSets = hasCachedSets
         self.replaySlotRecordId = replaySlotRecordId
         self.reviewMarkers = reviewMarkers
+        self.pendingTrainingState = resolvedTraining
+        self.pendingReplayState = pendingReplayState
     }
 }
 
@@ -127,6 +141,8 @@ public struct HomeContent: Equatable, Sendable {
     public let primaryActionLabel: String
     public let primaryActionSubtitle: String
     public let isResuming: Bool
+    public let pendingTrainingState: PendingSlotDisplayState
+    public let pendingReplayState: PendingSlotDisplayState
     public let hasCachedSets: Bool
     public let availableCacheCount: Int
     public let cachePillText: String
@@ -169,16 +185,27 @@ public struct HomeContent: Equatable, Sendable {
         self.cumulativeReturnSign = hero.capitalMetrics.returnSign
 
         let cacheCount = max(0, options.availableCacheCount ?? (sessionContext.hasCachedSets ? 1 : 0))
-        self.isResuming = sessionContext.hasPending
+        self.pendingTrainingState = sessionContext.pendingTrainingState
+        self.pendingReplayState = sessionContext.pendingReplayState
+        self.isResuming = (sessionContext.pendingTrainingState == .resumable)
         self.hasCachedSets = sessionContext.hasCachedSets
         self.availableCacheCount = cacheCount
         self.cachePillText = cacheCount > 0 ? "\(cacheCount) 组可用" : "无缓存"
-        self.primaryActionLabel = sessionContext.hasPending ? "继续训练" : "开始训练"
-        self.primaryActionSubtitle = Self.resolvePrimaryActionSubtitle(
-            isResuming: sessionContext.hasPending,
-            hasCachedSets: sessionContext.hasCachedSets,
-            availableCacheCount: cacheCount)
-        self.shouldShowEmptyCacheGuide = !sessionContext.hasPending && !sessionContext.hasCachedSets
+        switch sessionContext.pendingTrainingState {
+        case .resumable:
+            self.primaryActionLabel = "继续训练"
+            self.primaryActionSubtitle = Self.anonymousResumeSubtitle
+        case .corrupt(let reason, _):
+            self.primaryActionLabel = "待恢复存档异常"
+            self.primaryActionSubtitle = DisplayTextSanitizer.sanitize(reason)
+        case .empty:
+            self.primaryActionLabel = "开始训练"
+            self.primaryActionSubtitle = Self.resolvePrimaryActionSubtitle(
+                isResuming: false,
+                hasCachedSets: sessionContext.hasCachedSets,
+                availableCacheCount: cacheCount)
+        }
+        self.shouldShowEmptyCacheGuide = (sessionContext.pendingTrainingState == .empty) && !sessionContext.hasCachedSets
         self.hasConfigError = options.hasConfigError
 
         self.sparkline = HomeSparkline.build(from: records)
@@ -238,7 +265,7 @@ public struct HomeContent: Equatable, Sendable {
         configuredCapital: Double,
         initialCapital: Double
     ) -> HeroDisplayMetrics {
-        guard isBalanceAvailable else {
+        guard isBalanceAvailable, configuredCapital.isFinite, initialCapital.isFinite else {
             return HeroDisplayMetrics(
                 totalCapital: "—",
                 capitalMetrics: CapitalMetrics(deltaText: "—", deltaSign: .zero, returnText: "—", returnSign: .zero)
@@ -261,23 +288,19 @@ public struct HomeContent: Equatable, Sendable {
     }
 
     private static func computeCapitalMetrics(configured: Double, initial: Double) -> CapitalMetrics {
-        let deltaText: String
-        let deltaSign: ProfitSign
-        if configured.isFinite, initial.isFinite {
-            let rawDelta = configured - initial
-            deltaText = formatUnsignedCapital(rawDelta)
-            deltaSign = profitSign(rawDelta)
-        } else {
-            deltaText = "¥ 0.00"
-            deltaSign = .zero
+        guard configured.isFinite, initial.isFinite else {
+            return CapitalMetrics(deltaText: "—", deltaSign: .zero, returnText: "—", returnSign: .zero)
         }
+        let rawDelta = configured - initial
+        let deltaText = rawDelta.isFinite ? formatUnsignedCapital(rawDelta) : "—"
+        let deltaSign = rawDelta.isFinite ? profitSign(rawDelta) : .zero
 
-        guard initial.isFinite, initial > 0, configured.isFinite else {
+        guard initial > 0 else {
             return CapitalMetrics(deltaText: deltaText, deltaSign: deltaSign, returnText: "0.00%", returnSign: .zero)
         }
-        let ratio = (configured - initial) / initial
-        guard ratio.isFinite else {
-            return CapitalMetrics(deltaText: deltaText, deltaSign: deltaSign, returnText: "0.00%", returnSign: .zero)
+        let ratio = rawDelta / initial
+        guard ratio.isFinite, (abs(ratio) * 100).isFinite else {
+            return CapitalMetrics(deltaText: deltaText, deltaSign: deltaSign, returnText: "—", returnSign: .zero)
         }
         return CapitalMetrics(
             deltaText: deltaText,
@@ -326,27 +349,32 @@ public struct HomeContent: Equatable, Sendable {
         return "\(Int(pct))%"
     }
 
-    /// D3：¥ + 一空格 + POSIX 千分位 + 强制 2 位小数。
+    /// D3：¥ + 一空格 + POSIX 千分位 + 强制 2 位小数（非有限返回 "—"）。
     static func formatCapital(_ value: Double) -> String {
-        "¥ \(groupedDecimal(value))"
+        guard value.isFinite else { return "—" }
+        return "¥ \(groupedDecimal(value))"
     }
 
     /// §4.1.1：无符号 ¥ 金额（用于较初始资金差额）。
     public static func formatUnsignedCapital(_ value: Double) -> String {
-        guard value.isFinite else { return "¥ 0.00" }
+        guard value.isFinite else { return "—" }
         return "¥ \(groupedDecimal(abs(value)))"
     }
 
     /// §4.1.1：无符号百分比（用于累计收益率胶囊，不含 `+`/`-` 与箭头符号）。
     public static func formatUnsignedPercent(_ ratio: Double) -> String {
-        guard ratio.isFinite else { return "0.00%" }
+        guard ratio.isFinite, (abs(ratio) * 100).isFinite else { return "—" }
         return String(format: "%.2f%%", abs(ratio) * 100)
     }
 
-    /// §4.1.1：轻量 POSIX 万元缩写（maxFractionDigits = 2，去尾零；非法/负值 → "0 万"）。
+    /// §4.1.1：初始资金紧凑显示：≥1 万元走 POSIX 万元缩写（maxFractionDigits = 2，去尾零）；
+    /// < 1 万元正数按人民币元精确展示（如 ¥ 8.00）；<=0 或非有限值维持 `"0 万"`。
     public static func formatInitialCapitalWanShort(_ yuan: Double) -> String {
-        guard yuan.isFinite, yuan >= 0 else { return "0 万" }
-        let wan = yuan == 0 ? 0 : yuan / 10_000
+        guard yuan.isFinite, yuan > 0 else { return "0 万" }
+        if yuan < AppSettings.minInitialCapital {
+            return formatCapital(yuan)
+        }
+        let wan = yuan / 10_000
         let fmt = NumberFormatter()
         fmt.locale = Locale(identifier: "en_US_POSIX")
         fmt.numberStyle = .decimal
@@ -366,6 +394,7 @@ public struct HomeContent: Equatable, Sendable {
         fmt.usesGroupingSeparator = true
         fmt.groupingSeparator = ","
         fmt.decimalSeparator = "."
+        fmt.roundingMode = .halfUp
         fmt.minimumFractionDigits = 2
         fmt.maximumFractionDigits = 2
         return fmt.string(from: NSNumber(value: value)) ?? String(format: "%.2f", value)
@@ -390,18 +419,26 @@ public struct HomeContent: Equatable, Sendable {
         return fmt.string(from: Date(timeIntervalSince1970: TimeInterval(epochSeconds)))
     }
 
-    /// §4.1.1：无正负号盈亏与收益率："¥ 金额（rate%）"。`-0.0` 归零且无符号。
+    /// §4.1.1：无正负号盈亏与收益率："¥ 金额（rate%）"。`-0.0` 归零且无符号；非有限或百分比溢出返回 "—"。
     public static func formatProfitAndRate(profit: Double, returnRate: Double) -> String {
+        guard profit.isFinite, returnRate.isFinite, (abs(returnRate) * 100).isFinite else {
+            return "—"
+        }
         let profitPart = "¥ \(groupedDecimal(abs(profit)))"
         let ratePart = "\(String(format: "%.2f", abs(returnRate) * 100))%"
         return "\(profitPart)（\(ratePart)）"
     }
 
-    /// §4.1.2：结算资金 `max(0, totalCapital + profit)`，非有限值兜底 `"¥ 0.00"`。
+    /// §4.1.2：结算资金（优先读取权威 `resolvedClosingCash()`；不可用/非有限返回 `"—"`）。
+    static func formatSettledCapital(record: TrainingRecord) -> String {
+        guard let closing = try? record.resolvedClosingCash() else { return "—" }
+        return formatCapital(closing)
+    }
+
     static func formatSettledCapital(totalCapital: Double, profit: Double) -> String {
-        guard totalCapital.isFinite, profit.isFinite else { return "¥ 0.00" }
+        guard totalCapital.isFinite, profit.isFinite else { return "—" }
         let settled = max(0, totalCapital + profit)
-        guard settled.isFinite else { return "¥ 0.00" }
+        guard settled.isFinite else { return "—" }
         return formatCapital(settled)
     }
 
@@ -423,7 +460,7 @@ public struct HomeContent: Equatable, Sendable {
             stockCode: record.stockCode,
             startMonth: formatStartMonth(year: record.startYear, month: record.startMonth),
             totalCapital: formatCapital(record.totalCapital),
-            settledCapital: formatSettledCapital(totalCapital: record.totalCapital, profit: record.profit),
+            settledCapital: formatSettledCapital(record: record),
             profitAndRate: formatProfitAndRate(profit: record.profit, returnRate: record.returnRate),
             sign: profitSign(record.profit),
             replayInProgress: replayInProgress,

@@ -26,9 +26,9 @@ def test_openapi_yaml_is_valid_openapi3():
 
 
 def test_openapi_1_5_endpoints_and_security_present():
-    """OpenAPI 1.9 必须完整登记 21 条路径（含 A 路 /sync/settled/* 与 B 路 /sync/state*）与 Bearer JWT。"""
+    """OpenAPI 1.10 必须完整登记 21 条路径（含 A 路 /sync/settled/* 与 B 路 /sync/state*）与 Bearer JWT。"""
     spec = _load_spec()
-    assert spec["info"]["version"] == "1.9"
+    assert spec["info"]["version"] == "1.10"
     schemes = spec["components"]["securitySchemes"]
     assert schemes["bearerAuth"]["type"] == "http"
     assert schemes["bearerAuth"]["scheme"] == "bearer"
@@ -539,3 +539,78 @@ def test_sync_state_openapi_schemas_validate_real_clears_nulls_and_reject_omissi
     for bad_arch in ({"working": None, "saved": None}, {}):
         with pytest.raises(Exception):
             _validate({"$ref": "#/components/schemas/SyncReviewArchivePayload"}, bad_arch)
+
+
+def test_openapi_versioned_ledger_b3_b4_schemas():
+    """Verify B3/B4 optional nullable strict fields under OAS30Validator."""
+    from jsonschema import ValidationError as JsonSchemaValidationError
+    from openapi_schema_validator import OAS30Validator
+    import pytest
+
+    spec = _load_spec()
+    state_fx = json.loads(
+        (SPEC_PATH.parent / "tests" / "fixtures" / "sync_state_v1.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    settled_fx = json.loads(
+        (SPEC_PATH.parent / "tests" / "fixtures" / "sync_settled_v1.json").read_text(
+            encoding="utf-8"
+        )
+    )
+
+    def _validate(schema_fragment: dict, instance: object) -> None:
+        root_doc = {
+            "$schema": "http://json-schema.org/draft-04/schema#",
+            **schema_fragment,
+            "components": spec["components"],
+        }
+        OAS30Validator(root_doc).validate(instance)
+
+    base_rec = dict(settled_fx["negativeDrawdownRecord"]["record"])
+    _validate({"$ref": "#/components/schemas/RecordPayload"}, base_rec)
+    _validate(
+        {"$ref": "#/components/schemas/RecordPayload"},
+        {**base_rec, "closingCash": None, "writerVersion": None},
+    )
+    _validate(
+        {"$ref": "#/components/schemas/RecordPayload"},
+        {**base_rec, "closingCash": 99.95, "writerVersion": 1},
+    )
+    for bad_rec in (
+        {**base_rec, "closingCash": -0.01, "writerVersion": 1},
+        {**base_rec, "closingCash": "99.95", "writerVersion": 1},
+        {**base_rec, "closingCash": 99.95, "writerVersion": 2},
+        {**base_rec, "closingCash": 99.95, "writerVersion": "1"},
+        {**base_rec, "closingCash": 99.95, "writerVersion": True},
+    ):
+        with pytest.raises(JsonSchemaValidationError):
+            _validate({"$ref": "#/components/schemas/RecordPayload"}, bad_rec)
+
+    pt = state_fx["validPendingTrainingPayload"]
+    _validate({"$ref": "#/components/schemas/SyncPendingTrainingPayload"}, {**pt, "writerVersion": None})
+    _validate({"$ref": "#/components/schemas/SyncPendingTrainingPayload"}, {**pt, "writerVersion": 1})
+    for bad_pt in (
+        {**pt, "writerVersion": 2},
+        {**pt, "writerVersion": "1"},
+        {**pt, "writerVersion": True},
+    ):
+        with pytest.raises(JsonSchemaValidationError):
+            _validate({"$ref": "#/components/schemas/SyncPendingTrainingPayload"}, bad_pt)
+
+    pr = state_fx["validPendingReplayPayload"]
+    _validate(
+        {"$ref": "#/components/schemas/SyncPendingReplayPayload"},
+        {**pr, "writerVersion": None, "replaySessionKey": None},
+    )
+    _validate(
+        {"$ref": "#/components/schemas/SyncPendingReplayPayload"},
+        {**pr, "writerVersion": 1, "replaySessionKey": "replay-sess-1"},
+    )
+    for bad_pr in (
+        {**pr, "writerVersion": 0, "replaySessionKey": "k"},
+        {**pr, "writerVersion": 1, "replaySessionKey": ""},
+        {**pr, "writerVersion": 1, "replaySessionKey": 123},
+    ):
+        with pytest.raises(JsonSchemaValidationError):
+            _validate({"$ref": "#/components/schemas/SyncPendingReplayPayload"}, bad_pr)

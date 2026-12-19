@@ -15,7 +15,8 @@ extension AppContainer {
     /// **安全 + 幂等**：仅当 cache + history + pending **全空**（= 全新安装）才 seed。
     static func seedDebugFixtures(
         db: any AppDB & EpochRepository & TrainingResetPort,
-        cache: any CacheManager
+        cache: any CacheManager,
+        scenario: DebugFixtureData.LedgerScenario? = nil
     ) throws {
         let s = try db.loadSettings()
         let pristineSettings = AppSettings(
@@ -26,20 +27,23 @@ extension AppContainer {
             initialCapital: AppSettings.defaultTotalCapital
         )
         let settingsPristine = (s == pristineSettings)
+        let replayEmpty = (try? (db as? any PendingSlotDiagnosticsPort)?.inspectPendingReplayDiagnostic()) == nil
         guard cache.listAvailable().isEmpty,
               try db.statistics().totalCount == 0,
               try db.loadPending() == nil,
+              replayEmpty,
               settingsPristine
         else { return }
 
-        let seed = DebugFixtureData.make(
+        let seed = scenario.map(DebugFixtureData.makeV1Scenario) ?? DebugFixtureData.make(
             m3Count: DebugFixtureData.fullLoadM3Count,
             beforeM3Count: DebugFixtureData.fullLoadBeforeM3Count
         )
 
-        // db 写在前（settings -> reset 至 100k -> settle records -> pending）
+        // db 写在前（settings -> reset 至目标初始资金 -> settle records -> pending）
         try db.saveSettings(seed.settings)
-        try db.resetAllTrainingProgress(toCapital: 100_000)
+        let targetResetCapital = (scenario != nil) ? seed.settings.initialCapital : 100_000
+        try db.resetAllTrainingProgress(toCapital: targetResetCapital)
         let active = try db.activeEpoch()
 
         let finalSeededCapital = try settleSeededRecords(db: db, seed: seed, active: active)
@@ -51,6 +55,33 @@ extension AppContainer {
                 offsetSeconds: Int64(seed.records.count)
             )
             try db.savePending(alignedPending)
+        }
+
+        if scenario == .v1CorruptDualSlots,
+           let defaultDB = db as? DefaultAppDB {
+            let sourceRecordId = try db.listRecords(limit: nil).first?.id ?? 1
+            let corruptReplay = try PendingReplay(
+                recordId: sourceRecordId,
+                trainingSetFilename: seed.trainingSetFilename,
+                trainingSetSchemaVersion: seed.schemaVersion,
+                globalTickIndex: max(0, (seed.pending?.globalTickIndex ?? 0)),
+                upperPeriod: .m60,
+                lowerPeriod: .daily,
+                positionData: try JSONEncoder().encode(PositionManager()),
+                cashBalance: finalSeededCapital,
+                feeSnapshot: seed.settings.commissionRate > 0 || seed.settings.minCommissionEnabled
+                    ? FeeSnapshot(commissionRate: seed.settings.commissionRate, minCommissionEnabled: seed.settings.minCommissionEnabled)
+                    : FeeSnapshot(commissionRate: 0.0001, minCommissionEnabled: false),
+                tradeOperations: [],
+                drawings: [],
+                startedAt: active.startedAt + Int64(seed.records.count) + 10,
+                accumulatedCapital: finalSeededCapital,
+                drawdown: DrawdownAccumulator(peakCapital: finalSeededCapital, maxDrawdown: 0),
+                writerVersion: LedgerWriterVersion.v1ExactCash,
+                replaySessionKey: "debug-v1-corrupt-replay"
+            )
+            try defaultDB.saveReplay(corruptReplay)
+            try defaultDB.corruptDualPendingSlotsForDebug()
         }
 
         // cache 最后（partial 缓解：db 写若失败则 cache 仍空 → 下次全空 guard 可重 seed）
@@ -81,7 +112,9 @@ extension AppContainer {
                 startYear: rec.startYear, startMonth: rec.startMonth,
                 totalCapital: rec.totalCapital, profit: rec.profit, returnRate: rec.returnRate,
                 maxDrawdown: rec.maxDrawdown, buyCount: rec.buyCount, sellCount: rec.sellCount,
-                feeSnapshot: rec.feeSnapshot, finalTick: rec.finalTick
+                feeSnapshot: rec.feeSnapshot, finalTick: rec.finalTick,
+                closingCash: rec.closingCash,
+                writerVersion: rec.writerVersion
             ).withEpoch(id: active.id, revision: active.revision)
             let res = try db.finalizeSession(
                 record: settled, ops: anchoredOps, drawings: [], sessionKey: "debug-seed-\(idx + 1)"
@@ -98,24 +131,30 @@ extension AppContainer {
         offsetSeconds: Int64
     ) -> PendingTraining {
         let anchoredStartedAt = max(pending.startedAt, active.startedAt + offsetSeconds)
+        let isExplicitV1 = (pending.writerVersion == LedgerWriterVersion.v1ExactCash)
+        let cash = isExplicitV1 ? pending.cashBalance : finalSeededCapital
+        let accumulated = isExplicitV1 ? pending.accumulatedCapital : finalSeededCapital
+        let peak = isExplicitV1 ? pending.drawdown.peakCapital : finalSeededCapital
         return PendingTraining(
             trainingSetFilename: pending.trainingSetFilename,
+            trainingSetSchemaVersion: pending.trainingSetSchemaVersion,
             globalTickIndex: pending.globalTickIndex,
             upperPeriod: pending.upperPeriod,
             lowerPeriod: pending.lowerPeriod,
             positionData: pending.positionData,
-            cashBalance: finalSeededCapital,
+            cashBalance: cash,
             feeSnapshot: pending.feeSnapshot,
             tradeOperations: pending.tradeOperations,
             lossy: pending.lossy,
             startedAt: anchoredStartedAt,
-            accumulatedCapital: finalSeededCapital,
+            accumulatedCapital: accumulated,
             drawdown: DrawdownAccumulator(
-                peakCapital: finalSeededCapital,
+                peakCapital: peak,
                 maxDrawdown: pending.drawdown.maxDrawdown
             ),
             sessionKey: pending.sessionKey,
-            drawingDefaultStyle: pending.drawingDefaultStyle
+            drawingDefaultStyle: pending.drawingDefaultStyle,
+            writerVersion: pending.writerVersion
         ).withEpoch(id: active.id, revision: active.revision)
     }
 

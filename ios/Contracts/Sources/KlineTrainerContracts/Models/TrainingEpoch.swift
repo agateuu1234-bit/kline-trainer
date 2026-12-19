@@ -94,9 +94,19 @@ public struct TrainingEpoch: Codable, Equatable, Identifiable, Sendable {
 public enum LedgerNumericBounds {
     public static let openingCapitalTolerance = 1e-6
 
+    public static func normalizedZero(_ value: Double) -> Double {
+        value == 0.0 ? 0.0 : value
+    }
+
     public static func openingCapitalMatches(_ candidate: Double, expected: Double) -> Bool {
         candidate.isFinite && candidate > 0
             && expected.isFinite && expected > 0
             && abs(candidate - expected) <= openingCapitalTolerance
+    }
+
+    public static func exactOpeningCapitalMatches(_ candidate: Double, expected: Double) -> Bool {
+        candidate.isFinite && candidate > 0
+            && expected.isFinite && expected > 0
+            && normalizedZero(candidate) == normalizedZero(expected)
     }
 }

@@ -99,15 +99,19 @@ public final class InMemoryRecordRepository: RecordRepository, EpochRepository, 
     }
 
     public func listRecords(limit: Int?) throws -> [TrainingRecord] {
-        ledger.listRecords(limit: limit)
+        try ledger.listRecords(limit: limit)
     }
 
     public func loadRecordBundle(id: Int64) throws -> (TrainingRecord, [TradeOperation], [DrawingObject]) {
         try ledger.loadRecordBundle(id: id)
     }
 
+    public func loadRecordBundleRawFees(id: Int64) throws -> (TrainingRecord, [TradeOperation], [DrawingObject]) {
+        try ledger.loadRecordBundleRawFees(id: id)
+    }
+
     public func statistics() throws -> (totalCount: Int, winCount: Int, currentCapital: Double) {
-        ledger.statistics()
+        try ledger.statistics()
     }
 
     public func loadTradeOperations(recordIds: [Int64]) throws -> [Int64: [TradeOperation]] {
@@ -148,9 +152,10 @@ public final class InMemoryRecordRepository: RecordRepository, EpochRepository, 
     }
 }
 
-public final class InMemoryPendingTrainingRepository: PendingTrainingRepository, @unchecked Sendable {
-    private let lock = NSLock()
-    private var pending: PendingTraining?
+public final class InMemoryPendingTrainingRepository: PendingTrainingRepository, PendingSlotDiagnosticsPort, @unchecked Sendable {
+    let lock = NSLock()
+    var pending: PendingTraining?
+    weak var ledger: InMemoryAppLedger?
 
     /// 注入下一次 savePending/clearPending/loadPending 抛错（消费后自动清除）；mirror 生产：抛前零状态变更。lock 保护读写。
     private var _failNextSavePending: AppError?
@@ -176,9 +181,15 @@ public final class InMemoryPendingTrainingRepository: PendingTrainingRepository,
 
     public init() {}
 
+    func attachLedger(_ ledger: InMemoryAppLedger) {
+        lock.lock(); defer { lock.unlock() }
+        self.ledger = ledger
+    }
+
     public func savePending(_ p: PendingTraining) throws {
         lock.lock(); defer { lock.unlock() }
         if let e = _failNextSavePending { _failNextSavePending = nil; throw e }
+        try InMemoryPendingValidation.validateNormalOwner(schemaVersion: p.trainingSetSchemaVersion, writerVersion: p.writerVersion)
         pending = p
         _saveCount += 1
     }
@@ -186,7 +197,8 @@ public final class InMemoryPendingTrainingRepository: PendingTrainingRepository,
     public func loadPending() throws -> PendingTraining? {
         lock.lock(); defer { lock.unlock() }
         if let e = _failNextLoadPending { _failNextLoadPending = nil; throw e }
-        return pending
+        guard let p = pending else { return nil }
+        return try InMemoryPendingValidation.decodeNormalPending(p)
     }
 
     public func clearPending() throws {
@@ -195,15 +207,41 @@ public final class InMemoryPendingTrainingRepository: PendingTrainingRepository,
         pending = nil
     }
 
+    public func clearPending(ifSessionKey sessionKey: String) throws -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        if let e = _failNextClearPending { _failNextClearPending = nil; throw e }
+        guard !sessionKey.isEmpty,
+              let p = pending,
+              p.sessionKey == sessionKey else {
+            return false
+        }
+        pending = nil
+        return true
+    }
+
+    public func clearPending(ifCASToken token: PendingSlotCASToken) throws -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        if let e = _failNextClearPending { _failNextClearPending = nil; throw e }
+        guard token.kind == .normal,
+              let p = pending,
+              try InMemoryPendingValidation.normalCASToken(for: p) == token else {
+            return false
+        }
+        pending = nil
+        return true
+    }
+
     public func peekPersistedOwnerSnapshot() -> PendingTraining? {
         lock.lock(); defer { lock.unlock() }
         return pending
     }
 }
 
-public final class InMemoryPendingReplayRepository: PendingReplayRepository, @unchecked Sendable {
-    private let lock = NSLock()
-    private var pending: PendingReplay?
+public final class InMemoryPendingReplayRepository: PendingReplayRepository, PendingSlotDiagnosticsPort, @unchecked Sendable {
+    let lock = NSLock()
+    var pending: PendingReplay?
+    var sidecarEnvelope: InMemoryReplaySidecarEnvelope?
+    weak var ledger: InMemoryAppLedger?
 
     private var _failNextSaveReplay: AppError?
     public var failNextSaveReplay: AppError? {
@@ -225,17 +263,40 @@ public final class InMemoryPendingReplayRepository: PendingReplayRepository, @un
 
     public init() {}
 
+    func attachLedger(_ ledger: InMemoryAppLedger) {
+        lock.lock(); defer { lock.unlock() }
+        self.ledger = ledger
+    }
+
     public func saveReplay(_ p: PendingReplay) throws {
         lock.lock(); defer { lock.unlock() }
         if let e = _failNextSaveReplay { _failNextSaveReplay = nil; throw e }
+        try InMemoryPendingValidation.validateReplayOwner(
+            schemaVersion: p.trainingSetSchemaVersion,
+            writerVersion: p.writerVersion,
+            replaySessionKey: p.replaySessionKey
+        )
         pending = p
+        if let state = p.periodPaneState {
+            sidecarEnvelope = InMemoryReplaySidecarEnvelope(
+                recordId: p.recordId,
+                startedAt: p.startedAt,
+                replaySessionKey: p.replaySessionKey,
+                state: state
+            )
+        } else {
+            sidecarEnvelope = nil
+        }
         _saveCount += 1
     }
+
     public func loadReplay() throws -> PendingReplay? {
         lock.lock(); defer { lock.unlock() }
         if let e = _failNextLoadReplay { _failNextLoadReplay = nil; throw e }
-        return pending
+        guard let p = pending else { return nil }
+        return try InMemoryPendingValidation.decodeReplayPending(p, sidecar: sidecarEnvelope)
     }
+
     /// 元数据读取**不消费** `failNextLoadReplay`（生产 Impl 只读简单列、不解码 payload，故不受 payload 损坏影响）。
     /// 这样测试可"slotInfo 成功（返 recordId）+ loadReplay 抛 .dbCorrupted"模拟损坏 payload 的本记录槽。
     public func loadReplaySlotInfo() throws -> ReplaySlotInfo? {
@@ -244,18 +305,59 @@ public final class InMemoryPendingReplayRepository: PendingReplayRepository, @un
         return ReplaySlotInfo(
             recordId: p.recordId,
             trainingSetFilename: p.trainingSetFilename,
-            trainingSetSchemaVersion: p.trainingSetSchemaVersion
+            trainingSetSchemaVersion: p.trainingSetSchemaVersion,
+            writerVersion: p.writerVersion,
+            startedAt: p.startedAt,
+            replaySessionKey: p.replaySessionKey
         )
     }
+
     public func clearReplay() throws {
         lock.lock(); defer { lock.unlock() }
         if let e = _failNextClearReplay { _failNextClearReplay = nil; throw e }
         pending = nil
+        sidecarEnvelope = nil
     }
+
     public func clearReplay(ifRecordId recordId: Int64) throws {
         lock.lock(); defer { lock.unlock() }
         if let e = _failNextClearReplay { _failNextClearReplay = nil; throw e }
-        if pending?.recordId == recordId { pending = nil }
+        guard pending?.recordId == recordId, pending?.replaySessionKey == nil else { return }
+        pending = nil
+        sidecarEnvelope = nil
+    }
+
+    public func clearReplay(ifReplaySessionKey replaySessionKey: String) throws -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        if let e = _failNextClearReplay { _failNextClearReplay = nil; throw e }
+        guard LedgerKernel.isNonEmptyTrimmedKey(replaySessionKey),
+              pending?.replaySessionKey == replaySessionKey else {
+            return false
+        }
+        pending = nil
+        sidecarEnvelope = nil
+        return true
+    }
+
+    public func clearReplay(ifCASToken token: PendingSlotCASToken) throws -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        if let e = _failNextClearReplay { _failNextClearReplay = nil; throw e }
+        guard token.kind == .replay,
+              let p = pending,
+              try InMemoryPendingValidation.replayCASToken(for: p, sidecar: sidecarEnvelope) == token else {
+            return false
+        }
+        pending = nil
+        sidecarEnvelope = nil
+        return true
+    }
+
+    func clearReplayForDeletedRecord(recordId: Int64) {
+        lock.lock(); defer { lock.unlock() }
+        if pending?.recordId == recordId {
+            pending = nil
+            sidecarEnvelope = nil
+        }
     }
 
     public func peekPersistedOwnerSnapshot() -> PendingReplay? {
@@ -435,8 +537,14 @@ public final class InMemorySessionFinalizationPort: SessionFinalizationPort, Epo
         get { lock.lock(); defer { lock.unlock() }; return _failNextFinalize }
         set { lock.lock(); defer { lock.unlock() }; _failNextFinalize = newValue }
     }
+    private var _failNextReconcile: AppError?
+    public var failNextReconcile: AppError? {
+        get { lock.lock(); defer { lock.unlock() }; return _failNextReconcile }
+        set { lock.lock(); defer { lock.unlock() }; _failNextReconcile = newValue }
+    }
     /// 调用计数（review/replay 不触 port 的断言用）。
     public private(set) var finalizeCallCount = 0
+    public private(set) var reconcileCallCount = 0
 
     public init(
         ledger: InMemoryAppLedger,
@@ -450,6 +558,25 @@ public final class InMemorySessionFinalizationPort: SessionFinalizationPort, Epo
 
     public convenience init(records: InMemoryRecordRepository, pending: InMemoryPendingTrainingRepository) {
         self.init(ledger: records.ledger, records: records, pending: pending)
+    }
+
+    public func reconcileFinalizationReceipt(
+        record: TrainingRecord,
+        ops: [TradeOperation],
+        drawings: [DrawingObject],
+        sessionKey: String
+    ) throws -> FinalizationReceiptStatus {
+        lock.lock()
+        reconcileCallCount += 1
+        if let err = _failNextReconcile {
+            _failNextReconcile = nil
+            lock.unlock()
+            throw err
+        }
+        lock.unlock()
+        return try ledger.reconcileFinalizationReceipt(
+            record: record, ops: ops, drawings: drawings, sessionKey: sessionKey
+        )
     }
 
     public func finalizeSession(record: TrainingRecord, ops: [TradeOperation],
@@ -747,7 +874,7 @@ public final class RepositoryBackedPendingSlotVerifier: CachePendingSlotOwnerVer
             return pending.sessionKey == sessionKey
                 && pending.trainingSetFilename == logicalFilename
                 && pending.trainingSetSchemaVersion == schemaVersion
-        case .replay(let recordId, let startedAt):
+        case .replay(let recordId, let startedAt, let replaySessionKey):
             guard let replay = pendingReplay?.peekPersistedOwnerSnapshot() else {
                 return false
             }
@@ -755,6 +882,10 @@ public final class RepositoryBackedPendingSlotVerifier: CachePendingSlotOwnerVer
                 && replay.startedAt == startedAt
                 && replay.trainingSetFilename == logicalFilename
                 && replay.trainingSetSchemaVersion == schemaVersion
+                && CachePendingSlotOwner.replayKeysMatch(
+                    expected: replaySessionKey,
+                    persisted: replay.replaySessionKey
+                )
         }
     }
 
@@ -1070,23 +1201,18 @@ public final class InMemoryCacheManager: CacheManager, CacheLeaseProviding, Cach
                 let confirmedCorrupt = (try? Self.checkDiskFileIsCorrupt(
                     entry: candidate,
                     expectedSchemaVersion: candidate.schemaVersion,
-                    dbFactory: dbFactory
+                    dbFactory: dbFactory,
+                    allowMissingForV3: candidate.schemaVersion == 3
                 )) == true
                 if confirmedCorrupt {
-                    lock.lock()
-                    let lk = LogicalKey(filename: candidate.filename, schemaVersion: candidate.schemaVersion)
-                    let sha = resolvedShaLocked(for: candidate, logicalKey: lk)
-                    if activeReaderCounts[sha, default: 0] == 0 {
-                        let key = StoreKey(id: candidate.id, generationBucket: Self.generationBucket(for: candidate.schemaVersion))
-                        if store.removeValue(forKey: key) != nil {
-                            _deletedFilenames.append(candidate.filename)
-                        }
-                    }
-                    lock.unlock()
+                    demoteOrRemoveCorruptLocked(entry: candidate)
                 }
                 remaining.removeAll { $0.id == candidate.id && $0.filename == candidate.filename && $0.schemaVersion == candidate.schemaVersion }
                 continue
             } catch let error as AppError where error == .trainingSet(.fileNotFound) {
+                if candidate.schemaVersion == 3 {
+                    demoteOrRemoveCorruptLocked(entry: candidate)
+                }
                 remaining.removeAll { $0.id == candidate.id && $0.filename == candidate.filename && $0.schemaVersion == candidate.schemaVersion }
                 continue
             }
@@ -1122,7 +1248,8 @@ public final class InMemoryCacheManager: CacheManager, CacheLeaseProviding, Cach
         let confirmedCorrupt = try Self.checkDiskFileIsCorrupt(
             entry: entry,
             expectedSchemaVersion: schemaVersion,
-            dbFactory: dbFactory
+            dbFactory: dbFactory,
+            allowMissingForV3: schemaVersion == 3
         )
         guard confirmedCorrupt else {
             throw AppError.persistence(.ioError("corrupt_revalidation_healthy_retry"))
@@ -1130,14 +1257,47 @@ public final class InMemoryCacheManager: CacheManager, CacheLeaseProviding, Cach
 
         lock.lock(); defer { lock.unlock() }
         let logicalKey = LogicalKey(filename: filename, schemaVersion: schemaVersion)
+        let sha = resolvedShaLocked(for: entry, logicalKey: logicalKey)
+        boundShaByLogicalKey[logicalKey] = sha
         let key = StoreKey(id: entry.id, generationBucket: Self.generationBucket(for: entry.schemaVersion))
-        let removedStore = store.removeValue(forKey: key) != nil
-        let removedRejected = rejectedOnlyByLogicalKey.removeValue(forKey: logicalKey) != nil
-        if removedStore || removedRejected {
-            _deletedFilenames.append(entry.filename)
+        if schemaVersion == 3 && isEntryProtectedByPendingOrManualLocked(entry) {
+            store.removeValue(forKey: key)
+            rejectedOnlyByLogicalKey[logicalKey] = entry
+        } else {
+            let removedStore = store.removeValue(forKey: key) != nil
+            let removedRejected = rejectedOnlyByLogicalKey.removeValue(forKey: logicalKey) != nil
+            if removedStore || removedRejected {
+                _deletedFilenames.append(entry.filename)
+            }
         }
         try? evictIfNeededLocked(excludingKey: nil)
         return true
+    }
+
+    private func isEntryProtectedByPendingOrManualLocked(_ entry: TrainingSetFile) -> Bool {
+        if isProtectedLocked(entry) {
+            return true
+        }
+        if let repoVerifier = _pendingOwnerVerifier as? RepositoryBackedPendingSlotVerifier {
+            let target = CacheProtectedTarget(filename: entry.filename, schemaVersion: entry.schemaVersion)
+            return repoVerifier.currentProtectedTargets().contains(target)
+        }
+        return false
+    }
+
+    private func demoteOrRemoveCorruptLocked(entry: TrainingSetFile) {
+        lock.lock(); defer { lock.unlock() }
+        let lk = LogicalKey(filename: entry.filename, schemaVersion: entry.schemaVersion)
+        let sha = resolvedShaLocked(for: entry, logicalKey: lk)
+        guard activeReaderCounts[sha, default: 0] == 0 else { return }
+        boundShaByLogicalKey[lk] = sha
+        let key = StoreKey(id: entry.id, generationBucket: Self.generationBucket(for: entry.schemaVersion))
+        if entry.schemaVersion == 3 && isEntryProtectedByPendingOrManualLocked(entry) {
+            store.removeValue(forKey: key)
+            rejectedOnlyByLogicalKey[lk] = entry
+        } else if store.removeValue(forKey: key) != nil {
+            _deletedFilenames.append(entry.filename)
+        }
     }
 
     public func convergeInstalledCapacityIfNeeded() throws {
@@ -1376,8 +1536,12 @@ public final class InMemoryCacheManager: CacheManager, CacheLeaseProviding, Cach
     private static func checkDiskFileIsCorrupt(
         entry: TrainingSetFile,
         expectedSchemaVersion: Int,
-        dbFactory: any TrainingSetDBFactory
+        dbFactory: any TrainingSetDBFactory,
+        allowMissingForV3: Bool = false
     ) throws -> Bool {
+        if allowMissingForV3 && !FileManager.default.fileExists(atPath: entry.localURL.path) {
+            return true
+        }
         do {
             let reader = try dbFactory.openAndVerify(
                 file: entry.localURL,
@@ -1398,6 +1562,8 @@ public final class InMemoryCacheManager: CacheManager, CacheLeaseProviding, Cach
                 return true
             }
             return false
+        } catch let error as AppError where allowMissingForV3 && error == .trainingSet(.fileNotFound) {
+            return true
         } catch let error where isCorruptTrainingSetError(error) {
             return true
         }

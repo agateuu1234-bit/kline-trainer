@@ -562,3 +562,105 @@ def test_http_unhashable_chart_and_pane_enum_values_return_422_and_full_swift_fi
     cfg_back = json.loads(pulled_payload["chartIndicatorConfigRaw"])
     assert len(cfg_back["main"]["maLines"]) == 6
     assert len(cfg_back["subChartParams"]) == 22
+
+
+def test_b4_http_put_get_selective_null_omission_and_versioned_pending_validation(isolated_app):
+    client, _auth, _settled, _state, _settings = isolated_app
+    headers = _register_and_headers(client, "b4-versioned-pending@example.com")
+    _seed_settled_epoch_and_record(client, headers)
+    fx = _load_state_fx()
+
+    # 1) Legacy PUT with explicit null on new fields omits them on PUT+GET while preserving existing explicit null fields
+    pt_leg_in = {
+        **fx["validPendingTrainingPayload"],
+        "drawingDefaultStyle": None,
+        "periodPaneStateRaw": None,
+        "unknownFieldsRaw": None,
+        "epochClientId": None,
+        "epochRevision": None,
+        "writerVersion": None,
+    }
+    put_pt_leg = client.put(
+        "/sync/state/pending/pending_training",
+        headers=headers,
+        json={"expectedVersion": 0, "payload": pt_leg_in},
+    )
+    assert put_pt_leg.status_code == 200, put_pt_leg.text
+    pt_leg_body = put_pt_leg.json()["payload"]
+    assert "writerVersion" not in pt_leg_body
+    for k in ("drawingDefaultStyle", "periodPaneStateRaw", "unknownFieldsRaw", "epochClientId", "epochRevision"):
+        assert k in pt_leg_body and pt_leg_body[k] is None
+
+    pr_leg_in = {
+        **fx["validPendingReplayPayload"],
+        "drawingDefaultStyle": None,
+        "periodPaneStateRaw": None,
+        "unknownFieldsRaw": None,
+        "writerVersion": None,
+        "replaySessionKey": None,
+    }
+    put_pr_leg = client.put(
+        "/sync/state/pending/pending_replay",
+        headers=headers,
+        json={"expectedVersion": 0, "payload": pr_leg_in},
+    )
+    assert put_pr_leg.status_code == 200, put_pr_leg.text
+    pr_leg_body = put_pr_leg.json()["payload"]
+    assert "writerVersion" not in pr_leg_body and "replaySessionKey" not in pr_leg_body
+    for k in ("drawingDefaultStyle", "periodPaneStateRaw", "unknownFieldsRaw"):
+        assert k in pr_leg_body and pr_leg_body[k] is None
+
+    pull_leg = client.get("/sync/state", headers=headers)
+    assert pull_leg.status_code == 200, pull_leg.text
+    slots_leg = {row["slot"]: row["payload"] for row in pull_leg.json()["pendingStates"]}
+    assert "writerVersion" not in slots_leg["pending_training"]
+    assert slots_leg["pending_training"]["drawingDefaultStyle"] is None
+    assert "writerVersion" not in slots_leg["pending_replay"]
+    assert "replaySessionKey" not in slots_leg["pending_replay"]
+    assert slots_leg["pending_replay"]["unknownFieldsRaw"] is None
+
+    # 2) Versioned v1 PUT/GET roundtrips keep writerVersion=1 and replaySessionKey; invalid payloads return 422
+    put_pt_v1 = client.put(
+        "/sync/state/pending/pending_training",
+        headers=headers,
+        json={"expectedVersion": 1, "payload": {**fx["validPendingTrainingPayload"], "writerVersion": 1}},
+    )
+    assert put_pt_v1.status_code == 200, put_pt_v1.text
+    assert put_pt_v1.json()["payload"]["writerVersion"] == 1
+
+    put_pr_v1 = client.put(
+        "/sync/state/pending/pending_replay",
+        headers=headers,
+        json={
+            "expectedVersion": 1,
+            "payload": {
+                **fx["validPendingReplayPayload"],
+                "writerVersion": 1,
+                "replaySessionKey": "replay-session-abc",
+            },
+        },
+    )
+    assert put_pr_v1.status_code == 200, put_pr_v1.text
+    assert put_pr_v1.json()["payload"]["writerVersion"] == 1
+    assert put_pr_v1.json()["payload"]["replaySessionKey"] == "replay-session-abc"
+
+    pull_v1 = client.get("/sync/state", headers=headers)
+    assert pull_v1.status_code == 200, pull_v1.text
+    slots_v1 = {row["slot"]: row["payload"] for row in pull_v1.json()["pendingStates"]}
+    assert slots_v1["pending_training"]["writerVersion"] == 1
+    assert slots_v1["pending_replay"]["writerVersion"] == 1
+    assert slots_v1["pending_replay"]["replaySessionKey"] == "replay-session-abc"
+
+    for bad_slot, bad_payload in (
+        ("pending_training", {**fx["validPendingTrainingPayload"], "writerVersion": 2}),
+        ("pending_training", {**fx["validPendingTrainingPayload"], "writerVersion": 1, "trainingSetSchemaVersion": 2}),
+        ("pending_replay", {**fx["validPendingReplayPayload"], "writerVersion": 1}),
+        ("pending_replay", {**fx["validPendingReplayPayload"], "writerVersion": 1, "replaySessionKey": "  "}),
+        ("pending_replay", {**fx["validPendingReplayPayload"], "writerVersion": 1, "replaySessionKey": 123}),
+    ):
+        r_bad = client.put(
+            f"/sync/state/pending/{bad_slot}",
+            headers=headers,
+            json={"expectedVersion": 2, "payload": bad_payload},
+        )
+        assert r_bad.status_code == 422, (bad_slot, r_bad.text)

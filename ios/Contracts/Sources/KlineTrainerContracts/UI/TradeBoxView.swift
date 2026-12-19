@@ -77,7 +77,7 @@ public struct TradeBoxView: View {
         VStack(spacing: 10) {
             HStack {
                 Text(sanitizer.tradeSheetTitle(isBuy: content.action == .buy)).foregroundStyle(tint).bold()
-                Text(sanitizer.portraitCurrentPrice(String(format: "%.2f", content.price)))
+                Text(sanitizer.portraitCurrentPrice(content.formattedPrice))
                     .font(.system(size: 12)).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer()
@@ -113,7 +113,7 @@ public struct TradeBoxView: View {
             HStack(spacing: 6) {
                 Text(sanitizer.tradeSheetTitle(isBuy: content.action == .buy))
                     .font(.system(size: 13, weight: .bold)).foregroundStyle(tint)
-                Text(sanitizer.compactCurrentPrice(String(format: "%.2f", content.price)))
+                Text(sanitizer.compactCurrentPrice(content.formattedPrice))
                     .font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
                 Text("·").foregroundStyle(.secondary)
                 Text(live.limitLabel).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.7)

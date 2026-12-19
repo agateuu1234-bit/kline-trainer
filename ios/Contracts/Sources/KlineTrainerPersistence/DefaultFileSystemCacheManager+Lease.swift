@@ -49,6 +49,14 @@ extension DefaultFileSystemCacheManager: CacheLeaseProviding {
                     )
                     continue
                 } catch let error as AppError where error == .trainingSet(.fileNotFound) {
+                    if entry.binding.schemaVersion == 3 {
+                        _ = try? evictConfirmedCorruptBoundSlotLocked(
+                            filename: entry.binding.logicalFilename,
+                            schemaVersion: entry.binding.schemaVersion,
+                            expectedSha256: entry.object.contentSha256,
+                            dbFactory: dbFactory
+                        )
+                    }
                     continue
                 }
             }
@@ -232,59 +240,6 @@ extension DefaultFileSystemCacheManager: CacheLeaseProviding {
         }
     }
 
-    private enum DiskFileRevalidationResult {
-        case healthyMatchingDigest
-        case healthyWrongDigest
-        case confirmedCorrupt
-    }
-
-    private func revalidateDiskFileLocked(
-        fileURL: URL,
-        expectedSchemaVersion: Int,
-        expectedSha256: String,
-        dbFactory: any TrainingSetDBFactory
-    ) throws -> DiskFileRevalidationResult {
-        guard FileManager.default.fileExists(atPath: fileURL.path) else {
-            throw AppError.trainingSet(.fileNotFound)
-        }
-        let diskSha: String
-        do {
-            (diskSha, _) = try CacheSHA256.sha256AndSize(of: fileURL)
-        } catch AppError.persistence(.dbCorrupted) {
-            // CacheSHA256.sha256AndSize 仅在文件实盘可读且 totalBytes == 0 时抛 .dbCorrupted；
-            // 权限/I-O/缺失错误经 CacheErrorMapping 另行翻译并继续 fail-closed 传播。
-            return .confirmedCorrupt
-        }
-        do {
-            let reader = try dbFactory.openAndVerify(
-                file: fileURL,
-                expectedSchemaVersion: expectedSchemaVersion
-            )
-            let allCandles: [Period: [KLineCandle]]
-            do {
-                _ = try reader.loadMeta()
-                allCandles = try reader.loadAllCandles()
-                reader.close()
-            } catch {
-                reader.close()
-                throw error
-            }
-            guard let (_, atomic) = TrainingSetPeriodSemantics.resolveAtomicCandles(in: allCandles),
-                  let last = atomic.last,
-                  last.endGlobalIndex >= 0 else {
-                return .confirmedCorrupt
-            }
-            return diskSha == expectedSha256 ? .healthyMatchingDigest : .healthyWrongDigest
-        } catch let error as AppError where isVersionMismatchError(error) {
-            if diskSha != expectedSha256 {
-                throw error
-            }
-            return .confirmedCorrupt
-        } catch let error where isCorruptTrainingSetError(error) {
-            return .confirmedCorrupt
-        }
-    }
-
     private func evictConfirmedCorruptBoundSlotLocked(
         filename: String,
         schemaVersion: Int,
@@ -306,6 +261,13 @@ extension DefaultFileSystemCacheManager: CacheLeaseProviding {
             throw AppError.persistence(.ioError("corrupt_revalidation_active_reader_retry"))
         }
         guard let object = try manifestStore.fetchObject(sha256: boundSha) else {
+            if schemaVersion == 3 {
+                return try runManifestCorruptEvictionLocked(
+                    filename: filename,
+                    schemaVersion: schemaVersion,
+                    boundSha: boundSha
+                )
+            }
             throw AppError.trainingSet(.fileNotFound)
         }
         let fileURL = try CacheSHA256.resolveSafeCacheChild(
@@ -323,35 +285,37 @@ extension DefaultFileSystemCacheManager: CacheLeaseProviding {
             throw AppError.persistence(.ioError("corrupt_revalidation_healthy_retry"))
         case .healthyWrongDigest:
             throw AppError.persistence(.ioError("corrupt_revalidation_rebound_retry"))
-        case .confirmedCorrupt:
-            let unrefRelPaths = try manifestStore.evictCorruptBoundSlot(
-                logicalFilename: filename,
+        case .missingFile:
+            guard schemaVersion == 3 else {
+                throw AppError.trainingSet(.fileNotFound)
+            }
+            return try runManifestCorruptEvictionLocked(
+                filename: filename,
                 schemaVersion: schemaVersion,
-                expectedSha256: boundSha,
-                activeReaderSha256s: activeReaderShaSetLocked()
+                boundSha: boundSha
             )
-            unlinkRelPathsLocked(unrefRelPaths, logContext: "corrupt-evict")
-            try convergeInstalledCapacityLocked()
-            return true
+        case .confirmedCorrupt:
+            return try runManifestCorruptEvictionLocked(
+                filename: filename,
+                schemaVersion: schemaVersion,
+                boundSha: boundSha
+            )
         }
     }
 
-    private func isVersionMismatchError(_ error: AppError) -> Bool {
-        if case .trainingSet(.versionMismatch) = error {
-            return true
-        }
-        return false
-    }
-
-    private func isCorruptTrainingSetError(_ error: Error) -> Bool {
-        switch error as? AppError {
-        case .persistence(.dbCorrupted):
-            return true
-        case .trainingSet(.emptyData), .trainingSet(.versionMismatch),
-             .trainingSet(.crcFailed), .trainingSet(.unzipFailed):
-            return true
-        default:
-            return false
-        }
+    private func runManifestCorruptEvictionLocked(
+        filename: String,
+        schemaVersion: Int,
+        boundSha: String
+    ) throws -> Bool {
+        let unrefRelPaths = try manifestStore.evictCorruptBoundSlot(
+            logicalFilename: filename,
+            schemaVersion: schemaVersion,
+            expectedSha256: boundSha,
+            activeReaderSha256s: activeReaderShaSetLocked()
+        )
+        unlinkRelPathsLocked(unrefRelPaths, logContext: "corrupt-evict")
+        try convergeInstalledCapacityLocked()
+        return true
     }
 }

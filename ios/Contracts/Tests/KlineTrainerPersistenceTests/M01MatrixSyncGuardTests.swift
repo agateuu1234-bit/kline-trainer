@@ -71,11 +71,11 @@ final class M01MatrixSyncGuardTests: XCTestCase {
         let m01Rows = Self.normalizedMatrixRows(Self.rows(try matrixSection()))
         let modulesRows = Self.normalizedMatrixRows(Self.rows(try modulesMatrixSection()))
         let expected: [String: String] = [
-            "`CONTRACT_VERSION`（顶层标识）": "`\"1.25\"`",
+            "`CONTRACT_VERSION`（顶层标识）": "`\"1.26\"`",
             "PostgreSQL schema（`schema.sql` migration id）": "`0011_sync_state_stream`",
             "训练组 SQLite `PRAGMA user_version`": "`3`",
-            "app.sqlite GRDB migration": "`0013_v1.25_immutable_cache_manifest`",
-            "Swift 模型版本（`M0.3`）": "`1.6`",
+            "app.sqlite GRDB migration": "`0014_v1.26_versioned_ledger`",
+            "Swift 模型版本（`M0.3`）": "`1.7`",
             "`P2 journal states` enum": "`v2`",
         ]
         XCTAssertEqual(m01Rows.count, expected.count, "m01 矩阵行数不符，解析可能异常")

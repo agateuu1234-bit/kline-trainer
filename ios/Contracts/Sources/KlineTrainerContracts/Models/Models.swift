@@ -4,7 +4,12 @@
 import Foundation
 
 /// 顶层契约版本号。bump 策略见 docs/contracts/contract-version-matrix.md（Plan 1f 落地）。
-public let CONTRACT_VERSION = "1.25"
+public let CONTRACT_VERSION = "1.26"
+
+public enum LedgerWriterVersion {
+    /// WP-A10-VersionedLedger 精确版本化账本写入器（仅用于 schemaVersion == 3 .m1）
+    public static let v1ExactCash: Int = 1
+}
 
 // MARK: - Enums
 

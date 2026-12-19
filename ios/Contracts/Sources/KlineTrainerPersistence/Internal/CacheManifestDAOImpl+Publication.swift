@@ -5,13 +5,104 @@ import KlineTrainerContracts
 /// CacheManifestDAO 发布提交与租约撤回事务（在单次 DefaultAppDB.dbQueue 写事务内运行）。
 extension CacheManifestDAOImpl {
 
+    private struct RepairCommitContext {
+        let staleCorruptRelPath: String?
+    }
+
+    static func isProtectedBoundRepairEligible(
+        _ db: Database,
+        logicalFilename: String,
+        schemaVersion: Int,
+        expectedSha256: String,
+        activeReaderSha256s: Set<String>
+    ) throws -> Bool {
+        let protection = try loadProtectionContext(db)
+        guard !protection.isUnknown,
+              schemaVersion == 3,
+              isValidSha256(expectedSha256),
+              !activeReaderSha256s.contains(expectedSha256) else {
+            return false
+        }
+        let target = CacheProtectedTarget(filename: logicalFilename, schemaVersion: schemaVersion)
+        guard !protection.inFlightJournalShas.contains(expectedSha256),
+              !protection.inFlightJournalTargets.contains(target),
+              let binding = try fetchBinding(db, logicalFilename: logicalFilename, schemaVersion: schemaVersion),
+              binding.bindingState == .bound,
+              binding.boundSha256 == expectedSha256 else {
+            return false
+        }
+        let boundRows = try Row.fetchAll(
+            db,
+            sql: "SELECT * FROM cache_bindings WHERE bound_sha256 = ?",
+            arguments: [expectedSha256]
+        )
+        var hasMatchingM1Pending = false
+        for row in boundRows {
+            let b = try bindingFromRow(row)
+            let bTarget = CacheProtectedTarget(filename: b.logicalFilename, schemaVersion: b.schemaVersion)
+            if protection.inFlightJournalTargets.contains(bTarget) {
+                return false
+            }
+            if protection.pendingTargets.contains(bTarget) {
+                guard b.schemaVersion == 3 else { return false }
+                hasMatchingM1Pending = true
+            }
+        }
+        return hasMatchingM1Pending
+    }
+
     static func commitPublication(
         _ db: Database,
         candidate: CachePublishCandidate,
         allowLegacyPromotion: Bool,
         activeReaderSha256s: Set<String>
     ) throws -> CachePublishCommitResult {
+        try commitPublicationCore(
+            db,
+            candidate: candidate,
+            allowLegacyPromotion: allowLegacyPromotion,
+            activeReaderSha256s: activeReaderSha256s,
+            repairContext: nil
+        )
+    }
+
+    static func repairProtectedCorruptPublication(
+        _ db: Database,
+        candidate: CachePublishCandidate,
+        activeReaderSha256s: Set<String>,
+        staleCorruptRelPath: String?
+    ) throws -> CachePublishCommitResult {
+        try commitPublicationCore(
+            db,
+            candidate: candidate,
+            allowLegacyPromotion: false,
+            activeReaderSha256s: activeReaderSha256s,
+            repairContext: RepairCommitContext(staleCorruptRelPath: staleCorruptRelPath)
+        )
+    }
+
+    private static func commitPublicationCore(
+        _ db: Database,
+        candidate: CachePublishCandidate,
+        allowLegacyPromotion: Bool,
+        activeReaderSha256s: Set<String>,
+        repairContext: RepairCommitContext?
+    ) throws -> CachePublishCommitResult {
         try validatePublishCandidate(candidate)
+        if repairContext != nil {
+            guard try isProtectedBoundRepairEligible(
+                db,
+                logicalFilename: candidate.logicalFilename,
+                schemaVersion: candidate.schemaVersion,
+                expectedSha256: candidate.contentSha256,
+                activeReaderSha256s: activeReaderSha256s
+            ) else {
+                throw AppError.internalError(
+                    module: "P4-CacheManifestDAO",
+                    detail: "protected same-SHA repair eligibility check failed"
+                )
+            }
+        }
         let existingBinding = try validateExistingBindingForPublish(
             db,
             candidate: candidate,
@@ -27,7 +118,11 @@ extension CacheManifestDAOImpl {
             excludingTarget: target,
             activeReaderSha256s: activeReaderSha256s
         )
-        let resolvedObject = try upsertPublishedObject(db, candidate: candidate)
+        let resolvedObject = try upsertPublishedObject(
+            db,
+            candidate: candidate,
+            updateStorageForRepair: repairContext != nil
+        )
         let ownership = try bindDownloadJournalIfNeeded(
             db,
             candidate: candidate,
@@ -41,7 +136,7 @@ extension CacheManifestDAOImpl {
             trainingSetId: ownership.trainingSetId,
             hasLocalOwner: ownership.hasLocalOwner
         )
-        let unreferencedRelPaths: [String]
+        var unreferencedRelPaths: [String]
         if eviction.candidateShas.isEmpty {
             unreferencedRelPaths = []
         } else {
@@ -53,6 +148,19 @@ extension CacheManifestDAOImpl {
                 protection: finalProtection,
                 activeReaderSha256s: activeReaderSha256s
             )
+        }
+        if let stale = repairContext?.staleCorruptRelPath,
+           stale != candidate.storageRelPath {
+            let postRepairProtection = try loadProtectionContext(db)
+            if postRepairProtection.isUnknown { throw AppError.persistence(.dbCorrupted) }
+            let stillUsed = (try Int.fetchOne(
+                db,
+                sql: "SELECT EXISTS(SELECT 1 FROM cache_objects WHERE storage_rel_path = ?)",
+                arguments: [stale]
+            ) ?? 0) == 1
+            if !stillUsed && !postRepairProtection.inFlightJournalPaths.contains(stale) {
+                unreferencedRelPaths.append(stale)
+            }
         }
         return CachePublishCommitResult(
             object: resolvedObject,
@@ -165,11 +273,39 @@ extension CacheManifestDAOImpl {
 
     private static func upsertPublishedObject(
         _ db: Database,
-        candidate: CachePublishCandidate
+        candidate: CachePublishCandidate,
+        updateStorageForRepair: Bool
     ) throws -> CacheObjectRecord {
         let accessNs = candidate.nowNs ?? nowNanoseconds()
         let createdSec = candidate.nowSec ?? nowSeconds()
         if let existingObj = try fetchObject(db, sha256: candidate.contentSha256) {
+            if updateStorageForRepair {
+                try db.execute(
+                    sql: """
+                        UPDATE cache_objects
+                        SET storage_rel_path = ?, byte_size = ?, last_accessed_at_ns = ?
+                        WHERE content_sha256 = ?
+                        """,
+                    arguments: [
+                        candidate.storageRelPath,
+                        candidate.byteSize,
+                        accessNs,
+                        candidate.contentSha256
+                    ]
+                )
+                return CacheObjectRecord(
+                    contentSha256: existingObj.contentSha256,
+                    storageRelPath: candidate.storageRelPath,
+                    schemaVersion: existingObj.schemaVersion,
+                    byteSize: candidate.byteSize,
+                    stockCode: existingObj.stockCode,
+                    stockName: existingObj.stockName,
+                    startDatetime: existingObj.startDatetime,
+                    endDatetime: existingObj.endDatetime,
+                    lastAccessedAtNs: accessNs,
+                    createdAt: existingObj.createdAt
+                )
+            }
             try db.execute(
                 sql: "UPDATE cache_objects SET last_accessed_at_ns = ? WHERE content_sha256 = ?",
                 arguments: [accessNs, candidate.contentSha256]

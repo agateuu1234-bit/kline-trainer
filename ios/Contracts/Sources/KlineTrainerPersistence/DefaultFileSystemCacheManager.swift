@@ -213,6 +213,13 @@ public final class DefaultFileSystemCacheManager: CacheManager, @unchecked Senda
         )
     }
 
+    enum DiskFileRevalidationResult {
+        case healthyMatchingDigest
+        case healthyWrongDigest
+        case confirmedCorrupt
+        case missingFile
+    }
+
     func verifyObjectOnDiskLocked(
         fileURL: URL,
         expectedSchemaVersion: Int,
@@ -230,6 +237,76 @@ public final class DefaultFileSystemCacheManager: CacheManager, @unchecked Senda
             let (sha, _) = try CacheSHA256.sha256AndSize(of: fileURL)
             return sha == expectedSha256
         } catch {
+            return false
+        }
+    }
+
+    func revalidateDiskFileLocked(
+        fileURL: URL,
+        expectedSchemaVersion: Int,
+        expectedSha256: String,
+        dbFactory: any TrainingSetDBFactory
+    ) throws -> DiskFileRevalidationResult {
+        guard FileManager.default.fileExists(atPath: fileURL.path) else {
+            return .missingFile
+        }
+        let diskSha: String
+        do {
+            (diskSha, _) = try CacheSHA256.sha256AndSize(of: fileURL)
+        } catch AppError.trainingSet(.fileNotFound) {
+            return .missingFile
+        } catch AppError.persistence(.dbCorrupted) {
+            // CacheSHA256.sha256AndSize 仅在文件实盘可读且 totalBytes == 0 时抛 .dbCorrupted；
+            // 权限/I-O 错误经 CacheErrorMapping 另行翻译并继续 fail-closed 传播。
+            return .confirmedCorrupt
+        }
+        do {
+            let reader = try dbFactory.openAndVerify(
+                file: fileURL,
+                expectedSchemaVersion: expectedSchemaVersion
+            )
+            let allCandles: [Period: [KLineCandle]]
+            do {
+                _ = try reader.loadMeta()
+                allCandles = try reader.loadAllCandles()
+                reader.close()
+            } catch {
+                reader.close()
+                throw error
+            }
+            guard let (_, atomic) = TrainingSetPeriodSemantics.resolveAtomicCandles(in: allCandles),
+                  let last = atomic.last,
+                  last.endGlobalIndex >= 0 else {
+                return .confirmedCorrupt
+            }
+            return diskSha == expectedSha256 ? .healthyMatchingDigest : .healthyWrongDigest
+        } catch let error as AppError where isVersionMismatchError(error) {
+            if diskSha != expectedSha256 {
+                throw error
+            }
+            return .confirmedCorrupt
+        } catch let error where isCorruptTrainingSetError(error) {
+            return .confirmedCorrupt
+        } catch AppError.trainingSet(.fileNotFound) {
+            return .missingFile
+        }
+    }
+
+    func isVersionMismatchError(_ error: AppError) -> Bool {
+        if case .trainingSet(.versionMismatch) = error {
+            return true
+        }
+        return false
+    }
+
+    func isCorruptTrainingSetError(_ error: Error) -> Bool {
+        switch error as? AppError {
+        case .persistence(.dbCorrupted):
+            return true
+        case .trainingSet(.emptyData), .trainingSet(.versionMismatch),
+             .trainingSet(.crcFailed), .trainingSet(.unzipFailed):
+            return true
+        default:
             return false
         }
     }

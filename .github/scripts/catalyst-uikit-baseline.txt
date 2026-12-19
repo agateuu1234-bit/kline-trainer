@@ -118,6 +118,7 @@ D1.6.1-4A landscapeSymmetricBottomBarFitsDualAndSingleAcrossBothHandedness
 iPad 竖横屏底栏（含折线 4 键与左右手切换）：保持 43pt 等高且不溢出
 R3：DrawingBottomBar 在全端多宽度下零溢出、保持等高、宽屏/横屏紧凑归组且左右手对称镜像
 R3：DrawingSettingsPopover 随 anchorLeading 在底部左侧/右侧精准对齐
+R2-01/R2-minor：SE 375pt 下 1e306 科学记数 TradeActionBar 与 ReadOnlyUnableToForceCloseBarView 不溢出且文案正确
 上图底部 12pt 容差区点击在 .draw(.polyline) 下落下图 y=0 首锚
 上图底部 12pt 容差区点击在 .select 下选中下图顶边线
 任一面板命中屏蔽生效时顶边容差转发 fail-closed 拦截
@@ -255,6 +256,8 @@ resolve(trait:) .light forced 忽略 dark trait
 resolve(trait:) .dark forced 忽略 light trait
 resolve(trait:) .system + .unspecified → .light（D-7：UIKit 未传播状态默认）
 UIColor(rgba:) 桥接保持通道值 + 13 const 全 = token 桥接（D-11）
+uikitHistoryActionSheet_rendersAllStatesWithinSEBoundsWithAccessibilityIdentifiers()
+UIKit 集成：HomeView 承载健康恢复与双损坏 CAS 卡无崩溃且回调触发准确
 9-pane redraw isolation: panning 1 cell increments only its renderBuildCountForTesting
 9-pane CrosshairSyncBridge synchronizes all 9 cells and clears cleanly
 Custom PadSubChartCapacityConfig overrides 3x3 landscape 0-subchart auto-degrade and restores on .auto
@@ -287,6 +290,7 @@ D1.6.2 PeriodSwipeLabSection renders in editMode Form and reflects live UserDefa
 D1.6.2 d162BackdropMatchesSystemBackgroundLightDarkNoFlash: dark and light backdrops equal UIColor.systemBackground
 D1.6.2 d162WenhuaReplicaMidStrokeArbiterFiresOnceBeforeEnded: ChartGestureArbiter emits on changed
 D1.6.2 d162HorizontalBoundaryHapticsObeysSingleMasterToggle: fires with baseline preset and respects cooldown
+UIKit 集成：TrainingView 恢复 maxTick 无法强平态无需预调 forceCloseManually，onAppear 自动路由恢复卡且零误报
 UIKit 环境可构造弹窗且 KLineView 切换文案档位仅重绘而不丢失十字光标状态
 sharedBottomBarHeightMatchesBottomBarMetricsHeight()
 D1.6.1-1B compactLandscapeBottomBarHeightMatchesBottomBarMetrics

@@ -19,7 +19,7 @@ public struct PositionManager: Codable, Equatable, Sendable {
     static let invariantTolerance: Double = 1e-9
 
     /// O(1) 不变量校验（§4.2.8 四条 + isFinite/≥0 通用守门防 NaN*0）。
-    private static func invariantsHold(shares: Int, averageCost: Double, totalInvested: Double) -> Bool {
+    static func invariantsHold(shares: Int, averageCost: Double, totalInvested: Double) -> Bool {
         guard shares >= 0,
               averageCost.isFinite, averageCost >= 0,
               totalInvested.isFinite, totalInvested >= 0
@@ -62,7 +62,8 @@ public struct PositionManager: Codable, Equatable, Sendable {
         guard PositionManager.invariantsHold(shares: shares, averageCost: averageCost, totalInvested: totalInvested) else {
             throw DecodingError.dataCorrupted(.init(
                 codingPath: decoder.codingPath,
-                debugDescription: "PositionManager: invariants violated (shares=\(shares), averageCost=\(averageCost), totalInvested=\(totalInvested))"
+                debugDescription: "PositionManager: invariants violated "
+                    + "(shares=\(shares), averageCost=\(averageCost), totalInvested=\(totalInvested))"
             ))
         }
         self.shares = shares
@@ -86,13 +87,20 @@ public struct PositionManager: Codable, Equatable, Sendable {
         precondition(newTotal.isFinite,
             "PositionManager.buy: totalInvested would become non-finite (state totalInvested=\(totalInvested) + \(totalCost))")
         let newAverage = newTotal / Double(combinedShares)
+        precondition(
+            newAverage.isFinite && newAverage > 0 && (newAverage * Double(combinedShares)).isFinite
+                && PositionManager.invariantsHold(shares: combinedShares, averageCost: newAverage, totalInvested: newTotal),
+            "PositionManager.buy: post-mutation invariants violated "
+                + "(shares=\(combinedShares), averageCost=\(newAverage), totalInvested=\(newTotal))"
+        )
         // ② 写入
         shares = combinedShares
         averageCost = newAverage
         totalInvested = newTotal
         // ③ debug 兜底（§4.2.4 ③：不作主守门）
         assert(PositionManager.invariantsHold(shares: shares, averageCost: averageCost, totalInvested: totalInvested),
-            "PositionManager.buy: post-mutation invariants violated (shares=\(shares), averageCost=\(averageCost), totalInvested=\(totalInvested))")
+            "PositionManager.buy: post-mutation invariants violated "
+                + "(shares=\(shares), averageCost=\(averageCost), totalInvested=\(totalInvested))")
     }
 
     /// 卖出。§4.2.1 入口 1b：force-close 全零报价 → sell(0) no-op；oversell / 负值 = caller bug → trap。
@@ -114,7 +122,8 @@ public struct PositionManager: Codable, Equatable, Sendable {
         }
         // ③ debug 兜底
         assert(PositionManager.invariantsHold(shares: shares, averageCost: averageCost, totalInvested: totalInvested),
-            "PositionManager.sell: post-mutation invariants violated (shares=\(shares), averageCost=\(averageCost), totalInvested=\(totalInvested))")
+            "PositionManager.sell: post-mutation invariants violated "
+                + "(shares=\(shares), averageCost=\(averageCost), totalInvested=\(totalInvested))")
     }
 
     // MARK: - 派生

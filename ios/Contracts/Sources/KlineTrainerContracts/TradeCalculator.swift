@@ -101,6 +101,9 @@ public enum TradeCalculator {
         let notional = Double(shares) * price
         let commission = computeCommission(notional: notional, fees: fees)
         let totalCost = notional + commission
+        guard notional.isFinite, commission.isFinite, totalCost.isFinite else {
+            return .failure(.invalidShareCount)
+        }
         guard totalCost <= cash else { return .failure(.insufficientCash) }
         return .success(BuyQuote(shares: shares, notional: notional,
                                  commission: commission, totalCost: totalCost))
@@ -177,7 +180,9 @@ public enum TradeCalculator {
 
     /// 成交占比 → 最近档（仅供 TradeOperation.positionTier 记录展示，D4；不参与算术）。
     public static func tierForFraction(_ fraction: Double) -> PositionTier {
-        let n = max(1, min(5, Int((fraction * 5).rounded(.toNearestOrAwayFromZero))))
+        guard fraction.isFinite else { return .tier1 }
+        let clamped = max(0.0, min(1.0, fraction))
+        let n = max(1, min(5, Int((clamped * 5.0).rounded(.toNearestOrAwayFromZero))))
         switch n {
         case 1: return .tier1
         case 2: return .tier2

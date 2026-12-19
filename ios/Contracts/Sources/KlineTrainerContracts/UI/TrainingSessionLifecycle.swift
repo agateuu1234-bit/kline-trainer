@@ -34,14 +34,102 @@ public struct TrainingSessionLifecycle {
     /// 抗矩阵/新模式漂移（code-review Task1 建议）。Review 固定末态 isAtEnd 恒真，靠此谓词为 false 抑制误结算。
     /// **Replay**：谓词 true → shouldAutoFinalize 同走真分支，但 `finalizeForSettlement` 因 `shouldSaveRecord()==false`
     /// 返 nil（不入账）；结算窗由顺位 11 据 engine 末态呈现（D13 / residual U2-R4）。纯函数 host 全测。
-    public func shouldAutoFinalize(didFinalize: Bool) -> Bool {
-        isAtEnd && engine.flow.shouldShowSettlement() && !didFinalize
+    public enum AutoEndOutcome: Equatable, Sendable {
+        case none
+        case unableToForceClose
+        case finalize
+        case forceCloseFailed
     }
 
-    /// 返回按钮（plan v1.5 §6.2.1 L920）：保存进度（Normal 真存；review/replay 在 coordinator 内 no-op）
-    /// 然后结束会话（D3）。
+    public var isReadOnlyUnableToForceCloseView: Bool {
+        coordinator.isReadOnlyUnableToForceCloseView
+    }
+
+    public var isUnableToForceClose: Bool {
+        engine.isTerminalNegativeCashOnForceClose
+    }
+
+    public func enterReadOnlyUnableToForceCloseView() {
+        coordinator.enterReadOnlyUnableToForceCloseView(engine: engine)
+    }
+
+    public func shouldAutoFinalize(didFinalize: Bool) -> Bool {
+        isAtEnd
+            && engine.flow.shouldShowSettlement()
+            && !didFinalize
+            && !isUnableToForceClose
+            && !isReadOnlyUnableToForceCloseView
+            && !isFinalizeBlockedPendingReconciliation
+    }
+
+    /// 终盘自动收口预检与调度（`.onAppear` 续局 + `.onChange` 抵末）：
+    /// `.review` / `didFinalize` / 只读态 / 阻塞核对态恒短路；
+    /// 符合条件的 `.v3Versioned` 有持仓终盘在调度结算前先走 `forceCloseManually()`，
+    /// 负数费用失败保持原子零变异并返回 `.unableToForceClose`，有效持仓则精确平仓一次并进入 `.finalize`。
+    @discardableResult
+    public func resolveAutoEnd(didFinalize: Bool) -> AutoEndOutcome {
+        guard isAtEnd,
+              engine.flow.shouldShowSettlement(),
+              !didFinalize,
+              !isReadOnlyUnableToForceCloseView,
+              !isFinalizeBlockedPendingReconciliation else {
+            return .none
+        }
+
+        if engine.ledgerMode == .v3Versioned && engine.position.shares > 0 {
+            guard engine.forceCloseManually() else {
+                return engine.lastForceCloseFailure == .negativeCashOnForceClose
+                    ? .unableToForceClose
+                    : .forceCloseFailed
+            }
+        }
+
+        if isUnableToForceClose {
+            return .unableToForceClose
+        }
+
+        guard shouldAutoFinalize(didFinalize: didFinalize) else {
+            return .none
+        }
+        return .finalize
+    }
+
+    @discardableResult
+    public func evaluateAppearAutoEndOnce(didFinalize: Bool) -> AutoEndOutcome {
+        guard coordinator.markAppearAutoEndEvaluatedIfNeeded(for: engine) else {
+            return .none
+        }
+        return resolveAutoEnd(didFinalize: didFinalize)
+    }
+
+    public var isFinalizeBlockedPendingReconciliation: Bool {
+        coordinator.isFinalizeBlockedPendingReconciliation
+    }
+
+    public var finalizeReconciliationOutcome: FinalizeReconciliationOutcome? {
+        coordinator.finalizeReconciliationOutcome
+    }
+
+    public var canMutateActiveSession: Bool {
+        !isReadOnlyUnableToForceCloseView && coordinator.canMutateActiveSession
+    }
+
+    public func recheckPendingFinalizeReceipt() async throws -> Int64? {
+        try await coordinator.recheckPendingFinalizeReceipt()
+    }
+
+    /// 返回按钮（plan v1.5 §6.2.1 L920）：外部边界 fence → 保存进度（3-phase readback 确认）
+    /// 然后结束会话（D3）。失败或取消时恢复 autosave 状态并保留活局。
     public func back() async throws {
-        try await coordinator.saveProgress(engine: engine)
+        let boundaryGeneration = coordinator.autosaveGeneration
+        await coordinator.fenceAndDrainAutosaves()
+        do {
+            try Task.checkCancellation()
+            try await coordinator.saveProgressFromBoundary(engine: engine)
+        } catch {
+            coordinator.restoreAutosavesAfterAbortedBoundary(expectedGeneration: boundaryGeneration)
+            throw error
+        }
         await coordinator.endSession()
     }
 
@@ -60,29 +148,26 @@ public struct TrainingSessionLifecycle {
     /// - Returns: 见 `SafeExitOutcome`（四个 case：两种「退成了」+ 保不住 + 非正常局）。
     @discardableResult
     public func exitPreservingProgress() async -> SafeExitOutcome {
-        // ⛔ **显式挡住非正常局**（Opus 对抗评审）：把「今天只有一个调用点」这个前提写进代码，
-        //    而不是只写在另一份文件的注释里 —— 这是个 public 方法，看起来像通用出口。
-        //    · 复盘：`saveProgress` 因 `shouldPersistProgress() == false` 直接早返、**一个字节都没写**，
-        //      若不挡住就会返回 `.savedCurrentState`（字面意思是「当前进度已落盘」）—— 与事实相反；
-        //    · 回放：`saveProgress` 若抛错，`pendingCheckpointStatus` 因其自身的 mode 守卫恒返 `.none`
-        //      ⇒ 恒 `.cannotPreserve` ⇒ **会话永远结束不了**，调用方陷在「退不出去」的死循环，
-        //      哪怕 `pending_replay` 槽里其实躺着一份完好的存档。
-        //    ⇒ 日后要给 replay 复用，必须先补 `pending_replay` 那一支，再放开这道守卫。
         guard engine.flow.mode == .normal else { return .notApplicable }
 
-        var savedCurrent = true
-        do { try await coordinator.saveProgress(engine: engine) } catch { savedCurrent = false }
+        if coordinator.isFinalizeBlockedPendingReconciliation {
+            return .cannotPreserve(reason: .unreadable)
+        }
 
-        // ⛔⛔ **落盘成功与失败两条路都必须过这一关**（codex R5-high）。
-        //    上一稿只在 `catch` 里检查 ⇒ 「落盘成功、但训练组文件已被淘汰」那条路径直接
-        //    `endSession()` 走掉。而 `saveProgress` **只写 pending 那一行、根本不碰缓存** ——
-        //    它成功**不代表**退得安全：关掉 reader 之后，那条存档指向一个已经不存在的文件，
-        //    「继续训练」再也打不开，方法却报告 `.savedCurrentState`（一句假话）。
-        //    ⚠️ 这是「同一道判据只加在两条路中的一条」——本片已经栽过一次，别再犯。
-        // ⛔ 这道关本身也不能省（codex R2-high）：开新局时磁盘上本来就没有存档，
-        //    若整局的自动存档又全部失败，无条件 `endSession()` 就把**整局唯一的副本**扔掉了。
+        let boundaryGeneration = coordinator.autosaveGeneration
+        await coordinator.fenceAndDrainAutosaves()
+
+        var savedCurrent = true
+        do {
+            try Task.checkCancellation()
+            try await coordinator.saveProgressFromBoundary(engine: engine)
+        } catch {
+            savedCurrent = false
+        }
+
         let status = coordinator.pendingCheckpointStatus(for: engine)
         guard status == .usable else {
+            coordinator.restoreAutosavesAfterAbortedBoundary(expectedGeneration: boundaryGeneration)
             return .cannotPreserve(reason: status)   // ⛔ 刻意不 endSession：会话必须留着
         }
         await coordinator.endSession()

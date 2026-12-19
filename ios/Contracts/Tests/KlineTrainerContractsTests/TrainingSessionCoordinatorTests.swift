@@ -39,7 +39,13 @@ struct PersistenceProtocolsShapeTests {
             func loadRecordBundle(id: Int64) throws -> (TrainingRecord, [TradeOperation], [DrawingObject]) { fatalError() }
             func statistics() throws -> (totalCount: Int, winCount: Int, currentCapital: Double) { (0, 0, 0) }
         }
-        let _: any RecordRepository = Stub()
+        let repo: any RecordRepository = Stub()
+        #expect(throws: AppError.internalError(
+            module: "RecordRepository",
+            detail: "loadRecordBundleRawFees(id:) unimplemented"
+        )) {
+            _ = try repo.loadRecordBundleRawFees(id: 1)
+        }
     }
 
     // P4 PendingTrainingRepository

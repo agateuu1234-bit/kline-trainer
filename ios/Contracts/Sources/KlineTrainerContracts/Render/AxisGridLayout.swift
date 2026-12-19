@@ -58,54 +58,140 @@ enum AxisGridLayout {
 
     private static let maxTicks = 6
 
-    /// 价格刻度 + 对齐的水平网格线（主图）。退化/非有限区间 → 空（守卫，防 log10(0)/除零）。
+    /// 价格刻度 + 对齐的水平网格线（主图）。退化/非有限区间 → 空（守卫，防 log10(0)/除零/溢出）。
     static func priceTicks(mapper: CoordinateMapper) -> (labels: [Label], gridLines: [LineSegment]) {
         let lo = mapper.viewport.priceRange.min
         let hi = mapper.viewport.priceRange.max
         let span = hi - lo
-        guard span.isFinite, span > 0 else { return ([], []) }
+        guard lo.isFinite, hi.isFinite, span.isFinite, span > 0 else { return ([], []) }
         let frame = mapper.viewport.mainChartFrame
         let labelW: CGFloat = 56, labelH: CGFloat = 16
+        let mid = lo * 0.5 + hi * 0.5
+        guard mid.isFinite else { return ([], []) }
+        let flatTolerance = max(abs(mid) * 1e-9, 1e-12)
+        if span <= flatTolerance {
+            return singleMidpointPriceTick(mid: mid, mapper: mapper, frame: frame, labelW: labelW, labelH: labelH)
+        }
         let effectiveMaxTicks = max(2, min(maxTicks, Int(floor(max(0, frame.height - 4) / 22))))
+        let (values, step) = niceTickValues(lo: lo, hi: hi, maxTicks: effectiveMaxTicks)
+        guard step.isFinite, step > 0 else {
+            return singleMidpointPriceTick(mid: mid, mapper: mapper, frame: frame, labelW: labelW, labelH: labelH)
+        }
+        let useScientific = (abs(mid) >= 1e9) || (abs(hi) < 0.005 && abs(lo) < 0.005)
+        if step < 1e-4 && !useScientific {
+            return singleMidpointPriceTick(mid: mid, mapper: mapper, frame: frame, labelW: labelW, labelH: labelH)
+        }
+        let logStep = log10(step)
+        let rawDecimals = logStep.isFinite ? Int(ceil(-logStep)) : 4
+        let decimals = min(4, max(2, rawDecimals))   // 最多 4 位小数，杜绝极窄跨度输出十几位小数
         var labels: [Label] = []
         var lines: [LineSegment] = []
-        let (values, step) = niceTickValues(lo: lo, hi: hi, maxTicks: effectiveMaxTicks)
-        let decimals = max(2, Int(ceil(-log10(step))))   // step<0.01 → 更多小数位；常态 step≥0.01 → 2 位
-        for value in values {
+        var seenTexts: Set<String> = []
+        let minOriginY = frame.minY + 2
+        let maxOriginY = max(minOriginY, frame.maxY - labelH - 2)
+        for value in values where value.isFinite {
             let y = mapper.priceToY(value)
+            guard y.isFinite else { continue }
+            let text = formatPriceTick(value, decimals: decimals, forceScientific: useScientific)
+            if useScientific && !seenTexts.insert(text).inserted {
+                continue
+            }
             lines.append(LineSegment(from: CGPoint(x: frame.minX, y: y),
                                      to: CGPoint(x: frame.maxX, y: y)))
-            let minOriginY = frame.minY + 2
-            let maxOriginY = max(minOriginY, frame.maxY - labelH - 2)
             let clampedY = min(max(y - labelH / 2, minOriginY), maxOriginY)
             let rect = CGRect(x: frame.minX, y: clampedY, width: labelW, height: labelH)
-            labels.append(Label(rect: rect, text: String(format: "%.\(decimals)f", value)))
+            labels.append(Label(rect: rect, text: text))
+        }
+        if labels.isEmpty {
+            return singleMidpointPriceTick(mid: mid, mapper: mapper, frame: frame, labelW: labelW, labelH: labelH)
         }
         return (labels, lines)
     }
 
+    private static func singleMidpointPriceTick(
+        mid: Double,
+        mapper: CoordinateMapper,
+        frame: CGRect,
+        labelW: CGFloat,
+        labelH: CGFloat
+    ) -> (labels: [Label], gridLines: [LineSegment]) {
+        guard mid.isFinite else { return ([], []) }
+        let y = mapper.priceToY(mid)
+        guard y.isFinite else { return ([], []) }
+        let minOriginY = frame.minY + 2
+        let maxOriginY = max(minOriginY, frame.maxY - labelH - 2)
+        let clampedY = min(max(y - labelH / 2, minOriginY), maxOriginY)
+        let rect = CGRect(x: frame.minX, y: clampedY, width: labelW, height: labelH)
+        let line = LineSegment(from: CGPoint(x: frame.minX, y: y), to: CGPoint(x: frame.maxX, y: y))
+        return ([Label(rect: rect, text: formatPriceTick(mid, decimals: 2, forceScientific: false))], [line])
+    }
+
+    private static func formatPriceTick(_ value: Double, decimals: Int, forceScientific: Bool) -> String {
+        guard value.isFinite else { return "—" }
+        if value == 0 {
+            return String(format: "%.\(decimals)f", 0.0)
+        }
+        let mag = abs(value)
+        if forceScientific || mag >= 1e9 || mag < 0.005 * pow(10.0, Double(2 - decimals)) {
+            return String(format: "%.2e", value)
+        }
+        return String(format: "%.\(decimals)f", value)
+    }
+
     /// nice-step：候选 {1,2,5}×10^k 由细到粗，取满足 count≤maxTicks 的最小 step（不超 6 档的最细网格）。
-    /// 调用方已保 span>0、有限。极窄区间致空 → 回退单档（区间中点）。
+    /// 调用方已保 span>0、有限。极窄区间致空 → 回退单档（溢出安全区间中点）。
     private static func niceTickValues(lo: Double, hi: Double, maxTicks: Int = maxTicks) -> (values: [Double], step: Double) {
         let span = hi - lo
-        let baseExp = Int(floor(log10(span)))
+        let logSpan = log10(span)
+        guard span.isFinite, span > 0, logSpan.isFinite else {
+            return ([lo * 0.5 + hi * 0.5], span)
+        }
+        let baseExp = Int(floor(logSpan))
         var candidates: [Double] = []
         for e in (baseExp - 2)...(baseExp + 1) {
-            for m in [1.0, 2.0, 5.0] { candidates.append(m * pow(10.0, Double(e))) }
+            let p = pow(10.0, Double(e))
+            guard p.isFinite && p > 0 else { continue }
+            for m in [1.0, 2.0, 5.0] {
+                let candidate = m * p
+                if candidate.isFinite && candidate > 0 {
+                    candidates.append(candidate)
+                }
+            }
         }
         candidates.sort()
-        func count(_ s: Double) -> Double { (hi / s).rounded(.down) - (lo / s).rounded(.up) + 1 }
-        var chosen = candidates.last!
-        for s in candidates where count(s) <= Double(maxTicks) { chosen = s; break }
+        func count(_ s: Double) -> Double {
+            let qHi = hi / s
+            let qLo = lo / s
+            guard qHi.isFinite, qLo.isFinite else { return Double.infinity }
+            return qHi.rounded(.down) - qLo.rounded(.up) + 1
+        }
+        var chosen = candidates.last ?? span
+        for s in candidates {
+            let c = count(s)
+            if c.isFinite && c <= Double(maxTicks) {
+                chosen = s
+                break
+            }
+        }
+        guard chosen.isFinite, chosen > 0 else {
+            return ([lo * 0.5 + hi * 0.5], span)
+        }
         var ticks: [Double] = []
-        var v = (lo / chosen).rounded(.up) * chosen        // first = ceil(lo/step)*step
-        while v <= hi + chosen * 1e-9 {
+        let startQuotient = (lo / chosen).rounded(.up)
+        guard startQuotient.isFinite else {
+            return ([lo * 0.5 + hi * 0.5], chosen)
+        }
+        var v = startQuotient * chosen
+        let slack = chosen * 1e-9
+        let bound = (slack.isFinite && (hi + slack).isFinite) ? (hi + slack) : hi
+        let maxIterations = max(maxTicks * 4, 32)
+        while v.isFinite && v <= bound && ticks.count < maxIterations {
             ticks.append(v)
             let next = v + chosen
-            if next == v { break }                          // FP 停滞守卫：chosen < ulp(v) 时 v+=chosen 无进展 → 防死循环（生产 ±5% padding 下 chosen≫ulp，不触发）
+            if !next.isFinite || next == v { break }
             v = next
         }
-        if ticks.isEmpty { ticks = [(lo + hi) / 2] }        // 防御性兜底（R2-N1；当前 2-decade 阶梯下不触发，细端 count≥~100）
+        if ticks.isEmpty { ticks = [lo * 0.5 + hi * 0.5] }
         return (ticks, chosen)
     }
 
@@ -134,6 +220,31 @@ enum AxisGridLayout {
             labels.append(Label(rect: rect, text: Self.formatTimeLabel(datetime: candles[idx].datetime, period: period)))
         }
         return (labels, lines)
+    }
+
+    /// 按实测文本宽度与可用宽度防重叠过滤时间刻度（仅跳过水平冲突标签，保证 ≥ minSpacing 间距）。
+    static func filterDrawnTimeLabels(
+        _ labels: [Label],
+        measuredWidths: [CGFloat],
+        boundsMinX: CGFloat,
+        boundsMaxX: CGFloat,
+        minSpacing: CGFloat = 8
+    ) -> [Label] {
+        guard labels.count == measuredWidths.count else { return labels }
+        let totalWidth = max(0, boundsMaxX - boundsMinX)
+        var accepted: [Label] = []
+        for (label, rawWidth) in zip(labels, measuredWidths) {
+            let width = max(0, min(rawWidth, totalWidth))
+            let maxOrigin = max(boundsMinX, boundsMaxX - width)
+            let centeredX = label.rect.midX - width * 0.5
+            let clampedX = min(max(centeredX, boundsMinX), maxOrigin)
+            let drawnRect = CGRect(x: clampedX, y: label.rect.minY, width: width, height: label.rect.height)
+            if let prev = accepted.last, drawnRect.minX < prev.rect.maxX + minSpacing {
+                continue
+            }
+            accepted.append(Label(rect: drawnRect, text: label.text))
+        }
+        return accepted
     }
 
     /// 量图最大量：水平网格线 + 标签，定位 valueToY(maxVolume)（因 volumeRange 有 2% padding，

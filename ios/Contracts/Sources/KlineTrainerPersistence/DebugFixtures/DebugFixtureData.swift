@@ -33,7 +33,7 @@ public enum DebugFixtureData {
 
     public struct Seed {
         public let trainingSetFilename: String
-        public let schemaVersion: Int = 2
+        public let schemaVersion: Int
         public let meta: TrainingSetMeta
         public let candles: [PeriodCandles]
         public let records: [TrainingRecord]
@@ -43,6 +43,26 @@ public enum DebugFixtureData {
         public let recordOps: [[TradeOperation]]
         public let pending: PendingTraining?
         public let settings: AppSettings
+
+        public init(
+            trainingSetFilename: String,
+            schemaVersion: Int = 2,
+            meta: TrainingSetMeta,
+            candles: [PeriodCandles],
+            records: [TrainingRecord],
+            recordOps: [[TradeOperation]],
+            pending: PendingTraining?,
+            settings: AppSettings
+        ) {
+            self.trainingSetFilename = trainingSetFilename
+            self.schemaVersion = schemaVersion
+            self.meta = meta
+            self.candles = candles
+            self.records = records
+            self.recordOps = recordOps
+            self.pending = pending
+            self.settings = settings
+        }
     }
 
     /// 帧预算满载 fixture 根数。新 span（5/20/80/160/240）下，约束「monthly span=240 行数 ≥80」
@@ -52,7 +72,7 @@ public enum DebugFixtureData {
     /// 使各周期 before/after 边界皆落在该周期 candle 边界。daily before=150（对齐 spec §8.3）。
     public static let fullLoadBeforeM3Count = 12_000
 
-    private static let baseEpoch: Int64 = 1_700_000_000
+    static let baseEpoch: Int64 = 1_700_000_000
     private static let m3Step: Int64 = 180
 
     /// 生成真实 A 股交易日（Asia/Shanghai，跳过周六周日）上 `count` 根 `3m` 时间戳：

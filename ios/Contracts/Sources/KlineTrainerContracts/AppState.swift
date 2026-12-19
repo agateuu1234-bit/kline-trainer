@@ -35,6 +35,8 @@ public struct TrainingRecord: Codable, Equatable, Sendable {
     public let finalTick: Int
     public private(set) var epochId: Int64? = nil
     public private(set) var epochRevision: Int64? = nil
+    public var closingCash: Double? = nil
+    public var writerVersion: Int? = nil
 
     public init(
         id: Int64?, trainingSetFilename: String, trainingSetSchemaVersion: Int = 2, createdAt: Int64,
@@ -42,7 +44,8 @@ public struct TrainingRecord: Codable, Equatable, Sendable {
         startYear: Int, startMonth: Int,
         totalCapital: Double, profit: Double, returnRate: Double, maxDrawdown: Double,
         buyCount: Int, sellCount: Int,
-        feeSnapshot: FeeSnapshot, finalTick: Int
+        feeSnapshot: FeeSnapshot, finalTick: Int,
+        closingCash: Double? = nil, writerVersion: Int? = nil
     ) {
         self.id = id
         self.trainingSetFilename = trainingSetFilename
@@ -60,6 +63,8 @@ public struct TrainingRecord: Codable, Equatable, Sendable {
         self.sellCount = sellCount
         self.feeSnapshot = feeSnapshot
         self.finalTick = finalTick
+        self.closingCash = closingCash
+        self.writerVersion = writerVersion
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -68,6 +73,7 @@ public struct TrainingRecord: Codable, Equatable, Sendable {
         case totalCapital, profit, returnRate, maxDrawdown
         case buyCount, sellCount, feeSnapshot, finalTick
         case epochId, epochRevision
+        case closingCash, writerVersion
     }
 
     public init(from decoder: Decoder) throws {
@@ -90,6 +96,8 @@ public struct TrainingRecord: Codable, Equatable, Sendable {
         finalTick = try c.decode(Int.self, forKey: .finalTick)
         epochId = try c.decodeIfPresent(Int64.self, forKey: .epochId)
         epochRevision = try c.decodeIfPresent(Int64.self, forKey: .epochRevision)
+        closingCash = try c.decodeIfPresent(Double.self, forKey: .closingCash)
+        writerVersion = try c.decodeIfPresent(Int.self, forKey: .writerVersion)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -112,6 +120,8 @@ public struct TrainingRecord: Codable, Equatable, Sendable {
         try c.encode(finalTick, forKey: .finalTick)
         try c.encodeIfPresent(epochId, forKey: .epochId)
         try c.encodeIfPresent(epochRevision, forKey: .epochRevision)
+        try c.encodeIfPresent(closingCash, forKey: .closingCash)
+        try c.encodeIfPresent(writerVersion, forKey: .writerVersion)
     }
 
     public func withEpoch(id epochId: Int64?, revision epochRevision: Int64? = nil) -> TrainingRecord {
@@ -119,6 +129,37 @@ public struct TrainingRecord: Codable, Equatable, Sendable {
         copy.epochId = epochId
         copy.epochRevision = epochRevision
         return copy
+    }
+
+    /// 权威期末现金读取：按 writerVersion 显式分流并强制成对不变量（fail-closed 抛 .dbCorrupted）。
+    public func resolvedClosingCash() throws -> Double {
+        switch writerVersion {
+        case nil:
+            guard closingCash == nil else {
+                throw AppError.persistence(.dbCorrupted)
+            }
+            let legacy = LedgerNumericBounds.normalizedZero(totalCapital + profit)
+            guard legacy.isFinite else {
+                throw AppError.persistence(.dbCorrupted)
+            }
+            return max(0.0, legacy)
+        case LedgerWriterVersion.v1ExactCash:
+            guard trainingSetSchemaVersion == 3,
+                  let epochRevision, epochRevision >= 1,
+                  let closingCash, closingCash.isFinite, closingCash >= 0.0,
+                  totalCapital.isFinite, totalCapital > 0.0,
+                  profit.isFinite,
+                  profit == LedgerNumericBounds.normalizedZero(closingCash - totalCapital),
+                  returnRate.isFinite,
+                  returnRate == LedgerNumericBounds.normalizedZero(profit / totalCapital),
+                  maxDrawdown.isFinite, -1.0 <= maxDrawdown, maxDrawdown <= 0.0
+            else {
+                throw AppError.persistence(.dbCorrupted)
+            }
+            return LedgerNumericBounds.normalizedZero(closingCash)
+        default:
+            throw AppError.persistence(.dbCorrupted)
+        }
     }
 }
 
@@ -180,6 +221,7 @@ public struct PendingTraining: Codable, Equatable, Sendable {
     public let periodPaneState: SessionPeriodPaneState?
     public private(set) var epochId: Int64? = nil
     public private(set) var epochRevision: Int64? = nil
+    public var writerVersion: Int? = nil
 
     public var drawings: [DrawingObject] { lossy.drawings }    // 计算属性（下游消费不变）
 
@@ -199,7 +241,8 @@ public struct PendingTraining: Codable, Equatable, Sendable {
         drawdown: DrawdownAccumulator,
         sessionKey: String,
         drawingDefaultStyle: DrawingDefaultStyle? = nil,
-        periodPaneState: SessionPeriodPaneState? = nil
+        periodPaneState: SessionPeriodPaneState? = nil,
+        writerVersion: Int? = nil
     ) {
         self.trainingSetFilename = trainingSetFilename
         self.trainingSetSchemaVersion = trainingSetSchemaVersion
@@ -217,6 +260,7 @@ public struct PendingTraining: Codable, Equatable, Sendable {
         self.sessionKey = sessionKey
         self.drawingDefaultStyle = drawingDefaultStyle
         self.periodPaneState = periodPaneState
+        self.writerVersion = writerVersion
     }
 
     /// 便捷 init：coordinator fresh save 用（纯已知；活编辑保住 unknown = P1b 引擎携带 lossy，§Y）。
@@ -237,7 +281,8 @@ public struct PendingTraining: Codable, Equatable, Sendable {
         drawdown: DrawdownAccumulator,
         sessionKey: String,
         drawingDefaultStyle: DrawingDefaultStyle? = nil,
-        periodPaneState: SessionPeriodPaneState? = nil
+        periodPaneState: SessionPeriodPaneState? = nil,
+        writerVersion: Int? = nil
     ) throws {
         self.init(
             trainingSetFilename: trainingSetFilename,
@@ -255,7 +300,8 @@ public struct PendingTraining: Codable, Equatable, Sendable {
             drawdown: drawdown,
             sessionKey: sessionKey,
             drawingDefaultStyle: drawingDefaultStyle,
-            periodPaneState: periodPaneState
+            periodPaneState: periodPaneState,
+            writerVersion: writerVersion
         )
     }
 
@@ -272,7 +318,7 @@ public struct PendingTraining: Codable, Equatable, Sendable {
         case trainingSetFilename, trainingSetSchemaVersion, globalTickIndex, upperPeriod, lowerPeriod, positionData
         case cashBalance, feeSnapshot, tradeOperations, drawings, lossyRaw, startedAt
         case accumulatedCapital, drawdown, sessionKey, drawingDefaultStyle, periodPaneState
-        case epochId, epochRevision
+        case epochId, epochRevision, writerVersion
     }
 
     public init(from decoder: Decoder) throws {
@@ -301,6 +347,7 @@ public struct PendingTraining: Codable, Equatable, Sendable {
         periodPaneState = try c.decodeIfPresent(SessionPeriodPaneState.self, forKey: .periodPaneState)
         epochId = try c.decodeIfPresent(Int64.self, forKey: .epochId)
         epochRevision = try c.decodeIfPresent(Int64.self, forKey: .epochRevision)
+        writerVersion = try c.decodeIfPresent(Int.self, forKey: .writerVersion)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -325,169 +372,6 @@ public struct PendingTraining: Codable, Equatable, Sendable {
         try c.encodeIfPresent(periodPaneState, forKey: .periodPaneState)
         try c.encodeIfPresent(epochId, forKey: .epochId)
         try c.encodeIfPresent(epochRevision, forKey: .epochRevision)
-    }
-}
-
-// MARK: - Pending Replay（新需求10 replay 续局；镜像 PendingTraining，去 sessionKey，加 recordId）
-
-// codex whole-branch Finding 1 修复：恢复 Codable（同 PendingTraining 上方注释，含 R13-medium
-// lossyRaw 无损重建）。
-public struct PendingReplay: Codable, Equatable, Sendable {
-    public let recordId: Int64
-    public let trainingSetFilename: String
-    public let trainingSetSchemaVersion: Int
-    public let globalTickIndex: Int
-    public let upperPeriod: Period
-    public let lowerPeriod: Period
-    public let positionData: Data
-    public let cashBalance: Double
-    public let feeSnapshot: FeeSnapshot
-    public let tradeOperations: [TradeOperation]
-    public let lossy: LossyDrawingArray                        // 携带有序 known+unknown → repo 往返无损（P1a Task 11）
-    public let startedAt: Int64
-    public let accumulatedCapital: Double
-    public let drawdown: DrawdownAccumulator
-    /// D90/D91：本局画线默认样式。`nil` = 旧档 / 本局从未改过（→ 回落全局默认）。
-    /// ⚠️ **落盘边界是 repo 的具名列 SQL，不是这个 Codable**（本类型的 Codable 生产上零消费者）；
-    ///    但它是 `public`，故必须保持**无损**，否则未来第一个消费者会静默丢值。
-    /// ⚠️ **这条 Codable 路径不具备列边界的逐字段容错**（D92 只覆盖 SQL 列那条）：
-    ///    `DrawingDefaultStyle` 用的是合成 Codable，key 在但内容坏（未知 rawValue / 类型不匹配）时**会抛**；
-    ///    `decodeIfPresent` 只兜「key 缺失或为 null」。今天零风险（本类型的 Codable 生产零消费者），
-    ///    **若将来给它接生产消费者，必须先补容错**，否则踩的正是 D92 要消灭的失败模式。
-    public let drawingDefaultStyle: DrawingDefaultStyle?
-    public let periodPaneState: SessionPeriodPaneState?
-
-    public var drawings: [DrawingObject] { lossy.drawings }    // 计算属性（下游消费不变）
-
-    public init(
-        recordId: Int64,
-        trainingSetFilename: String,
-        trainingSetSchemaVersion: Int = 2,
-        globalTickIndex: Int,
-        upperPeriod: Period,
-        lowerPeriod: Period,
-        positionData: Data,
-        cashBalance: Double,
-        feeSnapshot: FeeSnapshot,
-        tradeOperations: [TradeOperation],
-        lossy: LossyDrawingArray,
-        startedAt: Int64,
-        accumulatedCapital: Double,
-        drawdown: DrawdownAccumulator,
-        drawingDefaultStyle: DrawingDefaultStyle? = nil,
-        periodPaneState: SessionPeriodPaneState? = nil
-    ) {
-        self.recordId = recordId
-        self.trainingSetFilename = trainingSetFilename
-        self.trainingSetSchemaVersion = trainingSetSchemaVersion
-        self.globalTickIndex = globalTickIndex
-        self.upperPeriod = upperPeriod
-        self.lowerPeriod = lowerPeriod
-        self.positionData = positionData
-        self.cashBalance = cashBalance
-        self.feeSnapshot = feeSnapshot
-        self.tradeOperations = tradeOperations
-        self.lossy = lossy
-        self.startedAt = startedAt
-        self.accumulatedCapital = accumulatedCapital
-        self.drawdown = drawdown
-        self.drawingDefaultStyle = drawingDefaultStyle
-        self.periodPaneState = periodPaneState
-    }
-
-    /// 便捷 init：coordinator fresh save 用（纯已知；活编辑保住 unknown = P1b 引擎携带 lossy，§Y）。
-    /// throws（codex whole-branch High fix）：`LossyDrawingArray(drawings:)` 现在 throws。
-    public init(
-        recordId: Int64,
-        trainingSetFilename: String,
-        trainingSetSchemaVersion: Int = 2,
-        globalTickIndex: Int,
-        upperPeriod: Period,
-        lowerPeriod: Period,
-        positionData: Data,
-        cashBalance: Double,
-        feeSnapshot: FeeSnapshot,
-        tradeOperations: [TradeOperation],
-        drawings: [DrawingObject],
-        startedAt: Int64,
-        accumulatedCapital: Double,
-        drawdown: DrawdownAccumulator,
-        drawingDefaultStyle: DrawingDefaultStyle? = nil,
-        periodPaneState: SessionPeriodPaneState? = nil
-    ) throws {
-        self.init(
-            recordId: recordId,
-            trainingSetFilename: trainingSetFilename,
-            trainingSetSchemaVersion: trainingSetSchemaVersion,
-            globalTickIndex: globalTickIndex,
-            upperPeriod: upperPeriod,
-            lowerPeriod: lowerPeriod,
-            positionData: positionData,
-            cashBalance: cashBalance,
-            feeSnapshot: feeSnapshot,
-            tradeOperations: tradeOperations,
-            lossy: try LossyDrawingArray(drawings: drawings),
-            startedAt: startedAt,
-            accumulatedCapital: accumulatedCapital,
-            drawdown: drawdown,
-            drawingDefaultStyle: drawingDefaultStyle,
-            periodPaneState: periodPaneState
-        )
-    }
-
-    // MARK: Codable（显式，非 synthesized——`lossy` 非 Codable；key 集对齐 Task 11 之前的旧字段名）
-
-    private enum CodingKeys: String, CodingKey {
-        case recordId, trainingSetFilename, trainingSetSchemaVersion, globalTickIndex, upperPeriod, lowerPeriod, positionData
-        case cashBalance, feeSnapshot, tradeOperations, drawings, lossyRaw, startedAt
-        case accumulatedCapital, drawdown, drawingDefaultStyle, periodPaneState
-    }
-
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        recordId = try c.decode(Int64.self, forKey: .recordId)
-        trainingSetFilename = try c.decode(String.self, forKey: .trainingSetFilename)
-        trainingSetSchemaVersion = try c.decodeIfPresent(Int.self, forKey: .trainingSetSchemaVersion) ?? 2
-        globalTickIndex = try c.decode(Int.self, forKey: .globalTickIndex)
-        upperPeriod = try c.decode(Period.self, forKey: .upperPeriod)
-        lowerPeriod = try c.decode(Period.self, forKey: .lowerPeriod)
-        positionData = try c.decode(Data.self, forKey: .positionData)
-        cashBalance = try c.decode(Double.self, forKey: .cashBalance)
-        feeSnapshot = try c.decode(FeeSnapshot.self, forKey: .feeSnapshot)
-        tradeOperations = try c.decode([TradeOperation].self, forKey: .tradeOperations)
-        // codex whole-branch R13-medium 修复：优先用 `lossyRaw`（完整字节文本，含 known+unknownRaw）
-        // 无损重建；旧快照（无此 key）退化为纯已知重建（字节级保真走 repo 的 p.lossy.encoded() 列路径）。
-        if let lossyRaw = try c.decodeIfPresent(String.self, forKey: .lossyRaw) {
-            lossy = try LossyDrawingArray.decode(Data(lossyRaw.utf8))
-        } else {
-            lossy = try LossyDrawingArray(drawings: try c.decode([DrawingObject].self, forKey: .drawings))
-        }
-        startedAt = try c.decode(Int64.self, forKey: .startedAt)
-        accumulatedCapital = try c.decode(Double.self, forKey: .accumulatedCapital)
-        drawdown = try c.decode(DrawdownAccumulator.self, forKey: .drawdown)
-        drawingDefaultStyle = try c.decodeIfPresent(DrawingDefaultStyle.self, forKey: .drawingDefaultStyle)
-        periodPaneState = try c.decodeIfPresent(SessionPeriodPaneState.self, forKey: .periodPaneState)
-    }
-
-    public func encode(to encoder: Encoder) throws {
-        var c = encoder.container(keyedBy: CodingKeys.self)
-        try c.encode(recordId, forKey: .recordId)
-        try c.encode(trainingSetFilename, forKey: .trainingSetFilename)
-        try c.encode(trainingSetSchemaVersion, forKey: .trainingSetSchemaVersion)
-        try c.encode(globalTickIndex, forKey: .globalTickIndex)
-        try c.encode(upperPeriod, forKey: .upperPeriod)
-        try c.encode(lowerPeriod, forKey: .lowerPeriod)
-        try c.encode(positionData, forKey: .positionData)
-        try c.encode(cashBalance, forKey: .cashBalance)
-        try c.encode(feeSnapshot, forKey: .feeSnapshot)
-        try c.encode(tradeOperations, forKey: .tradeOperations)
-        try c.encode(drawings, forKey: .drawings)   // 计算属性投影（legacy 已知条，旧解码器/source compat）
-        // codex whole-branch R13-medium 修复：完整 lossy 字节文本（known+unknownRaw、保序）→ 无损往返。
-        try c.encode(String(decoding: try lossy.encoded(), as: UTF8.self), forKey: .lossyRaw)
-        try c.encode(startedAt, forKey: .startedAt)
-        try c.encode(accumulatedCapital, forKey: .accumulatedCapital)
-        try c.encode(drawdown, forKey: .drawdown)
-        try c.encodeIfPresent(drawingDefaultStyle, forKey: .drawingDefaultStyle)
-        try c.encodeIfPresent(periodPaneState, forKey: .periodPaneState)
+        try c.encodeIfPresent(writerVersion, forKey: .writerVersion)
     }
 }

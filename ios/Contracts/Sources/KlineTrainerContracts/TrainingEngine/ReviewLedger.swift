@@ -7,68 +7,183 @@ public struct ReviewLedgerState: Equatable, Sendable {
     public let totalCapital: Double
     public let returnRate: Double
     public let positionTier: Int
+    public let equityValuation: EquityValuation
+
+    public init(
+        cash: Double,
+        shares: Int,
+        averageCost: Double,
+        totalCapital: Double,
+        returnRate: Double,
+        positionTier: Int,
+        equityValuation: EquityValuation? = nil
+    ) {
+        self.cash = cash
+        self.shares = shares
+        self.averageCost = averageCost
+        self.totalCapital = totalCapital
+        self.returnRate = returnRate
+        self.positionTier = positionTier
+        self.equityValuation = equityValuation ?? (totalCapital.isFinite ? .finite(totalCapital) : .unavailable)
+    }
+
+    public var availableTotalCapital: Double? {
+        if case .finite(let total) = equityValuation {
+            return total
+        }
+        return nil
+    }
+
+    public var availableReturnRate: Double? {
+        guard case .finite = equityValuation, returnRate.isFinite else {
+            return nil
+        }
+        return returnRate
+    }
+
+    public var availablePositionTier: Int? {
+        guard case .finite = equityValuation else {
+            return nil
+        }
+        return positionTier
+    }
+}
+
+public struct ReviewLedgerContext: Sendable {
+    public let feeSnapshot: FeeSnapshot
+    public let allCandles: [Period: [KLineCandle]]
+    public let startTick: Int
+    public let finalTick: Int
+    public let maxTick: Int?
+    public let mode: LedgerSemanticMode
+
+    public init(
+        feeSnapshot: FeeSnapshot,
+        allCandles: [Period: [KLineCandle]],
+        startTick: Int,
+        finalTick: Int,
+        maxTick: Int? = nil,
+        mode: LedgerSemanticMode
+    ) {
+        self.feeSnapshot = feeSnapshot
+        self.allCandles = allCandles
+        self.startTick = startTick
+        self.finalTick = finalTick
+        self.maxTick = maxTick
+        self.mode = mode
+    }
 }
 
 /// 平台无关纯折叠：给定已记录 ops，重算截至某 global tick 的运行账户。
-/// mark price 由 caller 注入（生产 = engine.markPrice(atTick:)，.m3 收盘、越界 clamp、非 nil）。
-/// fail-closed（codex plan-R3-high）：损坏/非法 op 序列 → throw .dbCorrupted，**绝不** trap PositionManager。
-/// 一致性：在记录 finalTick 处 profit/returnRate 逐位等于 record.profit/returnRate（复用引擎同款算术）。
 public enum ReviewLedger {
-    public static func state(atTick t: Int,
-                             ops: [TradeOperation],
-                             initialCapital: Double,
-                             markPriceAtTick: (Int) -> Double) throws -> ReviewLedgerState {
-        var position = PositionManager()
-        var cash = initialCapital
-        // 排序 tiebreaker = **仓库插入序（原始下标）**（codex plan-R4-high）：同 tick 的 buy/sell 必须保记录时序，
-        // 否则同 createdAt 时 Swift 非稳定 sort 可能把 sell 排到 buy 前 → 误判 oversell。插入序=记录时序（时间单调）。
-        let applicable = ops.enumerated()
-            .filter { $0.element.globalTick <= t }
-            .sorted { $0.element.globalTick != $1.element.globalTick ? $0.element.globalTick < $1.element.globalTick : $0.offset < $1.offset }
-            .map { $0.element }
-        for op in applicable {
-            // fail-closed 校验：先验后用，杜绝 PositionManager precondition trap（codex plan-R3/R6-high）
-            guard op.shares > 0,
-                  op.price.isFinite, op.price >= 0,
-                  op.commission.isFinite, op.commission >= 0,
-                  op.stampDuty.isFinite, op.stampDuty >= 0
-            else { throw AppError.persistence(.dbCorrupted) }
-            switch op.direction {
-            case .buy:
-                // PositionManager.buy 前置 totalCost 有限且 **>0**（非 >=0）；且预检加法溢出（totalInvested→inf）+ Int 溢出
-                guard op.totalCost.isFinite, op.totalCost > 0,
-                      (position.totalInvested + op.totalCost).isFinite,
-                      op.shares <= Int.max - position.shares
-                else { throw AppError.persistence(.dbCorrupted) }
-                // codex whole-branch R5（medium）：损坏 op 流可能买超可用现金——校验 shares/cost/溢出后仍
-                // 盲目 `cash -= totalCost` 会让 running cash 变负且照常显示。容差 -1e-6（非 0）防止在
-                // cash≈0 的合法「恰好花光」买入上因 FP 舍入误报损坏；真正超支的损坏买入远超此容差。
-                let newCash = cash - op.totalCost
-                guard newCash.isFinite, newCash >= -1e-6 else { throw AppError.persistence(.dbCorrupted) }
-                position.buy(shares: op.shares, totalCost: op.totalCost)
-                cash = newCash
-            case .sell:
-                guard op.shares <= position.shares else { throw AppError.persistence(.dbCorrupted) }  // oversell / sell-before-buy
-                // 现金流有限性守卫（codex plan-R11-high）：finite 但极端值 price*shares 可能溢出 inf/NaN
-                let notional = op.price * Double(op.shares)
-                let proceeds = notional - op.commission - op.stampDuty   // proceeds 可为负（合法，R9），但须有限
-                let newCash = cash + proceeds
-                guard notional.isFinite, proceeds.isFinite, newCash.isFinite else { throw AppError.persistence(.dbCorrupted) }
-                position.sell(shares: op.shares)
-                cash = newCash
-            }
+    /// Legacy `.v2Legacy` 入口（保持既有 4 参签名与 `-1e-6` / 预过滤语义不变）。
+    public static func state(
+        atTick t: Int,
+        ops: [TradeOperation],
+        initialCapital: Double,
+        markPriceAtTick: (Int) -> Double
+    ) throws -> ReviewLedgerState {
+        try LedgerKernel.evaluateLegacyReviewState(
+            atTick: t,
+            ops: ops,
+            initialCapital: initialCapital,
+            markPriceAtTick: markPriceAtTick
+        )
+    }
+
+    /// 版本化/历史显式语义入口：在评估步 `t` 前先全序列校验 `[startTick...finalTick]`（禁预过滤），
+    /// 校验冻结 `FeeSnapshot` 与 `TradeCalculator` 费率常量，中间持仓市值溢出显式返回 `.unavailable` 而非误报 `.dbCorrupted`。
+    public static func state(
+        atTick t: Int,
+        ops: [TradeOperation],
+        initialCapital: Double,
+        context: ReviewLedgerContext
+    ) throws -> ReviewLedgerState {
+        if context.mode == .v2Legacy {
+            return try state(
+                atTick: t,
+                ops: ops,
+                initialCapital: initialCapital,
+                markPriceAtTick: { tick in
+                    let atomic = TrainingSetPeriodSemantics.resolveAtomicCandles(in: context.allCandles)?.candles ?? []
+                    guard let last = atomic.last else { return 0 }
+                    let idx = atomic.partitioningIndex { $0.endGlobalIndex >= tick }
+                    return idx < atomic.count ? atomic[idx].close : last.close
+                }
+            )
         }
-        let price = markPriceAtTick(t)
-        let holdingValue = Double(position.shares) * price
-        let total = cash + holdingValue
-        guard holdingValue.isFinite, total.isFinite else { throw AppError.persistence(.dbCorrupted) }  // 末尾有限性守卫（codex plan-R11-high）
-        let rate = initialCapital == 0 ? 0 : (total - initialCapital) / initialCapital
-        let tier: Int
-        if total > 0, total.isFinite, holdingValue.isFinite {
-            let raw = (holdingValue / total * 5).rounded(.toNearestOrAwayFromZero)
-            tier = min(max(Int(raw), 0), 5)
-        } else { tier = 0 }
-        return ReviewLedgerState(cash: cash, shares: position.shares, averageCost: position.averageCost,
-                                 totalCapital: total, returnRate: rate, positionTier: tier)
+        guard let (_, atomic) = TrainingSetPeriodSemantics.resolveAtomicCandles(in: context.allCandles),
+              let last = atomic.last else {
+            throw AppError.persistence(.dbCorrupted)
+        }
+        let resolvedMax = context.maxTick ?? last.endGlobalIndex
+        guard context.startTick >= 0, context.startTick <= t, t <= context.finalTick, context.finalTick <= resolvedMax else {
+            throw AppError.persistence(.dbCorrupted)
+        }
+
+        let fullRange = LedgerTickRange(startTick: context.startTick, cutoffTick: context.finalTick, maxTick: resolvedMax)
+        guard case .success(let fullReplay) = LedgerKernel.evaluateAtomicTickSchedule(
+            openingCapital: initialCapital,
+            feeSnapshot: context.feeSnapshot,
+            ops: ops,
+            allCandles: context.allCandles,
+            tickRange: fullRange,
+            mode: context.mode
+        ) else {
+            throw AppError.persistence(.dbCorrupted)
+        }
+
+        let replayAtT = try resolveStepReplay(
+            atTick: t, ops: ops, initialCapital: initialCapital, resolvedMax: resolvedMax,
+            fullReplay: fullReplay, context: context
+        )
+        return makeReviewState(from: replayAtT, initialCapital: initialCapital, markPrice: atomic[t].close)
+    }
+
+    private static func resolveStepReplay(
+        atTick t: Int,
+        ops: [TradeOperation],
+        initialCapital: Double,
+        resolvedMax: Int,
+        fullReplay: LedgerReplayResult,
+        context: ReviewLedgerContext
+    ) throws -> LedgerReplayResult {
+        if t == context.finalTick {
+            return fullReplay
+        }
+        let stepRange = LedgerTickRange(startTick: context.startTick, cutoffTick: t, maxTick: resolvedMax)
+        guard case .success(let stepReplay) = LedgerKernel.evaluateAtomicTickSchedule(
+            openingCapital: initialCapital,
+            feeSnapshot: context.feeSnapshot,
+            ops: ops.filter { $0.globalTick <= t },
+            allCandles: context.allCandles,
+            tickRange: stepRange,
+            mode: context.mode
+        ) else {
+            throw AppError.persistence(.dbCorrupted)
+        }
+        return stepReplay
+    }
+
+    private static func makeReviewState(
+        from replay: LedgerReplayResult,
+        initialCapital: Double,
+        markPrice: Double
+    ) -> ReviewLedgerState {
+        switch replay.finalEquity {
+        case .finite(let total):
+            let profit = LedgerNumericBounds.normalizedZero(total - initialCapital)
+            let rate = initialCapital == 0.0 ? 0.0 : LedgerNumericBounds.normalizedZero(profit / initialCapital)
+            let tier = LedgerKernel.computePositionTier(holdingValue: Double(replay.position.shares) * markPrice, total: total)
+            return ReviewLedgerState(
+                cash: replay.cash, shares: replay.position.shares, averageCost: replay.position.averageCost,
+                totalCapital: total, returnRate: rate, positionTier: tier, equityValuation: .finite(total)
+            )
+        case .unavailable:
+            return ReviewLedgerState(
+                cash: replay.cash, shares: replay.position.shares, averageCost: replay.position.averageCost,
+                totalCapital: .infinity, returnRate: .infinity, positionTier: 0, equityValuation: .unavailable
+            )
+        }
     }
 }

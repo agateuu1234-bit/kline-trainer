@@ -7,6 +7,7 @@ import KlineTrainerContracts
 enum PendingTrainingRepositoryImpl {
 
     static func savePending(_ db: Database, pending p: PendingTraining) throws {
+        try validateSchemaAndWriter(schemaVersion: p.trainingSetSchemaVersion, writerVersion: p.writerVersion)
         let positionB64 = p.positionData.base64EncodedString()
         let feeJSON = try RecordRepositoryImpl.jsonEncode(p.feeSnapshot)
         let opsJSON = try RecordRepositoryImpl.jsonEncode(p.tradeOperations)
@@ -14,88 +15,141 @@ enum PendingTrainingRepositoryImpl {
         // （codex R5-high）。load 得到的 p.lossy 已含原有序未识别条；未编辑的 load→save 逐字节+保序无损。
         let drawingsJSON = String(decoding: try p.lossy.encoded(), as: UTF8.self)
         let drawdownJSON = try RecordRepositoryImpl.jsonEncode(p.drawdown)
+        let encodedStyle = DrawingDefaultStyleColumn.encode(p.drawingDefaultStyle)
+        let hasWriterVersion = try db.columns(in: "pending_training").contains { $0.name == "writer_version" }
 
-        try db.execute(sql: """
+        var columnNames = [
+            "id", "training_set_filename", "training_set_schema_version", "global_tick_index",
+            "upper_period", "lower_period", "position_data", "fee_snapshot", "trade_operations",
+            "drawings", "started_at", "accumulated_capital", "cash_balance", "drawdown",
+            "session_key", "drawing_default_style", "epoch_id", "epoch_revision"
+        ]
+        var values: [(any DatabaseValueConvertible)?] = [
+            1, p.trainingSetFilename, p.trainingSetSchemaVersion, p.globalTickIndex,
+            p.upperPeriod.rawValue, p.lowerPeriod.rawValue,
+            positionB64, feeJSON, opsJSON, drawingsJSON,
+            p.startedAt, p.accumulatedCapital, p.cashBalance, drawdownJSON,
+            p.sessionKey, encodedStyle, p.epochId, p.epochRevision
+        ]
+        if hasWriterVersion {
+            columnNames.append("writer_version")
+            values.append(p.writerVersion)
+        } else if p.writerVersion != nil {
+            throw AppError.persistence(.dbCorrupted)
+        }
+        let placeholders = Array(repeating: "?", count: columnNames.count).joined(separator: ", ")
+        let sql: String = """
             INSERT OR REPLACE INTO pending_training
-              (id, training_set_filename, training_set_schema_version, global_tick_index, upper_period, lower_period,
-               position_data, fee_snapshot, trade_operations, drawings,
-               started_at, accumulated_capital, cash_balance, drawdown, session_key,
-               drawing_default_style, epoch_id, epoch_revision)
-            VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """, arguments: [
-                p.trainingSetFilename, p.trainingSetSchemaVersion, p.globalTickIndex,
-                p.upperPeriod.rawValue, p.lowerPeriod.rawValue,
-                positionB64, feeJSON, opsJSON, drawingsJSON,
-                p.startedAt, p.accumulatedCapital, p.cashBalance, drawdownJSON,
-                p.sessionKey,
-                DrawingDefaultStyleColumn.encode(p.drawingDefaultStyle),
-                p.epochId,
-                p.epochRevision
-            ])
+              (\(columnNames.joined(separator: ", ")))
+            VALUES (\(placeholders))
+            """
+        try db.execute(sql: sql, arguments: StatementArguments(values))
         try PendingPeriodStateSidecar.saveTrainingState(db, sessionKey: p.sessionKey, state: p.periodPaneState)
     }
 
     static func loadPending(_ db: Database) throws -> PendingTraining? {
         guard let row = try Row.fetchOne(db, sql:
             "SELECT * FROM pending_training WHERE id = 1") else { return nil }
-        let positionB64: String = row["position_data"]
-        guard let positionData = Data(base64Encoded: positionB64) else {
+        guard let positionData = Data(base64Encoded: try StrictRowStorage.strictText(row, "position_data")) else {
             throw AppError.persistence(.dbCorrupted)
         }
-        let feeJSON: String = row["fee_snapshot"]
-        let opsJSON: String = row["trade_operations"]
-        let drawingsJSON: String = row["drawings"]
-        let drawdownJSON: String = row["drawdown"]
-        let upperRaw: String = row["upper_period"]
-        let lowerRaw: String = row["lower_period"]
-        guard let upper = Period(rawValue: upperRaw),
-              let lower = Period(rawValue: lowerRaw) else {
+        guard let upper = Period(rawValue: try StrictRowStorage.strictText(row, "upper_period")),
+              let lower = Period(rawValue: try StrictRowStorage.strictText(row, "lower_period")) else {
             throw AppError.persistence(.dbCorrupted)
         }
-        // codex WB R19：所有 payload JSON 解码失败统一映射 .dbCorrupted——与 loadReplay 对称，
-        // 确保未来若 pending_training 也需要"已验证损坏槽"判定时可复用同一确定性区分。
-        let fee: FeeSnapshot
-        let ops: [TradeOperation]
-        let lossy: LossyDrawingArray
-        let drawdown: DrawdownAccumulator
-        do {
-            fee = try RecordRepositoryImpl.jsonDecode(feeJSON, as: FeeSnapshot.self)
-                .sanitizedForLegacyCorruption()  // WB-1：清除 legacy 负/非有限 commissionRate
-            ops = try RecordRepositoryImpl.jsonDecode(opsJSON, as: [TradeOperation].self)
-            // 有损解码（P1a Task 11）：单条未知/未来 toolType 只跳过、不整组失败；整体数组结构性损坏
-            // （非法 JSON/非顶层数组）仍 → .dbCorrupted（LossyDrawingArray.decode 内部保持该语义）。
-            lossy = try LossyDrawingArray.decode(Data(drawingsJSON.utf8))
-            drawdown = try RecordRepositoryImpl.jsonDecode(drawdownJSON, as: DrawdownAccumulator.self)
-        } catch {
-            throw (error as? AppError) ?? AppError.persistence(.dbCorrupted)
+        let schemaVersion = try StrictRowStorage.optionalInt(row, "training_set_schema_version") ?? 2
+        let writerVersion = try StrictRowStorage.optionalInt(row, "writer_version")
+        try validateSchemaAndWriter(schemaVersion: schemaVersion, writerVersion: writerVersion)
+        let (fee, ops, lossy, drawdown) = try decodePendingJSONPayloads(row, schemaVersion: schemaVersion)
+        guard let key = try StrictRowStorage.optionalText(row, "session_key") else {
+            throw AppError.persistence(.dbCorrupted)
         }
-        // 完整 migrator 路径下（0004 回填 + savePending 恒写）理论不可达；防御性守卫 raw-SQL/未来 fixture 漏写
-        let keyOpt: String? = row["session_key"]
-        guard let key = keyOpt else { throw AppError.persistence(.dbCorrupted) }
-        let epochId: Int64? = row["epoch_id"]
-        let epochRevision: Int64? = row["epoch_revision"]
-        let schemaVersion: Int = row["training_set_schema_version"] ?? 2
         let periodPaneState = try PendingPeriodStateSidecar.loadTrainingState(db, sessionKey: key)
         return PendingTraining(
-            trainingSetFilename: row["training_set_filename"],
+            trainingSetFilename: try StrictRowStorage.strictText(row, "training_set_filename"),
             trainingSetSchemaVersion: schemaVersion,
-            globalTickIndex: row["global_tick_index"],
+            globalTickIndex: try StrictRowStorage.strictInt(row, "global_tick_index"),
             upperPeriod: upper, lowerPeriod: lower,
             positionData: positionData,
-            cashBalance: row["cash_balance"],
+            cashBalance: try StrictRowStorage.strictDouble(row, "cash_balance"),
             feeSnapshot: fee,
             tradeOperations: ops, lossy: lossy,
-            startedAt: row["started_at"],
-            accumulatedCapital: row["accumulated_capital"],
+            startedAt: try StrictRowStorage.strictInt64(row, "started_at"),
+            accumulatedCapital: try StrictRowStorage.strictDouble(row, "accumulated_capital"),
             drawdown: drawdown,
             sessionKey: key,
-            drawingDefaultStyle: DrawingDefaultStyleColumn.decode(row["drawing_default_style"]),
-            periodPaneState: periodPaneState
-        ).withEpoch(id: epochId, revision: epochRevision)
+            drawingDefaultStyle: DrawingDefaultStyleColumn.decode(try StrictRowStorage.optionalText(row, "drawing_default_style")),
+            periodPaneState: periodPaneState,
+            writerVersion: writerVersion
+        ).withEpoch(
+            id: try StrictRowStorage.optionalInt64(row, "epoch_id"),
+            revision: try StrictRowStorage.optionalInt64(row, "epoch_revision")
+        )
     }
 
     static func clearPending(_ db: Database) throws {
         try db.execute(sql: "DELETE FROM pending_training WHERE id = 1")
         try PendingPeriodStateSidecar.clearTrainingState(db)
+    }
+
+    static func clearPending(_ db: Database, ifSessionKey sessionKey: String) throws -> Bool {
+        guard !sessionKey.isEmpty else { return false }
+        try db.execute(
+            sql: """
+            DELETE FROM pending_training
+            WHERE id = 1
+              AND typeof(session_key) = 'text'
+              AND session_key = ?
+            """,
+            arguments: [sessionKey]
+        )
+        guard db.changesCount > 0 else {
+            return false
+        }
+        try PendingPeriodStateSidecar.clearTrainingState(db)
+        return true
+    }
+
+    static func clearPending(_ db: Database, ifCASToken token: PendingSlotCASToken) throws -> Bool {
+        guard token.kind == .normal,
+              let currentToken = try RawSQLiteRowEncoder.pendingTrainingToken(db),
+              currentToken == token else {
+            return false
+        }
+        try clearPending(db)
+        return true
+    }
+
+    private static func validateSchemaAndWriter(schemaVersion: Int, writerVersion: Int?) throws {
+        guard schemaVersion == 2 || schemaVersion == 3 else {
+            throw AppError.persistence(.dbCorrupted)
+        }
+        if let writerVersion {
+            guard writerVersion == LedgerWriterVersion.v1ExactCash, schemaVersion == 3 else {
+                throw AppError.persistence(.dbCorrupted)
+            }
+        }
+    }
+
+    private static func decodePendingJSONPayloads(
+        _ row: Row,
+        schemaVersion: Int
+    ) throws -> (FeeSnapshot, [TradeOperation], LossyDrawingArray, DrawdownAccumulator) {
+        let feeJSON = try StrictRowStorage.strictText(row, "fee_snapshot")
+        let opsJSON = try StrictRowStorage.strictText(row, "trade_operations")
+        let drawingsJSON = try StrictRowStorage.strictText(row, "drawings")
+        let drawdownJSON = try StrictRowStorage.strictText(row, "drawdown")
+        do {
+            // schemaVersion == 2 保留 legacy 清洗；schemaVersion == 3 (含 writerVersion nil 与 1) 原始解码且非法即 fail-closed。
+            let fee = try StrictRowStorage.decodeRawFee(feeJSON, schemaVersion: schemaVersion)
+            let ops = try RecordRepositoryImpl.jsonDecode(opsJSON, as: [TradeOperation].self)
+            // 有损解码（P1a Task 11）：单条未知/未来 toolType 只跳过、不整组失败；整体数组结构性损坏
+            // （非法 JSON/非顶层数组）仍 → .dbCorrupted（LossyDrawingArray.decode 内部保持该语义）。
+            let lossy = try LossyDrawingArray.decode(Data(drawingsJSON.utf8))
+            let drawdown = try RecordRepositoryImpl.jsonDecode(drawdownJSON, as: DrawdownAccumulator.self)
+            return (fee, ops, lossy, drawdown)
+        } catch {
+            throw (error as? AppError) ?? AppError.persistence(.dbCorrupted)
+        }
     }
 }

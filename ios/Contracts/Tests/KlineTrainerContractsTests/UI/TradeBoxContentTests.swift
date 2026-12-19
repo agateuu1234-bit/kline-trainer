@@ -272,4 +272,44 @@ struct TradeBoxContentTests {
         #expect(recovered.confirmEnabled == true)
         #expect(recovered.confirmLabel == "卖出 150 股")
     }
+
+    @Test("R2-01：估值不可用或非有限/负价时 TradeBoxContent 科学记数/占位报价并阻断预设填入与确认")
+    func unavailableValuationAndInvalidPriceFailClosed() {
+        let overflowSell = TradeBoxContent(
+            action: .sell,
+            price: 1e306,
+            cash: 7_975.0,
+            holding: 200,
+            fees: noMin,
+            qty: 200
+        )
+        #expect(overflowSell.formattedPrice == "1.00e+306")
+        #expect(overflowSell.confirmEnabled == false)
+        #expect(overflowSell.estimateLabel == "预估 —")
+        #expect(overflowSell.presetItems.allSatisfy { $0.shares == 0 })
+
+        let nanSell = TradeBoxContent(
+            action: .sell,
+            price: .nan,
+            cash: 7_975.0,
+            holding: 200,
+            fees: noMin,
+            qty: 200
+        )
+        #expect(nanSell.formattedPrice == nil)
+        #expect(nanSell.confirmEnabled == false)
+        #expect(nanSell.presetItems.allSatisfy { $0.shares == 0 })
+
+        let negativeBuy = TradeBoxContent(
+            action: .buy,
+            price: -1.0,
+            cash: 10_000.0,
+            holding: 0,
+            fees: noMin,
+            qty: 100
+        )
+        #expect(negativeBuy.formattedPrice == nil)
+        #expect(negativeBuy.confirmEnabled == false)
+        #expect(negativeBuy.presetItems.allSatisfy { $0.shares == 0 })
+    }
 }

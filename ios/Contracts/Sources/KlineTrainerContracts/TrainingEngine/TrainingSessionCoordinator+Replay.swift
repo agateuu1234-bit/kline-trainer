@@ -41,30 +41,58 @@ private struct ReplayTrainingPayload {
 }
 
 extension TrainingSessionCoordinator {
-    /// Replay 模式（spec L1673）：record → 打开 reader → 从头构造 ReplayFlow 引擎（只继承原局
-    /// feeSnapshot，不还原标记/绘线、不入账，D6）。起始本金 = record 原局起始本金。
+    /// Replay 模式（spec L1673）：loadRecordBundleRawFees → 解析源有效费率 → 打开 reader → ReplayFlow。
     public func replay(recordId: Int64) async throws -> TrainingEngine {
-        let (record, _, _) = try recordRepo.loadRecordBundle(id: recordId)
+        lastPendingReplayDiagnostic = nil
+        let (record, _, _) = try recordRepo.loadRecordBundleRawFees(id: recordId)
+        let policy = try resolveReplaySourceEffectiveFee(source: record)
         let (reader, file, payload) = try openAndReadForRecord(
             filename: record.trainingSetFilename,
             expectedSchemaVersion: record.trainingSetSchemaVersion,
             purpose: .freshReplay,
             read: readReplayPayload
         )
-        return try makeAndActivateFreshReplay(reader: reader, file: file, record: record, payload: payload)
+        return try makeAndActivateFreshReplay(
+            reader: reader,
+            file: file,
+            record: record,
+            payload: payload,
+            ledgerMode: policy.mode,
+            effectiveFee: policy.effectiveFee
+        )
     }
 
-    /// 新需求10：续局 replay。元数据先判归属→本记录全量解码→校验记录/文件名→open reader→按存档 tick/状态重建。
-    /// 错误纪律：本记录 loadReplay / decodePosition `.dbCorrupted` → durable clearReplay + nil（回退从头）；
-    /// 非 `.dbCorrupted` 的 loadReplay / loadRecordBundle / loadAllCandles / make 错误 → 传播。
+    /// 新需求10：续局 replay。schema 3 严格 Path A/B/C（Path C 绝不清槽/不静默回退）；schema 2 维持旧清槽回 nil 行为。
     public func resumePendingReplay(recordId: Int64) async throws -> TrainingEngine? {
-        guard let info = try pendingReplayRepo.loadReplaySlotInfo(), info.recordId == recordId else { return nil }
+        lastPendingReplayDiagnostic = nil
+        let diagPort = pendingReplayDiagnosticsPort
+        let info: ReplaySlotInfo?
+        do {
+            info = try pendingReplayRepo.loadReplaySlotInfo()
+        } catch {
+            if let preDiag = try? diagPort?.inspectPendingReplayDiagnostic(),
+               preDiag.trainingSetSchemaVersion == 3 {
+                lastPendingReplayDiagnostic = preDiag
+            }
+            throw error
+        }
+        guard let info, info.recordId == recordId else { return nil }
+        if info.trainingSetSchemaVersion == 3 {
+            return try resumeSchema3ReplaySession(
+                recordId: recordId,
+                preDiagnostic: try? diagPort?.inspectPendingReplayDiagnostic()
+            )
+        }
         guard let (pending, position) = try loadReplaySlotForResume() else { return nil }
         guard let record = try loadVerifiedReplayTarget(for: pending) else { return nil }
         guard let loaded = try loadTrainingSetForResume(
             filename: pending.trainingSetFilename,
             expectedSchemaVersion: pending.trainingSetSchemaVersion,
-            purpose: .pendingResume(.replay(recordId: pending.recordId, startedAt: pending.startedAt)),
+            purpose: .pendingResume(.replay(
+                recordId: pending.recordId,
+                startedAt: pending.startedAt,
+                replaySessionKey: pending.replaySessionKey
+            )),
             errorModule: "E6b"
         ) else { return nil }
         guard isReplaySnapshotValid(pending, allCandles: loaded.allCandles, maxTick: loaded.maxTick) else {
@@ -74,44 +102,30 @@ extension TrainingSessionCoordinator {
             return nil
         }
         return try makeAndActivateResumedReplay(
-            pending: pending, position: position, record: record, loaded: loaded
+            resolution: Schema3ReplayResolution(
+                pending: pending,
+                mode: .v2Legacy,
+                effectiveFee: pending.feeSnapshot,
+                replaySessionKey: nil,
+                startTick: nil
+            ),
+            position: position,
+            record: record,
+            loaded: loaded
         )
     }
 
     func saveReplayProgress(engine: TrainingEngine) throws {
-        guard activeEngine === engine, let file = activeFile,
-              let recordId = activeRecord?.id, let started = activeStartedAt else {
-            throw AppError.internalError(module: "E6b", detail: "replay saveProgress without active session context")
-        }
-        if !replayHasPersisted && replayBaselineMatches(engine) {
-            return
-        }
-        let replay = PendingReplay(
-            recordId: recordId,
-            trainingSetFilename: file.filename,
-            trainingSetSchemaVersion: file.schemaVersion,
-            globalTickIndex: engine.tick.globalTickIndex,
-            upperPeriod: engine.upperPanel.period,
-            lowerPeriod: engine.lowerPanel.period,
-            positionData: try encodePosition(engine.position),
-            cashBalance: max(0, engine.cashBalance),
-            feeSnapshot: engine.fees,
-            tradeOperations: engine.tradeOperations,
-            lossy: try engine.loadedDrawingsLossy.reconciled(currentKnown: engine.drawings),
-            startedAt: started,
-            accumulatedCapital: engine.initialCapital,
-            drawdown: engine.drawdown,
-            drawingDefaultStyle: engine.drawingSession.defaultStyle,
-            periodPaneState: engine.sessionPeriodPaneState
-        )
-        try pendingReplayRepo.saveReplay(replay)
-        replayHasPersisted = true
+        try saveReplayProgressCore(engine: engine, allowBoundarySave: false)
     }
 
-    /// 非持久化 replay 结算 payload（RFC §4.4e）：两 guard → fenceAndDrainAutosaves → 构建 payload → 条件清槽 → 返回。
+    /// 非持久化 replay 结算 payload（RFC §4.4e）：两 guard → fenceAndDrainAutosaves → 构建 payload → key-isolated 清槽 → 返回。
     public func replaySettlementPayload(engine: TrainingEngine) async throws -> TrainingRecord {
         guard engine.flow.mode == .replay else {
             throw AppError.internalError(module: "E6b", detail: "replaySettlementPayload requires replay flow")
+        }
+        guard !isFinalizeBlockedPendingReconciliation else {
+            throw AppError.persistence(.dbCorrupted)
         }
         guard activeEngine === engine, let reader = activeReader, let file = activeFile,
               let recordId = activeRecord?.id else {
@@ -119,17 +133,32 @@ extension TrainingSessionCoordinator {
                 module: "E6b", detail: "replaySettlementPayload without active session context"
             )
         }
+        let boundaryGeneration = autosaveGeneration
         await fenceAndDrainAutosaves()
-        let meta = try reader.loadMeta()
-        let record = buildSettlementRecord(engine: engine, file: file, meta: meta)
-        try pendingReplayRepo.clearReplay(ifRecordId: recordId)
-        try? (cache as? any CacheLeaseProviding)?.convergeInstalledCapacityIfNeeded()
-        return record
+        do {
+            try Task.checkCancellation()
+            let meta = try reader.loadMeta()
+            let record = buildSettlementRecord(engine: engine, file: file, meta: meta)
+            if let replayKey = activeReplaySessionKey {
+                _ = try pendingReplayRepo.clearReplay(ifReplaySessionKey: replayKey)
+            } else {
+                try pendingReplayRepo.clearReplay(ifRecordId: recordId)
+            }
+            isFinalizedOrDiscarded = true
+            try? (cache as? any CacheLeaseProviding)?.convergeInstalledCapacityIfNeeded()
+            return record
+        } catch {
+            restoreAutosavesAfterAbortedBoundary(expectedGeneration: boundaryGeneration)
+            throw (error as? AppError) ?? .internalError(module: "E6b", detail: "replaySettlementPayload: \(error)")
+        }
     }
 
-    /// 新需求10：该记录是否有可续局 replay 暂存（轻量元数据判归属，display-only）。
+    /// 新需求10：该记录是否有可续局 replay 暂存（严格排除已损坏的 schema3 重投槽）。
     public func hasResumableReplay(recordId: Int64) -> Bool {
-        ((try? pendingReplayRepo.loadReplaySlotInfo()) ?? nil)?.recordId == recordId
+        if case .resumable(let slotRecordId) = probePendingReplayForHome() {
+            return slotRecordId == recordId
+        }
+        return false
     }
 
     /// review-redesign Task 11：当前 replay 续局单槽归属的 recordId。
@@ -176,19 +205,128 @@ extension TrainingSessionCoordinator {
         return ReplayTrainingPayload(allCandles: allCandles, meta: meta, maxTick: mt)
     }
 
+    private struct Schema3ReplayPrerequisites {
+        let pending: PendingReplay
+        let position: PositionManager
+        let source: TrainingRecord
+        let sourceMode: LedgerSemanticMode
+        let effectiveFee: FeeSnapshot
+    }
+
+    private func resumeSchema3ReplaySession(
+        recordId: Int64,
+        preDiagnostic: PendingReplayDiagnostic?
+    ) throws -> TrainingEngine {
+        let capturedDiag = preDiagnostic ?? (try? pendingReplayDiagnosticsPort?.inspectPendingReplayDiagnostic())
+        let prereq = try loadSchema3ReplayPrerequisites(recordId: recordId, capturedDiag: capturedDiag)
+        let loaded = try loadSchema3ReplayTrainingSet(pending: prereq.pending, capturedDiag: capturedDiag)
+        do {
+            let resolved = try resolveSchema3ReplayResume(
+                Schema3ReplayResumeRequest(
+                    pending: prereq.pending,
+                    position: prereq.position,
+                    source: prereq.source,
+                    sourceMode: prereq.sourceMode,
+                    effectiveFee: prereq.effectiveFee,
+                    loaded: loaded,
+                    diagnostic: capturedDiag
+                )
+            )
+            return try makeAndActivateResumedReplay(
+                resolution: resolved,
+                position: prereq.position,
+                record: prereq.source,
+                loaded: loaded
+            )
+        } catch {
+            loaded.reader.close()
+            lastPendingReplayDiagnostic = capturedDiag
+            throw (error as? AppError) ?? .internalError(module: "E6b", detail: String(describing: error))
+        }
+    }
+
+    private func loadSchema3ReplayPrerequisites(
+        recordId: Int64,
+        capturedDiag: PendingReplayDiagnostic?
+    ) throws -> Schema3ReplayPrerequisites {
+        do {
+            guard let pending = try pendingReplayRepo.loadReplay() else {
+                throw AppError.persistence(.dbCorrupted)
+            }
+            let position = try decodePosition(pending.positionData)
+            let (source, _, _) = try recordRepo.loadRecordBundleRawFees(id: pending.recordId)
+            guard pending.recordId == recordId,
+                  pending.trainingSetFilename == source.trainingSetFilename,
+                  pending.trainingSetSchemaVersion == 3,
+                  source.trainingSetSchemaVersion == 3 else {
+                throw AppError.persistence(.dbCorrupted)
+            }
+            let policy = try resolveReplaySourceEffectiveFee(source: source)
+            let rawPendingFee = capturedDiag?.rawFeeSnapshot ?? pending.feeSnapshot
+            guard rawPendingFee == policy.effectiveFee else {
+                throw AppError.persistence(.dbCorrupted)
+            }
+            return Schema3ReplayPrerequisites(
+                pending: pending,
+                position: position,
+                source: source,
+                sourceMode: policy.mode,
+                effectiveFee: policy.effectiveFee
+            )
+        } catch {
+            lastPendingReplayDiagnostic = capturedDiag
+            throw (error as? AppError) ?? .persistence(.dbCorrupted)
+        }
+    }
+
+    private func loadSchema3ReplayTrainingSet(
+        pending: PendingReplay,
+        capturedDiag: PendingReplayDiagnostic?
+    ) throws -> LoadedResumeTrainingSet {
+        let loadedOpt: LoadedResumeTrainingSet?
+        do {
+            loadedOpt = try loadTrainingSetForResume(
+                filename: pending.trainingSetFilename,
+                expectedSchemaVersion: 3,
+                purpose: .pendingResume(.replay(
+                    recordId: pending.recordId,
+                    startedAt: pending.startedAt,
+                    replaySessionKey: pending.replaySessionKey
+                )),
+                errorModule: "E6b"
+            )
+        } catch {
+            lastPendingReplayDiagnostic = capturedDiag
+            throw error
+        }
+        guard let loaded = loadedOpt else {
+            lastPendingReplayDiagnostic = capturedDiag
+            throw AppError.persistence(.dbCorrupted)
+        }
+        return loaded
+    }
+
     private func makeAndActivateFreshReplay(
         reader: any TrainingSetReader,
         file: TrainingSetFile,
         record: TrainingRecord,
-        payload: ReplayTrainingPayload
+        payload: ReplayTrainingPayload,
+        ledgerMode: LedgerSemanticMode,
+        effectiveFee: FeeSnapshot
     ) throws -> TrainingEngine {
         do {
             let startTick = TrainingEngine.startTick(
                 forStartDatetime: payload.meta.startDatetime, in: payload.allCandles
             )
+            let playableStart: Int? = file.schemaVersion == 3 ? startTick : nil
+            if ledgerMode != .v2Legacy {
+                guard startTick >= 0, startTick <= payload.maxTick else {
+                    throw AppError.persistence(.dbCorrupted)
+                }
+            }
             let periodInit = resolvePeriodPaneInit(allCandles: payload.allCandles)
             let engine = try TrainingEngine.make(
-                .replay(fees: record.feeSnapshot, maxTick: payload.maxTick),
+                .replay(fees: effectiveFee, maxTick: payload.maxTick),
                 allCandles: payload.allCandles,
                 initialTick: startTick,
                 initialCapital: record.totalCapital,
@@ -202,7 +340,9 @@ extension TrainingSessionCoordinator {
                 initialMultiGridConfig: periodInit.state.multiGridConfig,
                 initialMultiGridWindowStartIndex: periodInit.state.multiGridWindowStartIndex,
                 initialGlobalPeriodOrderBaseline: periodInit.state.globalPeriodOrderBaseline,
-                initialGlobalMultiGridConfigBaseline: periodInit.state.globalMultiGridConfigBaseline
+                initialGlobalMultiGridConfigBaseline: periodInit.state.globalMultiGridConfigBaseline,
+                ledgerMode: ledgerMode,
+                playableStartTick: playableStart
             )
             seedDrawingGlobalDefaults(on: engine)
             seedChartIndicatorConfig(on: engine)
@@ -210,6 +350,11 @@ extension TrainingSessionCoordinator {
             activeStartedAt = now()
             setActiveSessionKey(nil)
             setActiveRecord(record)
+            activeReplaySessionKey = (ledgerMode == .v3Versioned) ? makeSessionKey() : nil
+            activeReplayEffectiveFee = effectiveFee
+            activeReplayLedgerMode = ledgerMode
+            activeReplaySourceRecord = record
+            lastPendingReplayDiagnostic = nil
             captureReplayBaseline(from: engine)
             replayHasPersisted = false
             resetAutosaveState()
@@ -221,14 +366,22 @@ extension TrainingSessionCoordinator {
     }
 
     private func makeAndActivateResumedReplay(
-        pending: PendingReplay,
+        resolution: Schema3ReplayResolution,
         position: PositionManager,
         record: TrainingRecord,
         loaded: LoadedResumeTrainingSet
     ) throws -> TrainingEngine {
+        let pending = resolution.pending
         let engine: TrainingEngine
         do {
-            engine = try makeResumedReplayEngine(pending: pending, position: position, loaded: loaded)
+            engine = try makeResumedReplayEngine(
+                pending: pending,
+                position: position,
+                loaded: loaded,
+                ledgerMode: resolution.mode,
+                effectiveFee: resolution.effectiveFee,
+                playableStartTick: resolution.startTick
+            )
         } catch {
             loaded.reader.close()
             throw (error as? AppError) ?? .internalError(module: "E6b", detail: String(describing: error))
@@ -239,6 +392,11 @@ extension TrainingSessionCoordinator {
         setActiveRecord(record)
         activeStartedAt = pending.startedAt
         setActiveSessionKey(nil)
+        activeReplaySessionKey = resolution.replaySessionKey
+        activeReplayEffectiveFee = resolution.effectiveFee
+        activeReplayLedgerMode = resolution.mode
+        activeReplaySourceRecord = record
+        lastPendingReplayDiagnostic = nil
         captureReplayBaseline(from: engine)
         replayHasPersisted = true
         resetAutosaveState()
@@ -248,7 +406,10 @@ extension TrainingSessionCoordinator {
     private func makeResumedReplayEngine(
         pending: PendingReplay,
         position: PositionManager,
-        loaded: LoadedResumeTrainingSet
+        loaded: LoadedResumeTrainingSet,
+        ledgerMode: LedgerSemanticMode,
+        effectiveFee: FeeSnapshot,
+        playableStartTick: Int?
     ) throws -> TrainingEngine {
         let normalizedLossy = try pending.lossy.normalizedUniqueIds()
         let periodInit = resolvePeriodPaneInit(
@@ -259,7 +420,7 @@ extension TrainingSessionCoordinator {
             fallbackLower: pending.lowerPeriod
         )
         return try TrainingEngine.make(
-            .replay(fees: pending.feeSnapshot, maxTick: loaded.maxTick),
+            .replay(fees: effectiveFee, maxTick: loaded.maxTick),
             allCandles: loaded.allCandles,
             initialTick: pending.globalTickIndex,
             initialCapital: pending.accumulatedCapital,
@@ -279,7 +440,9 @@ extension TrainingSessionCoordinator {
             initialMultiGridConfig: periodInit.state.multiGridConfig,
             initialMultiGridWindowStartIndex: periodInit.state.multiGridWindowStartIndex,
             initialGlobalPeriodOrderBaseline: periodInit.state.globalPeriodOrderBaseline,
-            initialGlobalMultiGridConfigBaseline: periodInit.state.globalMultiGridConfigBaseline
+            initialGlobalMultiGridConfigBaseline: periodInit.state.globalMultiGridConfigBaseline,
+            ledgerMode: ledgerMode,
+            playableStartTick: playableStartTick
         )
     }
 

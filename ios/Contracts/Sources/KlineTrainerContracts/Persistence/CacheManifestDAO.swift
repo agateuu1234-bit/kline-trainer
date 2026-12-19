@@ -11,7 +11,23 @@ public enum CacheBindingState: String, Codable, Equatable, Sendable {
 
 public enum CachePendingSlotOwner: Hashable, Sendable {
     case normal(sessionKey: String)
-    case replay(recordId: Int64, startedAt: Int64)
+    case replay(recordId: Int64, startedAt: Int64, replaySessionKey: String? = nil)
+}
+
+public extension CachePendingSlotOwner {
+    /// Task 4: strict replaySessionKey equality (nil == nil, or identical non-empty trimmed strings).
+    static func replayKeysMatch(expected expectedKey: String?, persisted rowKey: String?) -> Bool {
+        switch (expectedKey, rowKey) {
+        case (.none, .none):
+            return true
+        case (.some(let expected), .some(let persisted)):
+            return LedgerKernel.isNonEmptyTrimmedKey(expected)
+                && LedgerKernel.isNonEmptyTrimmedKey(persisted)
+                && expected == persisted
+        default:
+            return false
+        }
+    }
 }
 
 public enum CacheReadPurpose: Hashable, Sendable {
@@ -229,6 +245,17 @@ public protocol CacheManifestDAO: Sendable {
         _ candidate: CachePublishCandidate,
         allowLegacyPromotion: Bool,
         activeReaderSha256s: Set<String>
+    ) throws -> CachePublishCommitResult
+    func isProtectedBoundRepairEligible(
+        logicalFilename: String,
+        schemaVersion: Int,
+        expectedSha256: String,
+        activeReaderSha256s: Set<String>
+    ) throws -> Bool
+    func repairProtectedCorruptPublication(
+        _ candidate: CachePublishCandidate,
+        activeReaderSha256s: Set<String>,
+        staleCorruptRelPath: String?
     ) throws -> CachePublishCommitResult
     func retractRejectedLease(
         trainingSetId: Int,

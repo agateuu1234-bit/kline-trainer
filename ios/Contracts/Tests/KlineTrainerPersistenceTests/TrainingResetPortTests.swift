@@ -74,7 +74,7 @@ final class TrainingResetPortTests: XCTestCase {
         XCTAssertEqual(counts.1, 1)
         XCTAssertEqual(counts.2, 1)
         let uv: Int = try queue.read { d in try Int.fetchOne(d, sql: "PRAGMA user_version") ?? -1 }
-        XCTAssertEqual(uv, 11)   // 0013 后完整 migrator 终态 = 11（纯数据操作，无额外迁移）
+        XCTAssertEqual(uv, 12)   // 0014 后完整 migrator 终态 = 12（纯数据操作，无额外迁移）
 
         let epochs = try db.listEpochs()
         XCTAssertEqual(epochs.count, 2)

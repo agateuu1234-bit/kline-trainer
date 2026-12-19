@@ -1,12 +1,13 @@
 openapi: 3.0.3
 info:
   title: Kline Trainer API
-  version: "1.9"
+  version: "1.10"
   description: >
-    Kline Trainer 后端 REST API（OpenAPI v1.9 纯后端账号核心、Sign in with Apple、多租户云就绪、跨设备同步 A 路已结算增量流与 B 路可变状态流契约）。
+    Kline Trainer 后端 REST API（OpenAPI v1.10 纯后端账号核心、Sign in with Apple、多租户云就绪、跨设备同步 A 路已结算增量流、B 路可变状态流及 WP-A10-VersionedLedger 精确版本化账本扩展契约）。
     详见 docs/superpowers/specs/2026-12-14-wp-b2-apple-auth-and-outbox-design.md、
-    docs/superpowers/specs/2026-12-15-wp-b3-sync-settled-stream-design.md 与
-    docs/superpowers/specs/2026-12-15-wp-b4-sync-state-stream-design.md。
+    docs/superpowers/specs/2026-12-15-wp-b3-sync-settled-stream-design.md、
+    docs/superpowers/specs/2026-12-15-wp-b4-sync-state-stream-design.md 与
+    docs/superpowers/specs/2026-12-18-wp-a10-versioned-ledger-design.md。
 
     账号认证流程支持 `/auth/{register,login,refresh,logout,me,account}` 与 `/auth/apple/{challenge,link}` & `/auth/apple`
     （HS256 Bearer Access Token、RS256 Apple JWKS 验签、Refresh Token 家族轮换与复用吊销、加密持久化 Apple 吊销 Outbox）。
@@ -2380,6 +2381,16 @@ components:
           type: integer
           minimum: 1
           maximum: 2147483647
+        closingCash:
+          type: number
+          format: double
+          minimum: 0
+          nullable: true
+        writerVersion:
+          type: integer
+          minimum: 1
+          maximum: 1
+          nullable: true
 
     TradeOpPayload:
       type: object
@@ -3191,6 +3202,11 @@ components:
           type: integer
           minimum: 1
           nullable: true
+        writerVersion:
+          type: integer
+          minimum: 1
+          maximum: 1
+          nullable: true
 
     SyncPendingReplayPayload:
       type: object
@@ -3266,6 +3282,15 @@ components:
         recordClientId:
           type: string
           format: uuid
+        writerVersion:
+          type: integer
+          minimum: 1
+          maximum: 1
+          nullable: true
+        replaySessionKey:
+          type: string
+          minLength: 1
+          nullable: true
 
     SyncNullableNull:
       type: string

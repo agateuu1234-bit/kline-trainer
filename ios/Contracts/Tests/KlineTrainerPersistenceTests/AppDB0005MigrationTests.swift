@@ -14,13 +14,13 @@ final class AppDB0005MigrationTests: XCTestCase {
     }
     override func tearDown() async throws { try? FileManager.default.removeItem(at: dbURL.deletingLastPathComponent()) }
 
-    // fresh-install 终态：单独用 makeFreshDB（跑完整 migrator）断言 user_version=11（0013 新增）
-    func test_fresh_install_full_migrator_user_version_11() throws {
+    // fresh-install 终态：单独用 makeFreshDB（跑完整 migrator）断言 user_version=12（0014 新增）
+    func test_fresh_install_full_migrator_user_version_12() throws {
         let freshURL = try AppDBFixture.makeFreshDB()
         defer { try? FileManager.default.removeItem(at: freshURL.deletingLastPathComponent()) }
         let q = try AppDBFixture.openRaw(at: freshURL)
         let v: Int = try q.read { try Int.fetchOne($0, sql: "PRAGMA user_version") ?? 0 }
-        XCTAssertEqual(v, 11)
+        XCTAssertEqual(v, 12)
     }
 
     func test_0005_backfills_total_capital_from_last_record_and_keeps_other_keys() throws {
@@ -36,8 +36,8 @@ final class AppDB0005MigrationTests: XCTestCase {
             try Self.insertRecord(db, createdAt: 1000, total: 100_000, profit: 20_000)   // id=1
             try Self.insertRecord(db, createdAt: 1000, total: 120_000, profit: 10_000)   // id=2 → 130000 胜
         }
-        try AppDBMigrations.migrate(q)   // 完整 migrator：0005..0013 在此真跑
-        XCTAssertEqual(try q.read { try Int.fetchOne($0, sql: "PRAGMA user_version") ?? 0 }, 11)
+        try AppDBMigrations.migrate(q)   // 完整 migrator：0005..0014 在此真跑
+        XCTAssertEqual(try q.read { try Int.fetchOne($0, sql: "PRAGMA user_version") ?? 0 }, 12)
         let s = try q.read { db -> [String: String] in
             var d: [String: String] = [:]
             for r in try Row.fetchAll(db, sql: "SELECT key,value FROM settings") { d[r["key"]] = r["value"] }
@@ -69,7 +69,7 @@ final class AppDB0005MigrationTests: XCTestCase {
             try Self.insertRecord(db, createdAt: 1000, total: .greatestFiniteMagnitude, profit: .greatestFiniteMagnitude)
         }
         try AppDBMigrations.migrate(q)
-        XCTAssertEqual(try q.read { try Int.fetchOne($0, sql: "PRAGMA user_version") ?? 0 }, 11)   // 仍推进（0013 bump→11）
+        XCTAssertEqual(try q.read { try Int.fetchOne($0, sql: "PRAGMA user_version") ?? 0 }, 12)   // 仍推进（0014 bump→12）
         let cap = try q.read { try String.fetchOne($0, sql: "SELECT value FROM settings WHERE key='total_capital'") }
         XCTAssertEqual(Double(cap!)!, 100_000, accuracy: 1e-6)   // 非有限派生 → 不写，保留默认（合法）
         // 0011 对非有限溢出历史记录安全封存至 Epoch 1，并开出第 2 期活跃期

@@ -30,7 +30,17 @@ extension KLineView {
         ctx.saveGState()
         defer { ctx.restoreGState() }
         for l in resolved.priceLabels { drawLabelBox(ctx: ctx, rect: l.rect, text: l.text) }
-        for l in resolved.timeLabels { drawLabelBox(ctx: ctx, rect: l.rect, text: l.text) }
+        let attrs: [NSAttributedString.Key: Any] = [.font: UIFont.systemFont(ofSize: 10)]
+        let measuredWidths = resolved.timeLabels.map {
+            ($0.text as NSString).size(withAttributes: attrs).width
+        }
+        let timeLabels = AxisGridLayout.filterDrawnTimeLabels(
+            resolved.timeLabels,
+            measuredWidths: measuredWidths,
+            boundsMinX: bounds.minX,
+            boundsMaxX: bounds.maxX
+        )
+        for l in timeLabels { drawLabelBox(ctx: ctx, rect: l.rect, text: l.text) }
         if let v = resolved.volumeLabel { drawLabelBox(ctx: ctx, rect: v.rect, text: v.text) }
         if let m = resolved.macdZeroLabel { drawLabelBox(ctx: ctx, rect: m.rect, text: m.text) }
     }

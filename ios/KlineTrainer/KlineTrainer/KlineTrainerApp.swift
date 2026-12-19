@@ -47,11 +47,19 @@ struct KlineTrainerApp: App {
             // composition root 跑。seed 在 AppContainer.init 内（SettingsStore 构造前，settings 不 stale）+
             // 全空 guard（不破坏真实数据）。Release 二进制无 seed 代码（AppContainer 内 seed 块 #if DEBUG）。
             #if DEBUG
-            let seedFixtures = ProcessInfo.processInfo.environment["KLINE_SEED_FIXTURE"] == "1"
+            let env = ProcessInfo.processInfo.environment
+            let seedFixtures = env["KLINE_SEED_FIXTURE"] == "1"
+            let ledgerScenario = seedFixtures
+                ? env["KLINE_LEDGER_SCENARIO"].flatMap(DebugFixtureData.LedgerScenario.init(rawValue:))
+                : nil
+            let container = try AppContainer(
+                config: cfg,
+                debugSeedFixtures: seedFixtures,
+                debugLedgerScenario: ledgerScenario
+            )
             #else
-            let seedFixtures = false
+            let container = try AppContainer(config: cfg, debugSeedFixtures: false)
             #endif
-            let container = try AppContainer(config: cfg, debugSeedFixtures: seedFixtures)
             _container = State(initialValue: container)
         } catch {
             _initError = State(initialValue: error)

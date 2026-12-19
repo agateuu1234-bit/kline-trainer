@@ -934,8 +934,8 @@ struct CoordinatorDiskEvictionRedlineTests {
         #expect(memRouter.errorMessage == expectedRouteMessage)
     }
 
-    @Test("v3 磁盘坏头恢复：损坏已存 v3 header 后，pickRandom 只选健康 v2，resumePending 精确清掉坏 v3 与待续档且保住同 id/filename 的 v2 兄弟")
-    func corruptV3HeaderOnDisk_resumePendingEvictsDamagedV3AndPreservesHealthyV2Sibling() async throws {
+    @Test("v3 (.m1) 磁盘坏头恢复：损坏已存 v3 header 后，pickRandom 只选健康 v2，resumePending fail-closed 保住待续档与文件并仅降级安装态；Raw CAS 显式丢弃后可使用健康 v2")
+    func corruptV3HeaderOnDisk_resumePendingPreservesSlotDemotesV3AndPreservesHealthyV2Sibling() async throws {
         let appDBURL = try AppDBFixture.makeFreshDB()
         defer { try? FileManager.default.removeItem(at: appDBURL.deletingLastPathComponent()) }
         let cacheRoot = CacheFixture.makeTempCacheRoot()
@@ -1031,15 +1031,29 @@ struct CoordinatorDiskEvictionRedlineTests {
             #expect(cache.pickRandom()?.schemaVersion == 2)
         }
 
-        // resumePending 必须走坏包清理并返回 nil（绝不可因 listAvailable 丢弃而抛 .fileNotFound）
-        let resumed = try await coord.resumePending()
-        #expect(resumed == nil)
-        #expect(try appDB.loadPending() == nil)
-        #expect(!FileManager.default.fileExists(atPath: v3File.localURL.path))
+        // resumePending 必须 fail-closed 抛错（Task 4 .m1 绝不隐式清槽/返 nil/删保护文件），仅降级 v3 安装态并保住健康 v2 兄弟
+        await #expect(throws: AppError.self) {
+            _ = try await coord.resumePending()
+        }
+        let preservedPending = try #require(try appDB.loadPending())
+        #expect(preservedPending.sessionKey == savedPending.sessionKey)
+        let v3BindingAfter = try #require(try appDB.fetchBinding(logicalFilename: v3File.filename, schemaVersion: 3))
+        #expect(v3BindingAfter.bindingState == .bound)
+        #expect(v3BindingAfter.boundSha256 == v3File.contentSha256)
+        #expect(v3BindingAfter.isInstalled == false)
+        #expect(v3BindingAfter.hasLocalOwner == false)
+        #expect(FileManager.default.fileExists(atPath: v3File.localURL.path))
         #expect(FileManager.default.fileExists(atPath: v2File.localURL.path))
         #expect(cache.listAvailable().map(\.schemaVersion) == [2])
+        for _ in 0..<10 {
+            #expect(cache.pickRandom()?.schemaVersion == 2)
+        }
 
-        // 随后新开训练可正常使用健康 v2 兄弟
+        // 操作员经 Raw CAS 显式弃档 + 启动 GC 清掉未引用坏包后，健康 v2 兄弟可合法新开训练
+        let diag = try #require(try appDB.inspectPendingTrainingDiagnostic())
+        #expect(try appDB.clearPending(ifCASToken: diag.casToken) == true)
+        try cache.adoptLegacyCachesAndRunGC()
+        #expect(!FileManager.default.fileExists(atPath: v3File.localURL.path))
         let recoveredEngine = try await coord.startNewNormalSession()
         await coord.endSession()
         #expect(recoveredEngine.allCandles[.m3]?.count == 8)
@@ -1078,10 +1092,10 @@ struct CoordinatorDiskEvictionRedlineTests {
         return opts
     }
 
-    @Test("v3 活跃局磁盘损坏：header 损坏时安全退出报告 .unreadable 并保留活跃会话，endSession 后 resumePending 精准清掉坏 v3")
+    @Test("v3 (.m1) 活跃局磁盘损坏：header 损坏时安全退出报告 .unreadable 且活跃租约阻止降级；endSession 释放租约后 resumePending fail-closed 仅降级安装态并保槽/同 SHA 修复可续")
     @MainActor
-    func corruptV3HeaderWhileSessionActive_safeExitReportsUnreadableAndPreservesActiveSession() async throws {
-        try await assertUnreadableActiveV3SafeExitPreservesSessionAndCleansOnResume(
+    func corruptV3HeaderWhileSessionActive_safeExitReportsUnreadable_andAfterReleaseDemotesWithoutDeletingSlot() async throws {
+        try await assertUnreadableActiveV3SafeExitPreservesSessionAndDemotesOnResume(
             stockName: "v3活跃局损坏测试",
             filename: "active_v3_corrupt.zip",
             id: 143,
@@ -1091,9 +1105,9 @@ struct CoordinatorDiskEvictionRedlineTests {
         )
     }
 
-    @Test("v3 活跃局 K 线空表：header/meta 完好但 klines 为空时安全退出仍报告 .unreadable 并保留活跃会话，endSession 后 resumePending 精准清掉")
+    @Test("v3 (.m1) 活跃局 K 线空表：header/meta 完好但 klines 为空时安全退出仍报告 .unreadable 且活跃租约阻止降级；释放租约后 resumePending fail-closed 仅降级并保槽")
     @MainActor
-    func emptyV3KlinesWithIntactHeaderWhileSessionActive_safeExitReportsUnreadableAndPreservesActiveSession() async throws {
+    func emptyV3KlinesWhileSessionActive_safeExitReportsUnreadable_andAfterReleaseDemotesWithoutDeletingSlot() async throws {
         let (emptyKlinesSQLiteURL, cleanupEmpty) = try TrainingSetSQLiteFixture.make(
             Self.makeV3FixtureOptions(stockName: "v3空K线测试", emptyKlines: true)
         )
@@ -1107,7 +1121,7 @@ struct CoordinatorDiskEvictionRedlineTests {
         precheckReader.close()
 
         let emptyBytes = try Data(contentsOf: emptyKlinesSQLiteURL)
-        try await assertUnreadableActiveV3SafeExitPreservesSessionAndCleansOnResume(
+        try await assertUnreadableActiveV3SafeExitPreservesSessionAndDemotesOnResume(
             stockName: "v3空K线测试",
             filename: "active_v3_empty_klines.zip",
             id: 144,
@@ -1118,7 +1132,7 @@ struct CoordinatorDiskEvictionRedlineTests {
     }
 
     @MainActor
-    private func assertUnreadableActiveV3SafeExitPreservesSessionAndCleansOnResume(
+    private func assertUnreadableActiveV3SafeExitPreservesSessionAndDemotesOnResume(
         stockName: String,
         filename: String,
         id: Int,
@@ -1153,21 +1167,56 @@ struct CoordinatorDiskEvictionRedlineTests {
         engine.holdOrObserve(panel: .upper)
         try await coord.saveProgress(engine: engine)
         #expect(coord.pendingCheckpointStatus(for: engine) == .usable)
+        let savedPendingBefore = try #require(try appDB.loadPending())
 
         try corruptDiskFile(v3File.localURL)
         #expect(coord.pendingCheckpointStatus(for: engine) == .unreadable)
 
+        // 活跃 reader 持有租约期间，安全退出报告 .unreadable 且降级请求被拒绝（安装态/字节/槽位均原封不动）
+        #expect(throws: AppError.self) {
+            _ = try cache.evictCorruptBoundSlot(
+                filename: v3File.filename,
+                schemaVersion: 3,
+                expectedSha256: v3File.contentSha256,
+                dbFactory: DefaultTrainingSetDBFactory()
+            )
+        }
         let outcome = await TrainingSessionLifecycle(engine: engine, coordinator: coord).exitPreservingProgress()
         #expect(outcome == .cannotPreserve(reason: .unreadable))
         #expect(coord.activeEngine === engine)
-        #expect(try appDB.loadPending() != nil)
+        #expect(try appDB.fetchBinding(logicalFilename: v3File.filename, schemaVersion: 3)?.isInstalled == true)
+        #expect(try appDB.loadPending()?.sessionKey == savedPendingBefore.sessionKey)
         #expect(FileManager.default.fileExists(atPath: v3File.localURL.path))
 
+        // endSession 释放 reader 后，resumePending fail-closed 抛错且仅降级安装态（保槽、保 bound_sha256、不删保护文件）
         await coord.endSession()
-        let resumed = try await coord.resumePending()
-        #expect(resumed == nil)
-        #expect(try appDB.loadPending() == nil)
-        #expect(!FileManager.default.fileExists(atPath: v3File.localURL.path))
+        await #expect(throws: AppError.self) {
+            _ = try await coord.resumePending()
+        }
+        #expect(try appDB.loadPending()?.sessionKey == savedPendingBefore.sessionKey)
+        let demotedBinding = try #require(try appDB.fetchBinding(logicalFilename: v3File.filename, schemaVersion: 3))
+        #expect(demotedBinding.bindingState == .bound)
+        #expect(demotedBinding.boundSha256 == v3File.contentSha256)
+        #expect(demotedBinding.isInstalled == false)
+        #expect(demotedBinding.hasLocalOwner == false)
+        #expect(cache.listAvailable().isEmpty)
+        #expect(FileManager.default.fileExists(atPath: v3File.localURL.path))
+
+        // 无租约下同 SHA 重新写入合法文件后，恢复可续
+        _ = try cache.store(
+            downloadedZip: v3SQLiteURL,
+            meta: TrainingSetMetaItem(
+                id: id,
+                stockCode: "600001",
+                stockName: stockName,
+                filename: filename,
+                schemaVersion: 3,
+                contentHash: "44444444"
+            )
+        )
+        let repairedEngine = try await coord.resumePending()
+        #expect(repairedEngine != nil)
+        await coord.endSession()
     }
 }
 #endif

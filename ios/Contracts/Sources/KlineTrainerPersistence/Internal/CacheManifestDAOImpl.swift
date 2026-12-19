@@ -344,25 +344,18 @@ enum CacheManifestDAOImpl {
             return pending.sessionKey == sessionKey
                 && pending.trainingSetFilename == logicalFilename
                 && pending.trainingSetSchemaVersion == schemaVersion
-        case .replay(let recordId, let startedAt):
-            guard let row = try Row.fetchOne(
-                db,
-                sql: """
-                    SELECT record_id, started_at, training_set_filename, training_set_schema_version
-                    FROM pending_replay
-                    WHERE id = 1
-                    """
-            ) else {
+        case .replay(let recordId, let startedAt, let replaySessionKey):
+            guard let rowInfo = try PendingReplayRepositoryImpl.loadReplaySlotInfo(db) else {
                 return false
             }
-            let rowRecordId: Int64 = row["record_id"]
-            let rowStartedAt: Int64 = row["started_at"]
-            let rowFilename: String = row["training_set_filename"]
-            let rowSchemaVersion: Int = row["training_set_schema_version"] ?? 2
-            return rowRecordId == recordId
-                && rowStartedAt == startedAt
-                && rowFilename == logicalFilename
-                && rowSchemaVersion == schemaVersion
+            return rowInfo.recordId == recordId
+                && rowInfo.startedAt == startedAt
+                && rowInfo.trainingSetFilename == logicalFilename
+                && rowInfo.trainingSetSchemaVersion == schemaVersion
+                && CachePendingSlotOwner.replayKeysMatch(
+                    expected: replaySessionKey,
+                    persisted: rowInfo.replaySessionKey
+                )
         }
     }
 }

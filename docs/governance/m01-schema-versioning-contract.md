@@ -26,11 +26,11 @@
 
 | 维度 | 当前版本 | 变更触发 bump 的条件 |
 |---|---|---|
-| `CONTRACT_VERSION`（顶层标识） | `"1.25"` | 跨系统或破坏性持久化变更 bump 联动；P2 本地 journal state 的**兼容新增**不联动 |
+| `CONTRACT_VERSION`（顶层标识） | `"1.26"` | 跨系统或破坏性持久化变更 bump 联动；P2 本地 journal state 的**兼容新增**不联动 |
 | PostgreSQL schema（`schema.sql` migration id） | `0011_sync_state_stream` | 任何 PostgreSQL DDL 变更（含加列）；联动顶层 |
 | 训练组 SQLite `PRAGMA user_version` | `3` | 训练组 schema **结构变更，或字段语义变更导致新旧产物互不可读**；联动顶层 |
-| app.sqlite GRDB migration | `0013_v1.25_immutable_cache_manifest` | app.sqlite DDL / 新表 / **DML 数据清理 migration**（v1.4 新增：删除 v1.3 残留 `state='leased'` journal 行）；联动顶层 |
-| Swift 模型版本（`M0.3`） | `1.6` | Codable 字段 / 枚举 case 变更；联动顶层 |
+| app.sqlite GRDB migration | `0014_v1.26_versioned_ledger` | app.sqlite DDL / 新表 / **DML 数据清理 migration**（v1.4 新增：删除 v1.3 残留 `state='leased'` journal 行）；联动顶层 |
+| Swift 模型版本（`M0.3`） | `1.7` | Codable 字段 / 枚举 case 变更；联动顶层 |
 | `P2 journal states` enum | `v2` | 删除 / 改 raw value / 改既有语义 / 改恢复扫描集 → bump 顶层；仅追加本地中间态 → 只 bump 本子版本，reader 须显式处理未知 state |
 
 > **bump 记录（2026-05-25，Wave 1 顺位 8 E2）**：顶层 `CONTRACT_VERSION` `"1.4"` → `"1.5"`。触发 = E2 PositionManager typed throwing `init(from:)` 把 `position_data` 列从"任何字节"收紧为"合法否则拒收"，命中 §Bump 策略 **A 类"改既有语义"**。**无 DDL 变更**（`position_data` 仍 `TEXT NOT NULL`，收紧属 reader 侧语义），故仅 bump 顶层标识，三套存储 sub-version（PostgreSQL/训练组/app.sqlite）不变、不新增 migration 文件。详见 `kline_trainer_plan_v1.5.md` §4.2.7。
@@ -94,6 +94,8 @@
 > **bump 记录（2026-12-15，WP-B4 跨设备同步 B 路可变状态流与 OpenAPI 1.9）**：顶层 `CONTRACT_VERSION` `"1.23"` → `"1.24"`。触发 = A 类「影响 DDL / 改 OpenAPI」：PostgreSQL migration `0011_sync_state_stream` 为 `public.users` 新增 3 个 B 路列（`sync_live_review_archives`、`sync_total_review_archives`、`state_seq_watermark`）及 2 条约束（`ck_users_sync_state_nonneg`、`ck_users_sync_archives_total_ge_live`）、新增 1 个独立序列 `public.sync_state_seq` 与 3 张业务表（`public.sync_user_settings`、`public.sync_review_archives`、`public.sync_pending_states`），配套 `GET /sync/state` 与 `PUT /sync/state/{settings,review-archives/{archive_id},pending/{slot}}`、`LossyDrawingArray`/`ReviewArchiveWrapper` 保真载体、乐观锁 `409` 最新快照、A 路级联删 B 路状态、A/B 跨流一致切面水位与 `backend/openapi.yaml` `1.9`。三套存储子版本中**仅 PostgreSQL schema** 同步 `0010_sync_settled_stream` → `0011_sync_state_stream`；训练组 SQLite `PRAGMA user_version`（`3`）、app.sqlite GRDB migration（`0012_v1.19_trainingset_clock`）、Swift 模型版本（`1.6`）与 `P2 journal states`（`v2`）均不变。按 M0.1 方案 B 受控同步全部 `CONTRACT_VERSION` 常量与 7 个允许列表内的 iOS 契约测试文件，不改动 iOS UI、渲染、画线、引擎、Catalyst 基线或 `project.pbxproj`；QMT Pilot 17 表+5 序列目录指纹 `CANONICAL_BUSINESS_CATALOG_SHA256`（`0a223903…`）与 P6b 332 项门禁（`schema.sql` md5 `cf73b3d7…`）同步更新。详见 `docs/superpowers/specs/2026-12-15-wp-b4-sync-state-stream-design.md`。
 >
 > **bump 记录（2026-12-18，WP-A10 不可变训练组缓存与持久发布清单）**：顶层 `CONTRACT_VERSION` `"1.24"` → `"1.25"`。触发 = A 类「影响 DDL」：app.sqlite GRDB additive migration `0013_v1.25_immutable_cache_manifest`（`PRAGMA user_version` `10` → `11`）新增 `cache_objects`（64 位字节 SHA-256 物理对象身份）与 `cache_bindings`（逻辑绑定与 `legacy_unbound` 回填，去 512 行表上限），并为 `download_acceptance_journal` 追加 3 个可空列（`content_sha256`、`logical_filename`、`schema_version`）。三套存储子版本中**仅 app.sqlite GRDB migration** 同步 `0012_v1.19_trainingset_clock` → `0013_v1.25_immutable_cache_manifest`；PostgreSQL schema（`0011_sync_state_stream`）、训练组 SQLite `PRAGMA user_version`（`3`）、Swift Codable 模型版本（`M0.3 = 1.6`）、`P2 journal states`（`v2`）及 REST/OpenAPI（`1.9`）均不变。详见 `docs/superpowers/specs/2026-12-18-wp-a10-immutable-cache-design.md`。
+
+> **bump 记录（2026-12-18，WP-A10-VersionedLedger 精确版本化结算账本）**：顶层 `CONTRACT_VERSION` `"1.25"` → `"1.26"`。触发 = A 类「影响 DDL / 改既有语义 / Codable 字段变更 / 跨系统契约扩展」：app.sqlite GRDB additive migration `0014_v1.26_versioned_ledger`（`PRAGMA user_version` `11` → `12`）为 `training_records` 新增 `closing_cash` / `writer_version` / `epoch_revision` / `settlement_request_digest`、为 `pending_training` 新增 `writer_version`、为 `pending_replay` 新增 `writer_version` / `replay_session_key` 并附严格成对与身份触发器（零历史回填）；Swift Codable 模型版本 `M0.3` `1.6` → `1.7`（`TrainingRecord`、`PendingTraining`、`PendingReplay` 兼容新增可选字段）；REST/OpenAPI 演进至 `1.10`（B3/B4 选择性省略旧行 `None` 新字段）。PostgreSQL schema（`0011_sync_state_stream`）、训练组 SQLite `PRAGMA user_version`（`3`）及 `P2 journal states`（`v2`）均不变。详见 `docs/superpowers/specs/2026-12-18-wp-a10-versioned-ledger-design.md`。
 
 **存储表位 速查**（spec L129-131）：
 
