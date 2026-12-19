@@ -270,12 +270,47 @@ extension DebugFixtureData {
                 TradeOperation(globalTick: sellTick, period: .m1, direction: .sell, price: sellPrice, shares: shares,
                                positionTier: .tier1, commission: sellComm, stampDuty: sellStamp, totalCost: sellProceeds, createdAt: baseEpoch + 60),
             ]
+            let m1Candles = m1Rows.map { row in
+                KLineCandle(
+                    period: .m1,
+                    datetime: row.datetime,
+                    open: row.open,
+                    high: row.high,
+                    low: row.low,
+                    close: row.close,
+                    volume: Int64(row.volume),
+                    amount: nil,
+                    ma66: row.ma66,
+                    bollUpper: row.bollUpper,
+                    bollMid: row.bollMid,
+                    bollLower: row.bollLower,
+                    macdDiff: row.macdDiff,
+                    macdDea: row.macdDea,
+                    macdBar: row.macdBar,
+                    globalIndex: row.globalIndex,
+                    endGlobalIndex: row.endGlobalIndex
+                )
+            }
+            let tickRange = LedgerTickRange(startTick: startIndex, cutoffTick: totalTicks, maxTick: totalTicks)
+            guard case .success(let replayed) = LedgerKernel.evaluateAtomicTickSchedule(
+                openingCapital: 100_000.0,
+                feeSnapshot: fees,
+                ops: ops,
+                allCandles: [.m1: m1Candles],
+                tickRange: tickRange,
+                mode: .v3Versioned
+            ) else {
+                preconditionFailure("DebugFixtureData.makeV1Scenario(\(scenario.rawValue)) invalid v1 ledger schedule")
+            }
+            let maxDrawdown = replayed.drawdown.peakCapital > 0
+                ? LedgerNumericBounds.normalizedZero(-(replayed.drawdown.maxDrawdown / replayed.drawdown.peakCapital))
+                : 0.0
             let rec = TrainingRecord(
                 id: nil, trainingSetFilename: filename, trainingSetSchemaVersion: 3,
                 createdAt: baseEpoch + 60, stockCode: "900001", stockName: "合成测试标",
                 startYear: recYear, startMonth: recMonth,
                 totalCapital: 100_000, profit: profit, returnRate: returnRate,
-                maxDrawdown: 0, buyCount: 1, sellCount: 1, feeSnapshot: fees, finalTick: totalTicks,
+                maxDrawdown: maxDrawdown, buyCount: 1, sellCount: 1, feeSnapshot: fees, finalTick: totalTicks,
                 closingCash: closing, writerVersion: LedgerWriterVersion.v1ExactCash
             ).withEpoch(id: 1, revision: 1)
             let pending = PendingTraining(

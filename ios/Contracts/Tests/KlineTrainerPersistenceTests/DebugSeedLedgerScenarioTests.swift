@@ -44,11 +44,22 @@ struct DebugSeedLedgerScenarioTests {
         let recs = try c.db.listRecords(limit: nil)
         #expect(!recs.isEmpty)
         #expect(recs.allSatisfy { $0.writerVersion == LedgerWriterVersion.v1ExactCash && $0.trainingSetSchemaVersion == 3 })
-        _ = try recs[0].resolvedClosingCash()
+        let seededRecord = try #require(recs.first)
+        let seededId = try #require(seededRecord.id)
+        _ = try seededRecord.resolvedClosingCash()
+        #expect(seededRecord.maxDrawdown < 0)
 
         await c.router.loadHome()
         #expect(c.router.homeContent.pendingTrainingState == .resumable)
         #expect(c.router.homeContent.primaryActionSubtitle == HomeContent.anonymousResumeSubtitle)
+
+        await c.router.review(id: seededId)
+        #expect(c.router.errorMessage == nil)
+        let reviewLifecycle = try #require(c.router.activeTraining?.lifecycle)
+        #expect(reviewLifecycle.engine.ledgerMode == .v3Versioned)
+        #expect(reviewLifecycle.engine.flow.mode == .review)
+        #expect(await c.router.abortTrainingFromExternalPop() == true)
+        #expect(c.router.activeTraining == nil)
 
         await c.router.continueTraining()
         #expect(c.router.activeTraining?.lifecycle.engine.ledgerMode == .v3Versioned)
