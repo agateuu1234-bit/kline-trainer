@@ -388,8 +388,10 @@ extension TrainingSessionCoordinator {
                     }
                     try pendingReplayRepo.clearReplay(ifRecordId: activeId)
                 }
-            } else {
-                try pendingRepo.clearPending()
+            } else if activeEngine?.flow.mode == .normal {
+                if let sessionKey = activeSessionKey, !sessionKey.isEmpty {
+                    _ = try pendingRepo.clearPending(ifSessionKey: sessionKey)
+                }
             }
         } catch {
             restoreAutosavesAfterAbortedBoundary(expectedGeneration: boundaryGeneration)

@@ -822,8 +822,7 @@ def _apply_fold_buy_op(
         tol=cost_tol,
         detail="buy totalCost quote mismatch",
     )
-    share_cap = INT32_MAX if exact_v1 else INT64_MAX
-    if op.shares > share_cap - st.shares:
+    if op.shares > INT64_MAX - st.shares:
         raise SyncError(422, "validation_error", "shares overflow")
     cash_floor = 0.0 if exact_v1 else -1e-6
     next_invested = st.total_invested + expected_total_cost

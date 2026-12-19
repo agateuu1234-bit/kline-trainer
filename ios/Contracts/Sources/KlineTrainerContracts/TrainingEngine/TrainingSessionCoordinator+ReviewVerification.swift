@@ -166,6 +166,48 @@ extension TrainingSessionCoordinator {
                 return
             }
 
+            if engine.ledgerMode == .v3Versioned {
+                guard case .success(let exactMetrics) = LedgerKernel.verifyExactSettlementWithoutCandles(
+                    record: record,
+                    ops: engine.tradeOperations,
+                    expectedOpeningCapital: engine.initialCapital
+                ) else {
+                    throw AppError.persistence(.dbCorrupted)
+                }
+                let tickRange = LedgerTickRange(
+                    startTick: startTick,
+                    cutoffTick: record.finalTick,
+                    maxTick: engine.tick.maxTick
+                )
+                let replayed = try evaluateScheduleOrThrow(
+                    openingCapital: engine.initialCapital,
+                    feeSnapshot: record.feeSnapshot,
+                    ops: engine.tradeOperations,
+                    allCandles: allCandles,
+                    tickRange: tickRange,
+                    mode: .v3Versioned
+                )
+                let expectedDrawdownRatio = LedgerNumericBounds.normalizedZero(
+                    Self.drawdownRatio(
+                        absolute: replayed.drawdown.maxDrawdown,
+                        peak: replayed.drawdown.peakCapital
+                    )
+                )
+                guard case .finite(let exactTotalCapital) = replayed.finalEquity,
+                      replayed.position.shares == 0,
+                      replayed.buyCount == exactMetrics.buyCount,
+                      replayed.sellCount == exactMetrics.sellCount,
+                      replayed.drawdown.peakCapital.isFinite,
+                      replayed.drawdown.peakCapital > 0.0,
+                      expectedDrawdownRatio.isFinite,
+                      LedgerNumericBounds.normalizedZero(replayed.cash) == LedgerNumericBounds.normalizedZero(exactMetrics.closingCash),
+                      LedgerNumericBounds.normalizedZero(exactTotalCapital - engine.initialCapital) == exactMetrics.profit,
+                      expectedDrawdownRatio == LedgerNumericBounds.normalizedZero(record.maxDrawdown) else {
+                    throw AppError.persistence(.dbCorrupted)
+                }
+                return
+            }
+
             let reviewContext = ReviewLedgerContext(
                 feeSnapshot: record.feeSnapshot,
                 allCandles: allCandles,
@@ -180,25 +222,9 @@ extension TrainingSessionCoordinator {
                 initialCapital: engine.initialCapital,
                 context: reviewContext
             )
-            if engine.ledgerMode == .v3Versioned {
-                let expectedClosing = try record.resolvedClosingCash()
-                guard case .finite(let exactTotalCapital) = finalState.equityValuation else {
-                    throw AppError.persistence(.dbCorrupted)
-                }
-                let expectedReturn = engine.initialCapital > 0
-                    ? LedgerNumericBounds.normalizedZero(record.profit / engine.initialCapital)
-                    : 0.0
-                let exactProfit = LedgerNumericBounds.normalizedZero(exactTotalCapital - engine.initialCapital)
-                guard LedgerNumericBounds.normalizedZero(finalState.cash) == LedgerNumericBounds.normalizedZero(expectedClosing),
-                      exactProfit == LedgerNumericBounds.normalizedZero(record.profit),
-                      expectedReturn == LedgerNumericBounds.normalizedZero(record.returnRate) else {
-                    throw AppError.persistence(.dbCorrupted)
-                }
-            } else {
-                guard abs((finalState.totalCapital - engine.initialCapital) - record.profit) <= 1e-4,
-                      abs(finalState.returnRate - record.returnRate) <= 1e-7 else {
-                    throw AppError.persistence(.dbCorrupted)
-                }
+            guard abs((finalState.totalCapital - engine.initialCapital) - record.profit) <= 1e-4,
+                  abs(finalState.returnRate - record.returnRate) <= 1e-7 else {
+                throw AppError.persistence(.dbCorrupted)
             }
         } catch {
             reader.close()

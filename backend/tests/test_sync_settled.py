@@ -2198,8 +2198,9 @@ def test_b3_exact_v1_fold_c1_to_c5_and_tamper_guards():
         verify_record_and_fold(1000.0, la_rec, [la_buy, la_sell_right], max_ops_per_record=2000)
     assert exc_assoc.value.status_code == 422
 
-    # Cumulative shares INT32 upper bound in v1 (2e9 + 2e9 > INT32_MAX)
-    ovf_ops = [
+    # Cumulative shares > INT32_MAX (4e9) accepted in v1 up to INT64_MAX; single-op > INT32_MAX still rejected.
+    # Exact cross-language fixture matching Swift LedgerKernelTests (opening=1e12, zero commission, price=1.0).
+    big_ops = [
         TradeOpPushItem.model_validate(
             _make_v1_trade_op(
                 op_id="37000000-0000-4000-8000-000000000001",
@@ -2224,21 +2225,80 @@ def test_b3_exact_v1_fold_c1_to_c5_and_tamper_guards():
                 min_comm_enabled=False,
             )
         ),
+        TradeOpPushItem.model_validate(
+            _make_v1_trade_op(
+                op_id="37000000-0000-4000-8000-000000000003",
+                op_index=2,
+                global_tick=2,
+                direction="sell",
+                price=1.0,
+                shares=2_000_000_000,
+                comm_rate=0.0,
+                min_comm_enabled=False,
+            )
+        ),
+        TradeOpPushItem.model_validate(
+            _make_v1_trade_op(
+                op_id="37000000-0000-4000-8000-000000000004",
+                op_index=3,
+                global_tick=3,
+                direction="sell",
+                price=1.0,
+                shares=2_000_000_000,
+                comm_rate=0.0,
+                min_comm_enabled=False,
+            )
+        ),
     ]
-    ovf_rec = RecordPayload.model_validate(
+    big_rec = RecordPayload.model_validate(
         _make_v1_record_dict(
             opening=1e12,
-            closing=1e12,
+            closing=999_998_000_000.0,
             buy_count=2,
-            sell_count=0,
+            sell_count=2,
             comm_rate=0.0,
             min_comm_enabled=False,
-            final_tick=1,
+            final_tick=3,
+            max_drawdown=-2e-6,
         )
     )
-    with pytest.raises(SyncError) as exc_cum_sh:
-        verify_record_and_fold(1e12, ovf_rec, ovf_ops, max_ops_per_record=2000)
-    assert exc_cum_sh.value.status_code == 422
+    assert verify_record_and_fold(1e12, big_rec, big_ops, max_ops_per_record=2000) == 999_998_000_000.0
+
+    # Strict single-op shares > INT32_MAX rejected at payload validation
+    with pytest.raises(SyncError) as exc_single_sh:
+        TradeOpPushItem.model_validate(
+            _make_v1_trade_op(
+                op_id="37000000-0000-4000-8000-000000000005",
+                op_index=0,
+                global_tick=0,
+                direction="buy",
+                price=1.0,
+                shares=INT32_MAX + 100,
+                comm_rate=0.0,
+                min_comm_enabled=False,
+            )
+        )
+    assert exc_single_sh.value.status_code == 422
+
+    # Cumulative INT64_MAX overflow guard preserved
+    from app.sync_settled_models import INT64_MAX, _FoldTrackers, _apply_fold_buy_op
+
+    near_max = _FoldTrackers(cash=1e12, swift_cash=1e12, shares=INT64_MAX - 100, average_cost=1.0, total_invested=1.0, swift_avg=1.0, swift_invested=1.0)
+    near_op = TradeOpPushItem.model_validate(
+        _make_v1_trade_op(
+            op_id="37000000-0000-4000-8000-000000000006",
+            op_index=0,
+            global_tick=0,
+            direction="buy",
+            price=1.0,
+            shares=200,
+            comm_rate=0.0,
+            min_comm_enabled=False,
+        )
+    ).payload
+    with pytest.raises(SyncError) as exc_int64_ovf:
+        _apply_fold_buy_op(near_max, near_op, 200.0, 0.0, exact_v1=True)
+    assert exc_int64_ovf.value.status_code == 422 and exc_int64_ovf.value.code == "validation_error"
 
     # Non-finite terminal returnRate overflow check
     tiny_open = 1e-308
@@ -2563,6 +2623,74 @@ def test_b3_http_post_get_v1_c1_explicit_null_and_version_mutation_digest_confli
         assert "closingCash" not in by_rec_leg[neg["record_id"]]
         by_ep = {item["epoch_id"]: item["payload"] for item in leg_body["epochs"]}
         assert "endedAt" in by_ep[ep_leg] and by_ep[ep_leg]["endedAt"] is None
+        # 3) HTTP push/pull parity for 4e9 cumulative shares (1e12, zero commission, 2e9 buy x2 + sell x2 -> 999_998_000_000.0)
+        uid_4e9 = asyncio.run(_create_test_user(auth_repo, "b3-4e9-http@example.com"))
+        tok_4e9 = mint_access_token(settings, user_id=uid_4e9, auth_time=int(time.time()))
+        headers_4e9 = {"Authorization": f"Bearer {tok_4e9}"}
+        ep_4e9 = "bbbbbbbb-bbbb-4bbb-8bbb-000000000003"
+        assert (
+            client.post(
+                "/sync/settled/push",
+                headers=headers_4e9,
+                json={"ops": [{"kind": "epoch_create", "payloadVersion": 1, "epoch_id": ep_4e9, "payload": {**fix["validActiveEpoch"], "initialCapital": 1e12}}]},
+            ).status_code
+            == 200
+        )
+        ops_4e9 = [
+            _make_v1_trade_op(
+                op_id="42000000-0000-4000-8000-000000000001",
+                op_index=0, global_tick=0, direction="buy", price=1.0, shares=2_000_000_000, comm_rate=0.0, min_comm_enabled=False,
+            ),
+            _make_v1_trade_op(
+                op_id="42000000-0000-4000-8000-000000000002",
+                op_index=1, global_tick=1, direction="buy", price=1.0, shares=2_000_000_000, comm_rate=0.0, min_comm_enabled=False,
+            ),
+            _make_v1_trade_op(
+                op_id="42000000-0000-4000-8000-000000000003",
+                op_index=2, global_tick=2, direction="sell", price=1.0, shares=2_000_000_000, comm_rate=0.0, min_comm_enabled=False,
+            ),
+            _make_v1_trade_op(
+                op_id="42000000-0000-4000-8000-000000000004",
+                op_index=3, global_tick=3, direction="sell", price=1.0, shares=2_000_000_000, comm_rate=0.0, min_comm_enabled=False,
+            ),
+        ]
+        rec_4e9_id = "42000000-0000-4000-8000-000000000099"
+        r_push_4e9 = client.post(
+            "/sync/settled/push",
+            headers=headers_4e9,
+            json={
+                "ops": [
+                    {
+                        "kind": "record_create",
+                        "payloadVersion": 1,
+                        "record_id": rec_4e9_id,
+                        "epoch_id": ep_4e9,
+                        "epoch_revision": 1,
+                        "record": _make_v1_record_dict(
+                            epoch_id=ep_4e9,
+                            epoch_revision=1,
+                            opening=1e12,
+                            closing=999_998_000_000.0,
+                            buy_count=2,
+                            sell_count=2,
+                            comm_rate=0.0,
+                            min_comm_enabled=False,
+                            final_tick=3,
+                            max_drawdown=-2e-6,
+                        ),
+                        "trade_operations": ops_4e9,
+                    }
+                ]
+            },
+        )
+        assert r_push_4e9.status_code == 200, r_push_4e9.text
+
+        r_pull_4e9 = client.get("/sync/settled/pull", headers=headers_4e9, params={"since_seq": 0, "limit": 10})
+        assert r_pull_4e9.status_code == 200, r_pull_4e9.text
+        pulled_4e9 = {item["record_id"]: item["payload"] for item in r_pull_4e9.json()["records"]}[rec_4e9_id]
+        assert pulled_4e9["closingCash"] == 999_998_000_000.0
+        assert pulled_4e9["buyCount"] == 2 and pulled_4e9["sellCount"] == 2
+
     finally:
         main.app.dependency_overrides.clear()
         main.app.dependency_overrides.update(orig)

@@ -52,10 +52,20 @@ extension TrainingSessionCoordinator {
         }
     }
 
-    func resolveSchema3ReplayResume(_ request: Schema3ReplayResumeRequest) throws -> Schema3ReplayResolution {
-        let effectiveDiag = request.diagnostic ?? (try? pendingReplayDiagnosticsPort?.inspectPendingReplayDiagnostic())
+    func resolveSchema3ReplayResume(
+        _ request: Schema3ReplayResumeRequest,
+        persistPathAUpgrade: Bool = true
+    ) throws -> Schema3ReplayResolution {
+        var effectiveDiag = request.diagnostic
         do {
-            return try evaluateSchema3ReplayResolution(request, diagnostic: effectiveDiag)
+            if effectiveDiag == nil {
+                effectiveDiag = try pendingReplayDiagnosticsPort?.inspectPendingReplayDiagnostic()
+            }
+            return try evaluateSchema3ReplayResolution(
+                request,
+                diagnostic: effectiveDiag,
+                persistPathAUpgrade: persistPathAUpgrade
+            )
         } catch {
             lastPendingReplayDiagnostic = effectiveDiag
             throw (error as? AppError) ?? .persistence(.dbCorrupted)
@@ -77,10 +87,13 @@ extension TrainingSessionCoordinator {
 
     private func evaluateSchema3ReplayResolution(
         _ request: Schema3ReplayResumeRequest,
-        diagnostic: PendingReplayDiagnostic?
+        diagnostic: PendingReplayDiagnostic?,
+        persistPathAUpgrade: Bool = true
     ) throws -> Schema3ReplayResolution {
-        if let diagnostic, diagnostic.decodedReplay == nil {
-            throw AppError.persistence(.dbCorrupted)
+        if let diagnostic {
+            guard isReplayDiagnosticConsistent(diagnostic, with: request.pending) else {
+                throw AppError.persistence(.dbCorrupted)
+            }
         }
         let pending = request.pending
         let rawPendingFee = diagnostic?.rawFeeSnapshot ?? pending.feeSnapshot
@@ -122,7 +135,7 @@ extension TrainingSessionCoordinator {
               isValidOldDrawdownDomain(pending.drawdown, openingCapital: pending.accumulatedCapital) else {
             throw AppError.persistence(.dbCorrupted)
         }
-        return try convergePre0014ReplayResume(ctx)
+        return try convergePre0014ReplayResume(ctx, persistUpgrade: persistPathAUpgrade)
     }
 
     private func verifyV1ReplayResume(_ ctx: ReplayConvergenceContext) throws -> Schema3ReplayResolution {
@@ -155,7 +168,10 @@ extension TrainingSessionCoordinator {
         )
     }
 
-    private func convergePre0014ReplayResume(_ ctx: ReplayConvergenceContext) throws -> Schema3ReplayResolution {
+    private func convergePre0014ReplayResume(
+        _ ctx: ReplayConvergenceContext,
+        persistUpgrade: Bool = true
+    ) throws -> Schema3ReplayResolution {
         let pending = ctx.pending
         if ctx.sourceMode == .v3Versioned,
            LedgerNumericBounds.exactOpeningCapitalMatches(pending.accumulatedCapital, expected: ctx.source.totalCapital),
@@ -167,7 +183,7 @@ extension TrainingSessionCoordinator {
                tickRange: ctx.tickRange,
                mode: .v3Versioned
            ) {
-            return try upgradePre0014ReplayPathA(ctx, replayed: replayed)
+            return try upgradePre0014ReplayPathA(ctx, replayed: replayed, persistUpgrade: persistUpgrade)
         }
 
         if ctx.source.writerVersion == nil,
@@ -194,25 +210,20 @@ extension TrainingSessionCoordinator {
 
     private func upgradePre0014ReplayPathA(
         _ ctx: ReplayConvergenceContext,
-        replayed: LedgerReplayResult
+        replayed: LedgerReplayResult,
+        persistUpgrade: Bool = true
     ) throws -> Schema3ReplayResolution {
         let pending = ctx.pending
         try verifyCashAndPositionParity(
             cashBalance: pending.cashBalance, position: ctx.position,
             replayedCash: replayed.cash, replayedPosition: replayed.position
         )
-        guard let diagPort = pendingReplayDiagnosticsPort, let diag = ctx.diagnostic else {
-            throw AppError.internalError(
-                module: "P4-PendingCAS",
-                detail: "missing CAS diagnostic port for pre-0014 replay upgrade"
-            )
-        }
-        let newReplayKey = makeSessionKey()
+        let previewOrRealKey = persistUpgrade ? makeSessionKey() : "read-only-preview"
         let upgradeInput = RawPre0014ReplayUpgradeInput(
             schemaVersion: pending.trainingSetSchemaVersion,
             writerVersion: pending.writerVersion,
             existingReplaySessionKey: pending.replaySessionKey,
-            newReplaySessionKey: newReplayKey,
+            newReplaySessionKey: previewOrRealKey,
             filename: pending.trainingSetFilename,
             globalTickIndex: pending.globalTickIndex,
             accumulatedCapital: pending.accumulatedCapital,
@@ -225,14 +236,44 @@ extension TrainingSessionCoordinator {
             sourceRecord: ctx.source
         )
         try LedgerKernel.verifyPre0014ReplayPendingUpgrade(upgradeInput)
+        guard let diagPort = pendingReplayDiagnosticsPort,
+              let diag = ctx.diagnostic,
+              isReplayDiagnosticConsistent(diag, with: pending) else {
+            throw AppError.internalError(
+                module: "P4-PendingCAS",
+                detail: "missing CAS diagnostic port for pre-0014 replay upgrade"
+            )
+        }
+        guard persistUpgrade else {
+            return Schema3ReplayResolution(
+                pending: pending, mode: .v3Versioned, effectiveFee: ctx.effectiveFee,
+                replaySessionKey: pending.replaySessionKey, startTick: ctx.startTick
+            )
+        }
         let upgraded = try diagPort.upgradePre0014V3ReplayAtomically(
             expectedCasToken: diag.casToken,
             upgradedDrawdown: replayed.drawdown,
-            newReplaySessionKey: newReplayKey
+            newReplaySessionKey: previewOrRealKey
         )
         return Schema3ReplayResolution(
             pending: upgraded, mode: .v3Versioned, effectiveFee: ctx.effectiveFee,
             replaySessionKey: upgraded.replaySessionKey, startTick: ctx.startTick
         )
+    }
+
+    private func isReplayDiagnosticConsistent(
+        _ diag: PendingReplayDiagnostic,
+        with pending: PendingReplay
+    ) -> Bool {
+        diag.casToken.kind == .replay
+            && LedgerKernel.isNonEmptyTrimmedKey(diag.casToken.sha256)
+            && diag.decodedReplay == pending
+            && diag.recordId == pending.recordId
+            && diag.startedAt == pending.startedAt
+            && diag.replaySessionKey == pending.replaySessionKey
+            && diag.writerVersion == pending.writerVersion
+            && diag.trainingSetFilename == pending.trainingSetFilename
+            && diag.trainingSetSchemaVersion == pending.trainingSetSchemaVersion
+            && diag.rawFeeSnapshot == pending.feeSnapshot
     }
 }

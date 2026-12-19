@@ -19,25 +19,9 @@ extension TrainingSessionCoordinator {
     /// Read-only inspection of `pending_training` for Home without deleting or upgrading slots.
     public func probePendingTrainingForHome(knownNonSchema3HasPending: Bool? = nil) -> PendingTrainingHomeProbe {
         do {
-            guard let diag = try pendingTrainingDiagnosticsPort?.inspectPendingTrainingDiagnostic() else {
-                if let known = knownNonSchema3HasPending {
-                    return known ? .resumable : .empty
-                }
-                do {
-                    return (try pendingRepo.loadPending()) != nil ? .resumable : .empty
-                } catch {
-                    return .legacyUnreadableFallback
-                }
-            }
-            guard diag.trainingSetSchemaVersion == 3 else {
-                if let known = knownNonSchema3HasPending {
-                    return known ? .resumable : .empty
-                }
-                do {
-                    return (try pendingRepo.loadPending()) != nil ? .resumable : .empty
-                } catch {
-                    return .legacyUnreadableFallback
-                }
+            guard let diag = try pendingTrainingDiagnosticsPort?.inspectPendingTrainingDiagnostic(),
+                  diag.trainingSetSchemaVersion == 3 else {
+                return probeLegacyPendingTrainingForHome(knownNonSchema3HasPending: knownNonSchema3HasPending)
             }
             guard let pending = diag.decodedPending else {
                 lastPendingTrainingDiagnostic = diag
@@ -62,18 +46,26 @@ extension TrainingSessionCoordinator {
         }
     }
 
+    private func probeLegacyPendingTrainingForHome(knownNonSchema3HasPending: Bool?) -> PendingTrainingHomeProbe {
+        if let known = knownNonSchema3HasPending {
+            return known ? .resumable : .empty
+        }
+        do {
+            guard let loaded = try pendingRepo.loadPending() else { return .empty }
+            return loaded.trainingSetSchemaVersion < 3 ? .resumable : .legacyUnreadableFallback
+        } catch {
+            return .legacyUnreadableFallback
+        }
+    }
+
     /// Read-only inspection of `pending_replay` for Home & HistoryActionSheet without mutating slots.
     public func probePendingReplayForHome() -> PendingReplayHomeProbe {
         do {
-            guard let diag = try pendingReplayDiagnosticsPort?.inspectPendingReplayDiagnostic() else {
-                if let recordId = try? replaySlotRecordIdThrowing() {
-                    return .resumable(recordId: recordId)
-                }
-                return .empty
-            }
-            guard diag.trainingSetSchemaVersion == 3 else {
-                if let recordId = try? replaySlotRecordIdThrowing() {
-                    return .resumable(recordId: recordId)
+            guard let diag = try pendingReplayDiagnosticsPort?.inspectPendingReplayDiagnostic(),
+                  diag.trainingSetSchemaVersion == 3 else {
+                if let info = try? pendingReplayRepo.loadReplaySlotInfo(),
+                   info.trainingSetSchemaVersion < 3 {
+                    return .resumable(recordId: info.recordId)
                 }
                 return .empty
             }
@@ -130,32 +122,17 @@ extension TrainingSessionCoordinator {
             allCandles: allCandles,
             maxTick: maxTick
         )
-        let loaded = LoadedResumeTrainingSet(
-            reader: reader,
-            file: matchedFile,
+        _ = try evaluateSchema3NormalResolution(
+            pending: pending,
+            position: position,
             meta: meta,
             allCandles: allCandles,
-            maxTick: maxTick
+            maxTick: maxTick,
+            expectedEpoch: expectedEpoch,
+            expectedOpening: expectedOpening,
+            diagnostic: diagnostic,
+            persistPathAUpgrade: false
         )
-        if pending.writerVersion != nil {
-            _ = try resolveSchema3NormalResume(
-                pending: pending,
-                position: position,
-                loaded: loaded,
-                expectedEpoch: expectedEpoch,
-                expectedOpening: expectedOpening,
-                diagnostic: diagnostic
-            )
-        } else {
-            // Read-only pre-0014 sanity checks without triggering DB mutation on Home load
-            guard try pendingRepo.loadPending() != nil else {
-                throw AppError.persistence(.dbCorrupted)
-            }
-            guard isValidRawFee(pending.feeSnapshot),
-                  isValidOldDrawdownDomain(pending.drawdown, openingCapital: pending.accumulatedCapital) else {
-                throw AppError.internalError(module: "PendingDiagnostics", detail: "pending_training")
-            }
-        }
     }
 
     private func verifySchema3PendingReplayReadOnly(
@@ -203,23 +180,18 @@ extension TrainingSessionCoordinator {
             allCandles: allCandles,
             maxTick: maxTick
         )
-        if pending.writerVersion != nil {
-            _ = try resolveSchema3ReplayResume(
-                Schema3ReplayResumeRequest(
-                    pending: pending,
-                    position: position,
-                    source: source,
-                    sourceMode: sourcePolicy.mode,
-                    effectiveFee: sourcePolicy.effectiveFee,
-                    loaded: loaded,
-                    diagnostic: diagnostic
-                )
-            )
-        } else {
-            guard try pendingReplayRepo.loadReplay() != nil else {
-                throw AppError.persistence(.dbCorrupted)
-            }
-        }
+        _ = try resolveSchema3ReplayResume(
+            Schema3ReplayResumeRequest(
+                pending: pending,
+                position: position,
+                source: source,
+                sourceMode: sourcePolicy.mode,
+                effectiveFee: sourcePolicy.effectiveFee,
+                loaded: loaded,
+                diagnostic: diagnostic
+            ),
+            persistPathAUpgrade: false
+        )
     }
 
     static func blindTrainingCorruptDiagnostic(for error: Error) -> String {

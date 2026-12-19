@@ -92,6 +92,24 @@ enum PendingTrainingRepositoryImpl {
         try PendingPeriodStateSidecar.clearTrainingState(db)
     }
 
+    static func clearPending(_ db: Database, ifSessionKey sessionKey: String) throws -> Bool {
+        guard !sessionKey.isEmpty else { return false }
+        try db.execute(
+            sql: """
+            DELETE FROM pending_training
+            WHERE id = 1
+              AND typeof(session_key) = 'text'
+              AND session_key = ?
+            """,
+            arguments: [sessionKey]
+        )
+        guard db.changesCount > 0 else {
+            return false
+        }
+        try PendingPeriodStateSidecar.clearTrainingState(db)
+        return true
+    }
+
     static func clearPending(_ db: Database, ifCASToken token: PendingSlotCASToken) throws -> Bool {
         guard token.kind == .normal,
               let currentToken = try RawSQLiteRowEncoder.pendingTrainingToken(db),

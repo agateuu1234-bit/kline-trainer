@@ -342,6 +342,83 @@ struct LedgerKernelTests {
         #expect(zeroSettlement.maxDrawdownRatio == 0.0)
         #expect(zeroSettlement.maxDrawdownRatio.bitPattern == 0.0.bitPattern)
     }
+
+    @Test("Finding 3 parity: 1e12 zero-commission 2e9 buy x2 -> 4e9 cumulative accepted, sell x2 settles 999_998_000_000.0, >Int32.max single op rejected")
+    func cumulative4e9_crossLanguageParityWithPython() throws {
+        let opening = 1e12
+        let candles = Self.makeM1Candles([1.0, 1.0, 1.0, 1.0, 1.0])
+        let range = LedgerTickRange(startTick: 0, cutoffTick: 3, maxTick: 4)
+        let ops: [TradeOperation] = [
+            Self.makeBuyOp(tick: 0, price: 1.0, shares: 2_000_000_000, fees: Self.zeroFees),
+            Self.makeBuyOp(tick: 1, price: 1.0, shares: 2_000_000_000, fees: Self.zeroFees),
+            Self.makeSellOp(tick: 2, price: 1.0, shares: 2_000_000_000, fees: Self.zeroFees),
+            Self.makeSellOp(tick: 3, price: 1.0, shares: 2_000_000_000, fees: Self.zeroFees)
+        ]
+
+        let replayed = try LedgerKernel.evaluateAtomicTickSchedule(
+            openingCapital: opening,
+            feeSnapshot: Self.zeroFees,
+            ops: ops,
+            allCandles: candles,
+            tickRange: range,
+            mode: .v3Versioned
+        ).get()
+        #expect(replayed.cash == 999_998_000_000.0)
+        #expect(replayed.position.shares == 0)
+        #expect(replayed.buyCount == 2)
+        #expect(replayed.sellCount == 2)
+        let ddRatio = replayed.drawdown.peakCapital > 0
+            ? LedgerNumericBounds.normalizedZero(-replayed.drawdown.maxDrawdown / replayed.drawdown.peakCapital)
+            : 0.0
+        #expect(ddRatio == -2e-6)
+
+        // Verify mid-flight 4e9 cumulative position at tick 1
+        let midRange = LedgerTickRange(startTick: 0, cutoffTick: 1, maxTick: 4)
+        let midReplayed = try LedgerKernel.evaluateAtomicTickSchedule(
+            openingCapital: opening,
+            feeSnapshot: Self.zeroFees,
+            ops: Array(ops.prefix(2)),
+            allCandles: candles,
+            tickRange: midRange,
+            mode: .v3Versioned
+        ).get()
+        #expect(midReplayed.position.shares == 4_000_000_000)
+
+        let record = Self.makeV1Record(
+            openingCapital: opening,
+            closingCash: 999_998_000_000.0,
+            maxDrawdownRatio: -2e-6,
+            counts: (2, 2),
+            fees: Self.zeroFees,
+            finalTick: 3
+        )
+        let settlement = try LedgerKernel.verifyExactSettlementWithoutCandles(
+            record: record,
+            ops: ops,
+            expectedOpeningCapital: opening
+        ).get()
+        #expect(settlement.closingCash == 999_998_000_000.0)
+        #expect(settlement.profit == -2_000_000.0)
+        #expect(settlement.returnRate == -2e-6)
+        #expect(settlement.buyCount == 2)
+        #expect(settlement.sellCount == 2)
+
+        // Strict single-operation > Int32.max still rejected
+        let oversizedOp = Self.makeBuyOp(tick: 0, price: 1.0, shares: Int(Int32.max) + 100, fees: Self.zeroFees)
+        let singleFail = LedgerKernel.evaluateAtomicTickSchedule(
+            openingCapital: opening,
+            feeSnapshot: Self.zeroFees,
+            ops: [oversizedOp],
+            allCandles: candles,
+            tickRange: LedgerTickRange(startTick: 0, cutoffTick: 0, maxTick: 4),
+            mode: .v3Versioned
+        )
+        #expect(singleFail.failureReason == .dbCorrupted)
+
+        // Swift Int.max cumulative overflow guard preserved
+        let nearMaxPos = PositionManager(shares: Int.max - 100, averageCost: 1.0, totalInvested: Double(Int.max - 100))
+        #expect(LedgerKernel.commitBuyPosition(nearMaxPos, shares: 200, totalCost: 200.0) == nil)
+    }
 }
 
 private extension Result {

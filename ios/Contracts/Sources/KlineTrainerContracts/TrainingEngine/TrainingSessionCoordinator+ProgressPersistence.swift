@@ -56,14 +56,7 @@ extension TrainingSessionCoordinator {
         try pendingRepo.savePending(pending)
 
         guard let readBack = try pendingRepo.loadPending(),
-              readBack.sessionKey == pending.sessionKey,
-              readBack.trainingSetFilename == pending.trainingSetFilename,
-              readBack.trainingSetSchemaVersion == pending.trainingSetSchemaVersion,
-              readBack.globalTickIndex == pending.globalTickIndex,
-              readBack.writerVersion == pending.writerVersion,
-              readBack.epochId == pending.epochId,
-              readBack.epochRevision == pending.epochRevision,
-              readBack.periodPaneState == pending.periodPaneState else {
+              verifyPendingTrainingReadback(expected: pending, actual: readBack) else {
             throw AppError.persistence(.dbCorrupted)
         }
     }
@@ -115,16 +108,13 @@ extension TrainingSessionCoordinator {
 
         guard let readInfo = try pendingReplayRepo.loadReplaySlotInfo(),
               let readSlot = try pendingReplayRepo.loadReplay(),
-              readInfo.recordId == recordId,
-              readInfo.replaySessionKey == targetReplayKey,
-              readSlot.recordId == recordId,
-              readSlot.trainingSetFilename == replay.trainingSetFilename,
-              readSlot.trainingSetSchemaVersion == replay.trainingSetSchemaVersion,
-              readSlot.globalTickIndex == replay.globalTickIndex,
-              readSlot.writerVersion == replay.writerVersion,
-              readSlot.replaySessionKey == targetReplayKey,
-              readSlot.feeSnapshot == replay.feeSnapshot,
-              readSlot.periodPaneState == replay.periodPaneState else {
+              verifyPendingReplayReadback(
+                expected: replay,
+                recordId: recordId,
+                replaySessionKey: targetReplayKey,
+                readInfo: readInfo,
+                readSlot: readSlot
+              ) else {
             throw AppError.persistence(.dbCorrupted)
         }
         replayHasPersisted = true
@@ -175,5 +165,156 @@ extension TrainingSessionCoordinator {
             tickRange: LedgerTickRange(startTick: startTick, cutoffTick: engine.tick.globalTickIndex, maxTick: mt),
             mode: engine.ledgerMode
         )
+    }
+
+    // MARK: - Complete Semantic Readback Verification
+
+    private struct ReadbackPayload {
+        let filename: String
+        let schemaVersion: Int
+        let writerVersion: Int?
+        let startedAt: Int64
+        let globalTickIndex: Int
+        let upperPeriod: Period
+        let lowerPeriod: Period
+        let cashBalance: Double
+        let accumulatedCapital: Double
+        let positionData: Data
+        let tradeOperations: [TradeOperation]
+        let drawdown: DrawdownAccumulator
+        let feeSnapshot: FeeSnapshot
+        let lossy: LossyDrawingArray
+        let drawingDefaultStyle: DrawingDefaultStyle?
+        let periodPaneState: SessionPeriodPaneState?
+
+        init(_ p: PendingTraining) {
+            filename = p.trainingSetFilename
+            schemaVersion = p.trainingSetSchemaVersion
+            writerVersion = p.writerVersion
+            startedAt = p.startedAt
+            globalTickIndex = p.globalTickIndex
+            upperPeriod = p.upperPeriod
+            lowerPeriod = p.lowerPeriod
+            cashBalance = p.cashBalance
+            accumulatedCapital = p.accumulatedCapital
+            positionData = p.positionData
+            tradeOperations = p.tradeOperations
+            drawdown = p.drawdown
+            feeSnapshot = p.feeSnapshot
+            lossy = p.lossy
+            drawingDefaultStyle = p.drawingDefaultStyle
+            periodPaneState = p.periodPaneState
+        }
+
+        init(_ r: PendingReplay) {
+            filename = r.trainingSetFilename
+            schemaVersion = r.trainingSetSchemaVersion
+            writerVersion = r.writerVersion
+            startedAt = r.startedAt
+            globalTickIndex = r.globalTickIndex
+            upperPeriod = r.upperPeriod
+            lowerPeriod = r.lowerPeriod
+            cashBalance = r.cashBalance
+            accumulatedCapital = r.accumulatedCapital
+            positionData = r.positionData
+            tradeOperations = r.tradeOperations
+            drawdown = r.drawdown
+            feeSnapshot = r.feeSnapshot
+            lossy = r.lossy
+            drawingDefaultStyle = r.drawingDefaultStyle
+            periodPaneState = r.periodPaneState
+        }
+    }
+
+    private func verifyPendingTrainingReadback(expected: PendingTraining, actual: PendingTraining) -> Bool {
+        actual.sessionKey == expected.sessionKey
+            && actual.epochId == expected.epochId
+            && actual.epochRevision == expected.epochRevision
+            && verifyCommonReadbackPayload(expected: ReadbackPayload(expected), actual: ReadbackPayload(actual))
+    }
+
+    private func verifyPendingReplayReadback(
+        expected: PendingReplay,
+        recordId: Int64,
+        replaySessionKey: String?,
+        readInfo: ReplaySlotInfo,
+        readSlot: PendingReplay
+    ) -> Bool {
+        readInfo.recordId == recordId
+            && readInfo.replaySessionKey == replaySessionKey
+            && readInfo.trainingSetFilename == expected.trainingSetFilename
+            && readInfo.trainingSetSchemaVersion == expected.trainingSetSchemaVersion
+            && readInfo.writerVersion == expected.writerVersion
+            && readInfo.startedAt == expected.startedAt
+            && readSlot.recordId == recordId
+            && readSlot.replaySessionKey == replaySessionKey
+            && verifyCommonReadbackPayload(expected: ReadbackPayload(expected), actual: ReadbackPayload(readSlot))
+    }
+
+    private func verifyCommonReadbackPayload(expected: ReadbackPayload, actual: ReadbackPayload) -> Bool {
+        guard actual.filename == expected.filename,
+              actual.schemaVersion == expected.schemaVersion,
+              actual.writerVersion == expected.writerVersion,
+              actual.startedAt == expected.startedAt,
+              actual.globalTickIndex == expected.globalTickIndex,
+              actual.upperPeriod == expected.upperPeriod,
+              actual.lowerPeriod == expected.lowerPeriod,
+              // Normal Swift Double `==` normalizes signed zero (-0.0 == 0.0); explicit `.isFinite` blocks infinities.
+              actual.cashBalance.isFinite, expected.cashBalance.isFinite,
+              actual.cashBalance == expected.cashBalance,
+              actual.accumulatedCapital.isFinite, expected.accumulatedCapital.isFinite,
+              actual.accumulatedCapital == expected.accumulatedCapital,
+              readbackPositionsMatch(expectedData: expected.positionData, actualData: actual.positionData),
+              readbackTradeOpsMatch(expected.tradeOperations, actual.tradeOperations),
+              readbackDrawdownsMatch(expected.drawdown, actual.drawdown),
+              readbackFeeSnapshotsMatch(
+                  expected: expected.feeSnapshot,
+                  actual: actual.feeSnapshot,
+                  schemaVersion: expected.schemaVersion
+              ),
+              actual.lossy.isSemanticallyEquivalent(to: expected.lossy),
+              // DrawingDefaultStyleColumn.decode clamps thickness via `.sanitized()` on read.
+              actual.drawingDefaultStyle == expected.drawingDefaultStyle.map({ $0.sanitized() }),
+              actual.periodPaneState == expected.periodPaneState else {
+            return false
+        }
+        return true
+    }
+
+    private func readbackPositionsMatch(expectedData: Data, actualData: Data) -> Bool {
+        let decoder = JSONDecoder()
+        // Decode rather than comparing raw bytes so key-order roundtrips pass, then require exact decoded equality
+        // (same saved payload is stored Base64 and returned; normal Swift Double == normalizes signed zero).
+        guard let exp = try? decoder.decode(PositionManager.self, from: expectedData),
+              let act = try? decoder.decode(PositionManager.self, from: actualData),
+              exp.averageCost.isFinite, act.averageCost.isFinite,
+              exp.totalInvested.isFinite, act.totalInvested.isFinite else {
+            return false
+        }
+        return act == exp
+    }
+
+    private func readbackTradeOpsMatch(_ expected: [TradeOperation], _ actual: [TradeOperation]) -> Bool {
+        guard expected.count == actual.count else { return false }
+        return zip(expected, actual).allSatisfy { exp, act in
+            exp.price.isFinite && exp.commission.isFinite && exp.stampDuty.isFinite && exp.totalCost.isFinite
+                && act.price.isFinite && act.commission.isFinite && act.stampDuty.isFinite && act.totalCost.isFinite
+                && act == exp
+        }
+    }
+
+    private func readbackDrawdownsMatch(_ expected: DrawdownAccumulator, _ actual: DrawdownAccumulator) -> Bool {
+        expected.peakCapital.isFinite && expected.maxDrawdown.isFinite
+            && actual.peakCapital.isFinite && actual.maxDrawdown.isFinite
+            && actual == expected
+    }
+
+    private func readbackFeeSnapshotsMatch(expected: FeeSnapshot, actual: FeeSnapshot, schemaVersion: Int) -> Bool {
+        // Legacy schemaVersion < 3 repositories apply `sanitizedForLegacyCorruption()` when decoding rows;
+        // schemaVersion == 3 forbids silent fee sanitization.
+        let normalizedExpected = schemaVersion < 3 ? expected.sanitizedForLegacyCorruption() : expected
+        return normalizedExpected.commissionRate.isFinite
+            && actual.commissionRate.isFinite
+            && actual == normalizedExpected
     }
 }

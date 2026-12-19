@@ -283,6 +283,35 @@ public struct LossyDrawingArray: Equatable, Sendable {
         return da == db
     }
 
+    private static func canonicalRawDrawingJSONEqual(_ lhs: String, _ rhs: String) -> Bool {
+        if lhs == rhs { return true }
+        guard let a = try? JSONSerialization.jsonObject(with: Data(lhs.utf8), options: [.fragmentsAllowed]),
+              let b = try? JSONSerialization.jsonObject(with: Data(rhs.utf8), options: [.fragmentsAllowed])
+        else { return false }
+        return jsonValueEqual(a, b)
+    }
+
+    /// Semantic readback comparison independent of JSON whitespace/key ordering while still
+    /// verifying element order, known drawings (`==` + `id`), future unknown fields/enums, and `unknownRaw`.
+    func isSemanticallyEquivalent(to other: LossyDrawingArray) -> Bool {
+        guard elements.count == other.elements.count else { return false }
+        for (lhs, rhs) in zip(elements, other.elements) {
+            switch (lhs, rhs) {
+            case (.known(let ld, let lr), .known(let rd, let rr)):
+                guard ld == rd, ld.id == rd.id, Self.canonicalRawDrawingJSONEqual(lr, rr) else {
+                    return false
+                }
+            case (.unknownRaw(let lr), .unknownRaw(let rr)):
+                guard Self.canonicalRawDrawingJSONEqual(lr, rr) else {
+                    return false
+                }
+            default:
+                return false
+            }
+        }
+        return true
+    }
+
     /// 把当前已知字段【字段级覆盖进原始 JSON 对象、保留其未知 key】（编辑路径用；未知 key 必须存活，
     /// 字节不必全等——codex plan-R12）。原 raw 非对象 → fail-closed（保守）。
     ///

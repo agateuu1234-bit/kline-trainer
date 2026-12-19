@@ -207,6 +207,18 @@ public final class InMemoryPendingTrainingRepository: PendingTrainingRepository,
         pending = nil
     }
 
+    public func clearPending(ifSessionKey sessionKey: String) throws -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        if let e = _failNextClearPending { _failNextClearPending = nil; throw e }
+        guard !sessionKey.isEmpty,
+              let p = pending,
+              p.sessionKey == sessionKey else {
+            return false
+        }
+        pending = nil
+        return true
+    }
+
     public func clearPending(ifCASToken token: PendingSlotCASToken) throws -> Bool {
         lock.lock(); defer { lock.unlock() }
         if let e = _failNextClearPending { _failNextClearPending = nil; throw e }

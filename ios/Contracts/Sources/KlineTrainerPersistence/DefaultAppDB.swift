@@ -179,6 +179,12 @@ public final class DefaultAppDB: AppDB, TrainingResetPort, PendingReplayReposito
         }
     }
 
+    public func clearPending(ifSessionKey sessionKey: String) throws -> Bool {
+        try performWrite { db in
+            try PendingTrainingRepositoryImpl.clearPending(db, ifSessionKey: sessionKey)
+        }
+    }
+
     public func clearPending(ifCASToken token: PendingSlotCASToken) throws -> Bool {
         try performWrite { db in
             try PendingTrainingRepositoryImpl.clearPending(db, ifCASToken: token)

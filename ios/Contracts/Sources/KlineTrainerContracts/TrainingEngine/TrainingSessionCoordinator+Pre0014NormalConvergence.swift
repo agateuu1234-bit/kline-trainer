@@ -182,47 +182,31 @@ extension TrainingSessionCoordinator {
         meta: TrainingSetMeta,
         maxTick: Int
     ) -> Bool {
-        if pending.trainingSetSchemaVersion == 2 {
+        if pending.trainingSetSchemaVersion < 3 {
+            guard pending.writerVersion == nil else { return false }
             return pending.globalTickIndex >= 0 && pending.globalTickIndex <= maxTick
         }
-        guard let position = try? decodePosition(pending.positionData),
-              PositionManager.invariantsHold(
-                  shares: position.shares,
-                  averageCost: position.averageCost,
-                  totalInvested: position.totalInvested
-              ),
-              pending.cashBalance.isFinite, pending.cashBalance >= 0.0,
-              pending.accumulatedCapital.isFinite, pending.accumulatedCapital > 0.0,
-              isValidRawFee(pending.feeSnapshot),
-              isValidOldDrawdownDomain(pending.drawdown, openingCapital: pending.accumulatedCapital),
-              let startTick = try? verifyPlayableTickBoundsAndCandles(
-                  startDatetime: meta.startDatetime,
-                  globalTickIndex: pending.globalTickIndex,
-                  allCandles: allCandles,
-                  maxTick: maxTick
-              ) else {
+        guard pending.trainingSetSchemaVersion == 3 else { return false }
+        do {
+            let expectedEpoch = try validatePendingForResume(pending)
+            let expectedOpening = try epochRepo?.activeBalance()
+            let position = try decodePosition(pending.positionData)
+            let effectiveDiag = try pendingTrainingDiagnosticsPort?.inspectPendingTrainingDiagnostic()
+            _ = try evaluateSchema3NormalResolution(
+                pending: pending,
+                position: position,
+                meta: meta,
+                allCandles: allCandles,
+                maxTick: maxTick,
+                expectedEpoch: expectedEpoch,
+                expectedOpening: expectedOpening,
+                diagnostic: effectiveDiag,
+                persistPathAUpgrade: false
+            )
+            return true
+        } catch {
             return false
         }
-        let mode: LedgerSemanticMode
-        if pending.writerVersion == LedgerWriterVersion.v1ExactCash {
-            mode = .v3Versioned
-        } else if pending.writerVersion == nil {
-            mode = .m1HistoricalRead
-        } else {
-            return false
-        }
-        let range = LedgerTickRange(startTick: startTick, cutoffTick: pending.globalTickIndex, maxTick: maxTick)
-        guard case .success = LedgerKernel.evaluateAtomicTickSchedule(
-            openingCapital: pending.accumulatedCapital,
-            feeSnapshot: pending.feeSnapshot,
-            ops: pending.tradeOperations,
-            allCandles: allCandles,
-            tickRange: range,
-            mode: mode
-        ) else {
-            return false
-        }
-        return true
     }
 
     // MARK: - Schema 3 Normal Convergence (v1 / Pre-0014 Path A / B / C)
@@ -233,14 +217,19 @@ extension TrainingSessionCoordinator {
         loaded: LoadedResumeTrainingSet,
         expectedEpoch: TrainingEpoch?,
         expectedOpening: Double?,
-        diagnostic: PendingTrainingDiagnostic?
+        diagnostic: PendingTrainingDiagnostic?,
+        persistPathAUpgrade: Bool = true
     ) throws -> Schema3NormalResolution {
-        let effectiveDiag = diagnostic ?? (try? pendingTrainingDiagnosticsPort?.inspectPendingTrainingDiagnostic())
+        var effectiveDiag = diagnostic
         do {
+            if effectiveDiag == nil {
+                effectiveDiag = try pendingTrainingDiagnosticsPort?.inspectPendingTrainingDiagnostic()
+            }
             return try evaluateSchema3NormalResolution(
-                pending: pending, position: position, loaded: loaded,
+                pending: pending, position: position, meta: loaded.meta,
+                allCandles: loaded.allCandles, maxTick: loaded.maxTick,
                 expectedEpoch: expectedEpoch, expectedOpening: expectedOpening,
-                diagnostic: effectiveDiag
+                diagnostic: effectiveDiag, persistPathAUpgrade: persistPathAUpgrade
             )
         } catch {
             lastPendingTrainingDiagnostic = effectiveDiag
@@ -248,27 +237,32 @@ extension TrainingSessionCoordinator {
         }
     }
 
-    private func evaluateSchema3NormalResolution(
+    func evaluateSchema3NormalResolution(
         pending: PendingTraining,
         position: PositionManager,
-        loaded: LoadedResumeTrainingSet,
+        meta: TrainingSetMeta,
+        allCandles: [Period: [KLineCandle]],
+        maxTick: Int,
         expectedEpoch: TrainingEpoch?,
         expectedOpening: Double?,
-        diagnostic: PendingTrainingDiagnostic?
+        diagnostic: PendingTrainingDiagnostic?,
+        persistPathAUpgrade: Bool = true
     ) throws -> Schema3NormalResolution {
-        if let diagnostic, diagnostic.decodedPending == nil {
-            throw AppError.persistence(.dbCorrupted)
+        if let diagnostic {
+            guard isNormalDiagnosticConsistent(diagnostic, with: pending) else {
+                throw AppError.persistence(.dbCorrupted)
+            }
         }
         let startTick = try verifyPlayableTickBoundsAndCandles(
-            startDatetime: loaded.meta.startDatetime,
+            startDatetime: meta.startDatetime,
             globalTickIndex: pending.globalTickIndex,
-            allCandles: loaded.allCandles,
-            maxTick: loaded.maxTick
+            allCandles: allCandles,
+            maxTick: maxTick
         )
         let rawFee = diagnostic?.rawFeeSnapshot ?? pending.feeSnapshot
         try verifySchema3CheckpointBasics(
             periods: (pending.upperPeriod, pending.lowerPeriod),
-            allCandles: loaded.allCandles,
+            allCandles: allCandles,
             cashBalance: pending.cashBalance,
             accumulatedCapital: pending.accumulatedCapital,
             rawFee: rawFee,
@@ -286,11 +280,11 @@ extension TrainingSessionCoordinator {
                 )
             }
         }
-        let tickRange = LedgerTickRange(startTick: startTick, cutoffTick: pending.globalTickIndex, maxTick: loaded.maxTick)
+        let tickRange = LedgerTickRange(startTick: startTick, cutoffTick: pending.globalTickIndex, maxTick: maxTick)
 
         let ctx = NormalConvergenceContext(
             pending: pending, position: position, rawFee: rawFee,
-            allCandles: loaded.allCandles, tickRange: tickRange,
+            allCandles: allCandles, tickRange: tickRange,
             expectedEpoch: expectedEpoch, expectedOpening: expectedOpening,
             diagnostic: diagnostic, startTick: startTick
         )
@@ -301,7 +295,7 @@ extension TrainingSessionCoordinator {
               isValidOldDrawdownDomain(pending.drawdown, openingCapital: pending.accumulatedCapital) else {
             throw AppError.persistence(.dbCorrupted)
         }
-        return try convergePre0014NormalResume(ctx)
+        return try convergePre0014NormalResume(ctx, persistUpgrade: persistPathAUpgrade)
     }
 
     private struct NormalConvergenceContext {
@@ -343,7 +337,10 @@ extension TrainingSessionCoordinator {
         return Schema3NormalResolution(pending: pending, mode: .v3Versioned, startTick: ctx.startTick)
     }
 
-    private func convergePre0014NormalResume(_ ctx: NormalConvergenceContext) throws -> Schema3NormalResolution {
+    private func convergePre0014NormalResume(
+        _ ctx: NormalConvergenceContext,
+        persistUpgrade: Bool = true
+    ) throws -> Schema3NormalResolution {
         let pending = ctx.pending
         let exactOpeningEligible = ctx.expectedOpening.map {
             LedgerNumericBounds.exactOpeningCapitalMatches(pending.accumulatedCapital, expected: $0)
@@ -357,7 +354,7 @@ extension TrainingSessionCoordinator {
                tickRange: ctx.tickRange,
                mode: .v3Versioned
            ) {
-            return try upgradePre0014NormalPathA(ctx, replayed: replayed)
+            return try upgradePre0014NormalPathA(ctx, replayed: replayed, persistUpgrade: persistUpgrade)
         }
 
         if let expectedOpening = ctx.expectedOpening,
@@ -381,19 +378,14 @@ extension TrainingSessionCoordinator {
 
     private func upgradePre0014NormalPathA(
         _ ctx: NormalConvergenceContext,
-        replayed: LedgerReplayResult
+        replayed: LedgerReplayResult,
+        persistUpgrade: Bool = true
     ) throws -> Schema3NormalResolution {
         let pending = ctx.pending
         try verifyCashAndPositionParity(
             cashBalance: pending.cashBalance, position: ctx.position,
             replayedCash: replayed.cash, replayedPosition: replayed.position
         )
-        guard let diagPort = pendingTrainingDiagnosticsPort, let diag = ctx.diagnostic else {
-            throw AppError.internalError(
-                module: "P4-PendingCAS",
-                detail: "missing CAS diagnostic port for pre-0014 normal upgrade"
-            )
-        }
         let upgradeInput = RawPre0014NormalUpgradeInput(
             schemaVersion: pending.trainingSetSchemaVersion,
             writerVersion: pending.writerVersion,
@@ -412,10 +404,58 @@ extension TrainingSessionCoordinator {
             upgradedDrawdown: replayed.drawdown
         )
         try LedgerKernel.verifyPre0014NormalPendingUpgrade(upgradeInput)
+        guard let diagPort = pendingTrainingDiagnosticsPort,
+              let diag = ctx.diagnostic,
+              isNormalDiagnosticConsistent(diag, with: pending) else {
+            throw AppError.internalError(
+                module: "P4-PendingCAS",
+                detail: "missing CAS diagnostic port for pre-0014 normal upgrade"
+            )
+        }
+        guard persistUpgrade else {
+            return Schema3NormalResolution(pending: pending, mode: .v3Versioned, startTick: ctx.startTick)
+        }
         let upgraded = try diagPort.upgradePre0014V3PendingAtomically(
             expectedCasToken: diag.casToken,
             upgradedDrawdown: replayed.drawdown
         )
         return Schema3NormalResolution(pending: upgraded, mode: .v3Versioned, startTick: ctx.startTick)
+    }
+
+    private func isNormalDiagnosticConsistent(
+        _ diag: PendingTrainingDiagnostic,
+        with pending: PendingTraining
+    ) -> Bool {
+        guard diag.casToken.kind == .normal,
+              LedgerKernel.isNonEmptyTrimmedKey(diag.casToken.sha256),
+              diag.decodedPending == pending,
+              diag.trainingSetFilename == pending.trainingSetFilename,
+              diag.trainingSetSchemaVersion == pending.trainingSetSchemaVersion,
+              diag.globalTickIndex == pending.globalTickIndex,
+              diag.startedAt == pending.startedAt,
+              let cap = diag.accumulatedCapital, cap.isFinite, cap == pending.accumulatedCapital,
+              let cash = diag.cashBalance, cash.isFinite, cash == pending.cashBalance,
+              diag.sessionKey == pending.sessionKey,
+              diag.epochId == pending.epochId,
+              diag.epochRevision == pending.epochRevision,
+              diag.writerVersion == pending.writerVersion,
+              diag.rawFeeSnapshot == pending.feeSnapshot else {
+            return false
+        }
+        if let raw = diag.rawCheckpoint {
+            guard raw.trainingSetFilename == pending.trainingSetFilename,
+                  raw.trainingSetSchemaVersion == pending.trainingSetSchemaVersion,
+                  raw.globalTickIndex == pending.globalTickIndex,
+                  raw.sessionKey == pending.sessionKey,
+                  raw.epochId == pending.epochId,
+                  raw.epochRevision == pending.epochRevision,
+                  raw.writerVersion == pending.writerVersion,
+                  raw.rawFeeSnapshot == pending.feeSnapshot,
+                  raw.cashBalance.isFinite, raw.cashBalance == pending.cashBalance,
+                  raw.accumulatedCapital.isFinite, raw.accumulatedCapital == pending.accumulatedCapital else {
+                return false
+            }
+        }
+        return true
     }
 }
